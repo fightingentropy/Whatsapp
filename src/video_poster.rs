@@ -6,7 +6,7 @@ use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::load::{
@@ -250,22 +250,34 @@ impl Job {
     }
 }
 
-fn worker() -> Option<&'static mpsc::SyncSender<Job>> {
-    static WORKER: OnceLock<Option<mpsc::SyncSender<Job>>> = OnceLock::new();
-    WORKER
-        .get_or_init(|| {
-            let (send, receive) = mpsc::sync_channel::<Job>(ENTRIES);
-            std::thread::Builder::new()
-                .name("video-posters".into())
-                .spawn(move || {
-                    for job in receive {
-                        job.run();
-                    }
-                })
-                .ok()
-                .map(|_| send)
+fn spawn_worker() -> Option<mpsc::SyncSender<Job>> {
+    let (send, receive) = mpsc::sync_channel::<Job>(ENTRIES);
+    std::thread::Builder::new()
+        .name("video-posters".into())
+        .spawn(move || {
+            for job in receive {
+                job.run();
+            }
         })
-        .as_ref()
+        .ok()
+        .map(|_| send)
+}
+
+#[cfg(not(test))]
+fn worker() -> Option<&'static mpsc::SyncSender<Job>> {
+    static WORKER: std::sync::OnceLock<Option<mpsc::SyncSender<Job>>> = std::sync::OnceLock::new();
+    WORKER.get_or_init(spawn_worker).as_ref()
+}
+
+/// Tests run in parallel, one per thread: each gets its own bounded queue, so
+/// one test's posters cannot fill the queue another test is measuring.
+#[cfg(test)]
+fn worker() -> Option<&'static mpsc::SyncSender<Job>> {
+    thread_local! {
+        static WORKER: &'static Option<mpsc::SyncSender<Job>> =
+            Box::leak(Box::new(spawn_worker()));
+    }
+    WORKER.with(|worker| worker.as_ref())
 }
 
 fn cache_file(directory: &Path, source: &Path) -> Option<PathBuf> {

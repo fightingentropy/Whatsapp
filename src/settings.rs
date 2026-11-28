@@ -43,6 +43,8 @@ pub struct Settings {
     pub auto_download: bool,
     /// Show sender avatars outside groups too.
     pub show_sender_pictures: bool,
+    /// Show TikTok links as videos that play in the chat.
+    pub tiktok_inline: bool,
     /// Last open chat, restored at startup.
     pub last_chat: Option<String>,
     pub show_shortcut_hints: bool,
@@ -73,6 +75,7 @@ impl Default for Settings {
             send_typing: true,
             auto_download: true,
             show_sender_pictures: false,
+            tiktok_inline: true,
             last_chat: None,
             show_shortcut_hints: true,
             recent_emoji: Vec::new(),

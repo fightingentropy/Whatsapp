@@ -15,6 +15,8 @@ pub mod model;
 pub mod open_policy;
 #[path = "../../../src/paths.rs"]
 pub mod paths;
+#[path = "../../../src/tiktok.rs"]
+pub mod tiktok;
 #[path = "../../../src/updates.rs"]
 pub mod updates;
 #[path = "../../../src/util.rs"]

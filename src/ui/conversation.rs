@@ -1147,6 +1147,9 @@ struct View<'a> {
     player: &'a crate::audio::Player,
     video: &'a crate::video::Player,
     video_visible: &'a std::cell::Cell<bool>,
+    /// TikTok links play in place when on; otherwise they stay links.
+    tiktok_inline: bool,
+    tiktok: &'a HashMap<String, crate::tiktok::Load>,
     copy_rows: &'a Mutex<Vec<Arc<crate::transcript::Row>>>,
     layout_pending: &'a std::cell::Cell<bool>,
     capture_selection: &'a std::cell::Cell<bool>,
@@ -1198,6 +1201,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
         player: &app.player,
         video: &app.video,
         video_visible: &video_visible,
+        tiktok_inline: app.settings.tiktok_inline,
+        tiktok: &app.tiktok,
         copy_rows: app.copy_rows.as_ref(),
         layout_pending: &layout_pending,
         capture_selection: &capture_selection,
@@ -1233,6 +1238,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
         && view.anchor.is_none()
         && !ui.input(|input| input.pointer.any_down() || input.smooth_scroll_delta.y != 0.0);
     let contact_names = app.settings.names_from_contacts;
+    let tiktok_inline = app.settings.tiktok_inline;
     // Do not animate programmatic scrolling. Pending animations can delay a
     // later request to reach the end.
     let mut edge_scrolled_up = false;
@@ -1290,6 +1296,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
                         ui.ctx().pixels_per_point(),
                         chat.is_group() || app_pictures,
                         contact_names,
+                        tiktok_inline,
                     );
                     let old_anchor = heights.anchor.clone();
                     let mut first_visible = None;
@@ -2576,10 +2583,48 @@ fn content(
     }
     match &message.content {
         Content::Text { text, preview } => {
-            if let Some(preview) = preview {
-                preview_card(ui, view, message, preview, width, actions);
-            }
-            let span = (message.quoted.is_some() || preview.is_some()).then_some(width);
+            let tiktok = view
+                .tiktok_inline
+                .then(|| crate::tiktok::find(text))
+                .flatten();
+            let span = if let Some(link) = &tiktok {
+                // The player replaces WhatsApp's small card and the link text;
+                // its badge opens the link.
+                let drawn = tiktok_player(ui, view, message, link, width, actions);
+                let rest = crate::tiktok::without_link(text);
+                if rest.trim().is_empty() {
+                    // Copying across messages still yields the link.
+                    let row = Arc::new(transcript_row(view, message, text.clone(), Vec::new()));
+                    view.copy_rows
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(Arc::clone(&row));
+                    if view.capture_selection.get() {
+                        view.selection.replace(Some(rows::Selection::new(row)));
+                    }
+                    return None;
+                }
+                let span = if message.quoted.is_some() {
+                    width.max(drawn)
+                } else {
+                    drawn
+                };
+                return rich_body(
+                    ui,
+                    view,
+                    message,
+                    &rest,
+                    width,
+                    Some(reserve),
+                    Some(span),
+                    actions,
+                );
+            } else {
+                if let Some(preview) = preview {
+                    preview_card(ui, view, message, preview, width, actions);
+                }
+                (message.quoted.is_some() || preview.is_some()).then_some(width)
+            };
             rich_body(ui, view, message, text, width, Some(reserve), span, actions)
         }
         Content::Image { caption, media } => {
@@ -3095,6 +3140,8 @@ pub(super) fn paint_video_poster(ui: &egui::Ui, message: &Message, rect: Rect, r
 
 /// Default image bounds based on [`CARD_WIDTH`].
 const PICTURE_WIDTH: f32 = CARD_WIDTH;
+/// Width of an in-place TikTok player; its height follows TikTok's 9:16.
+const TIKTOK_WIDTH: f32 = 240.0;
 const PICTURE_HEIGHT: f32 = 440.0;
 const STICKER_SIDE: f32 = 180.0;
 /// Width of an image plus bubble padding.
@@ -3618,13 +3665,394 @@ fn inline_video(
             message: message.id.clone(),
         });
     }
-    super::video_preview::controls(ui, &palette, active, message, size.x, actions);
+    let seconds = match &message.content {
+        Content::Video { seconds, .. } => *seconds,
+        _ => None,
+    };
+    let play = Action::PlayVideo {
+        chat: message.chat.clone(),
+        message: message.id.clone(),
+    };
+    super::video_preview::controls(
+        ui, &palette, active, message, seconds, play, size.x, actions,
+    );
     // Offline UI tests can target the actual poster without accessing message data.
     #[cfg(any(test, feature = "demo"))]
     ui.ctx().data_mut(|data| {
         data.insert_temp(bubble_id(&message.chat, &message.id).with("video"), rect)
     });
     size.x
+}
+
+/// A TikTok link as a portrait player of fixed size, so the row's height never
+/// depends on what has been fetched. The cover comes into view first; a clip
+/// downloads on play (or with automatic downloads) and plays in the shared
+/// native player, with the same controls as an attached video. A photo post
+/// pages through its pictures instead, and a click opens one in the image
+/// viewer. The TikTok badge opens the post in the browser.
+fn tiktok_player(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    link: &str,
+    width: f32,
+    actions: &mut Vec<Action>,
+) -> f32 {
+    use crate::tiktok::Load;
+    let palette = view.palette;
+    let side = width.min(TIKTOK_WIDTH).floor();
+    let size = vec2(side, (side * 16.0 / 9.0).round());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let id = bubble_id(&message.chat, &message.id);
+    let load = view.tiktok.get(link);
+    let clip = match load {
+        Some(
+            Load::Ready(clip)
+            | Load::Fetching {
+                known: Some(clip), ..
+            },
+        ) => Some(clip),
+        _ => None,
+    };
+    let fetching_media = matches!(load, Some(Load::Fetching { video: true, .. }));
+    let photos = clip.filter(|clip| clip.is_photos());
+    let count = photos.map_or(0, |clip| clip.photo_sizes.len());
+    // The page shown is this bubble's own view state.
+    let page_id = id.with("tiktok-page");
+    let page = ui
+        .data(|data| data.get_temp::<usize>(page_id))
+        .unwrap_or(0)
+        .min(count.saturating_sub(1));
+    let full_photo = photos.and_then(|clip| clip.photos.get(page));
+    let active = view
+        .video
+        .for_message(&message.chat, &message.id)
+        .filter(|active| clip.is_some_and(|clip| clip.video.as_ref() == Some(&active.path)));
+    let playing = active.is_some_and(crate::video::Playback::is_playing);
+    let loading = fetching_media
+        || active.is_some_and(|active| {
+            active.state == crate::video::State::Loading && active.is_playing()
+        });
+    let failed = match load {
+        Some(Load::Failed(reason)) => Some(reason.as_str()),
+        _ if active.is_some_and(|active| active.state == crate::video::State::Failed) => {
+            Some("Cannot play this TikTok")
+        }
+        _ => None,
+    };
+    let fit = |w: u32, h: u32| {
+        if w == 0 || h == 0 {
+            return rect;
+        }
+        let scale = (rect.width() / w as f32).min(rect.height() / h as f32);
+        Rect::from_center_size(rect.center(), vec2(w as f32, h as f32) * scale)
+    };
+    let shade = Color32::from_black_alpha(150);
+    let badge_galley =
+        ui.painter()
+            .layout_no_wrap("TikTok".into(), theme::semibold(11.0), Color32::WHITE);
+    let badge = Rect::from_min_size(
+        rect.min + vec2(8.0, 8.0),
+        badge_galley.size() + vec2(30.0, 8.0),
+    );
+    let hovered = ui.rect_contains_pointer(rect);
+    let arrows = (count > 1 && hovered).then(|| {
+        let disc = |x: f32| Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(32.0));
+        (disc(rect.left() + 24.0), disc(rect.right() - 24.0))
+    });
+    if ui.is_rect_visible(rect) {
+        if active.is_some() {
+            view.video_visible.set(true);
+        }
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 6.0, Color32::BLACK);
+        let picture = if let Some(clip) = photos {
+            // Until the pictures arrive, the first page shows the cover.
+            full_photo
+                .or_else(|| clip.cover.as_ref().filter(|_| page == 0))
+                .map(|path| {
+                    let [w, h] = clip.photo_sizes[page];
+                    (path, fit(w, h))
+                })
+        } else if active.is_some_and(|active| active.texture.is_some()) {
+            None
+        } else {
+            clip.and_then(|clip| {
+                let cover = clip.cover.as_ref()?;
+                Some((cover, fit(clip.width, clip.height)))
+            })
+        };
+        if let Some(active) = active.filter(|active| active.texture.is_some()) {
+            active.paint(&painter, rect);
+        } else if let Some((path, fitted)) = picture {
+            egui::Image::new(file_uri(path))
+                .corner_radius(6.0)
+                .paint_at(ui, fitted);
+        }
+        // Badge, so a TikTok never passes for an attachment from the sender.
+        painter.rect_filled(badge, badge.height() / 2.0, shade);
+        let text_at = badge.min + vec2(7.0, 4.0);
+        let icon = Rect::from_min_size(
+            pos2(
+                text_at.x + badge_galley.size().x + 4.0,
+                badge.center().y - 6.0,
+            ),
+            Vec2::splat(12.0),
+        );
+        painter.galley(text_at, badge_galley, Color32::WHITE);
+        theme::paint_icon(ui, Icon::ExternalLink, icon, 12.0, Color32::WHITE);
+        if count > 1 {
+            let galley = painter.layout_no_wrap(
+                format!("{} / {count}", page + 1),
+                theme::semibold(11.0),
+                Color32::WHITE,
+            );
+            let chip = Rect::from_min_size(
+                pos2(
+                    rect.right() - 8.0 - galley.size().x - 14.0,
+                    rect.top() + 8.0,
+                ),
+                galley.size() + vec2(14.0, 8.0),
+            );
+            painter.rect_filled(chip, chip.height() / 2.0, shade);
+            painter.galley(chip.min + vec2(7.0, 4.0), galley, Color32::WHITE);
+        }
+        if !playing {
+            if let Some(clip) = clip {
+                let mut lines = Vec::new();
+                if !clip.author.is_empty() {
+                    lines.push((format!("@{}", clip.author), theme::semibold(12.5)));
+                }
+                if !clip.caption.is_empty() {
+                    lines.push((clip.caption.clone(), theme::regular(12.0)));
+                }
+                let lines: Vec<_> = lines
+                    .into_iter()
+                    .map(|(text, font)| {
+                        widgets::line(ui, &text, font, Color32::WHITE, side - 20.0, 2)
+                    })
+                    .collect();
+                if !lines.is_empty() {
+                    let height: f32 = lines.iter().map(|line| line.size().y + 4.0).sum();
+                    let mut top = rect.bottom() - 8.0 - height + 4.0;
+                    let back = Rect::from_min_max(pos2(rect.left(), top - 8.0), rect.max);
+                    painter.rect_filled(
+                        back,
+                        CornerRadius {
+                            nw: 0,
+                            ne: 0,
+                            sw: 6,
+                            se: 6,
+                        },
+                        Color32::from_black_alpha(110),
+                    );
+                    for line in lines {
+                        let size = line.size().y;
+                        line.paint(ui, pos2(rect.left() + 10.0, top), Color32::WHITE);
+                        top += size + 4.0;
+                    }
+                }
+            }
+            // Photos need a disc only while their picture is missing.
+            let center = if photos.is_some() {
+                (picture.is_none() || failed.is_some()).then_some(if failed.is_some() {
+                    Icon::Refresh
+                } else {
+                    Icon::Download
+                })
+            } else {
+                Some(if failed.is_some() {
+                    Icon::Refresh
+                } else {
+                    Icon::Play
+                })
+            };
+            if let Some(icon) = center {
+                let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
+                painter.circle_filled(disc.center(), 24.0, shade);
+                if loading {
+                    theme::paint_spinner(ui, disc, 24.0, Color32::WHITE);
+                } else {
+                    theme::paint_icon(ui, icon, disc, 22.0, Color32::WHITE);
+                }
+                let note = match failed {
+                    Some(reason) => Some(format!("{reason} · click to retry")),
+                    None if photos.is_some() && !loading => Some("Click to load photos".into()),
+                    None => None,
+                };
+                if let Some(note) = note {
+                    let line = widgets::line(
+                        ui,
+                        &note,
+                        theme::regular(11.0),
+                        Color32::WHITE,
+                        side - 20.0,
+                        3,
+                    );
+                    let at = pos2(rect.center().x - line.size().x / 2.0, disc.bottom() + 10.0);
+                    line.paint(ui, at, Color32::WHITE);
+                }
+            }
+        } else if loading {
+            let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
+            painter.circle_filled(disc.center(), 24.0, shade);
+            theme::paint_spinner(ui, disc, 24.0, Color32::WHITE);
+        }
+        if let Some((left, right)) = arrows {
+            for (disc, icon, enabled) in [
+                (left, Icon::ChevronLeft, page > 0),
+                (right, Icon::ChevronRight, page + 1 < count),
+            ] {
+                if enabled {
+                    painter.circle_filled(disc.center(), 16.0, shade);
+                    theme::paint_icon(ui, icon, disc, 18.0, Color32::WHITE);
+                }
+            }
+        }
+        if load.is_none() {
+            actions.push(Action::LoadTikTok {
+                link: link.to_owned(),
+            });
+        }
+    }
+    let play = Action::PlayTikTok {
+        chat: message.chat.clone(),
+        message: message.id.clone(),
+        link: link.to_owned(),
+    };
+    let mut turn = None;
+    // Overlays are registered after the frame, so they win its clicks.
+    if ui
+        .interact(badge, id.with("tiktok-open"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Open in TikTok")
+        .clicked()
+    {
+        actions.push(Action::OpenUrl(link.to_owned()));
+    } else if let Some((left, right)) = arrows {
+        for (disc, step, enabled, salt) in [
+            (left, -1isize, page > 0, "tiktok-previous"),
+            (right, 1, page + 1 < count, "tiktok-next"),
+        ] {
+            if enabled
+                && ui
+                    .interact(disc, id.with(salt), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            {
+                turn = Some(step);
+            }
+        }
+    }
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if failed.is_some() {
+            "Try again"
+        } else if photos.is_some() {
+            if full_photo.is_some() {
+                "Open photo"
+            } else {
+                "Load photos"
+            }
+        } else if playing {
+            "Pause"
+        } else {
+            "Play here"
+        });
+    if turn.is_none() && response.clicked() {
+        match full_photo {
+            Some(path) if failed.is_none() => actions.push(Action::PreviewImage(path.clone())),
+            _ => actions.push(play.clone()),
+        }
+    }
+    if let Some(clip) = photos {
+        turn = turn.or(photo_pager(
+            ui,
+            &palette,
+            page,
+            count,
+            clip.photos.get(page),
+            side,
+            actions,
+        ));
+    } else {
+        let seconds = clip.map(|clip| clip.seconds).filter(|seconds| *seconds > 0);
+        super::video_preview::controls(ui, &palette, active, message, seconds, play, side, actions);
+    }
+    if let Some(step) = turn {
+        let page = page
+            .saturating_add_signed(step)
+            .min(count.saturating_sub(1));
+        ui.data_mut(|data| data.insert_temp(page_id, page));
+        ui.ctx().request_repaint();
+    }
+    #[cfg(any(test, feature = "demo"))]
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(id.with("tiktok"), rect));
+    side
+}
+
+/// Previous/next and open-in-viewer controls under a photo post, in the same
+/// height as a video's controls. Returns a requested page step.
+fn photo_pager(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    page: usize,
+    count: usize,
+    photo: Option<&PathBuf>,
+    width: f32,
+    actions: &mut Vec<Action>,
+) -> Option<isize> {
+    let mut step = None;
+    ui.allocate_ui_with_layout(
+        vec2(width, 30.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let arrow = |ui: &mut egui::Ui, icon, enabled, tip| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    theme::icon_button(ui, icon, 14.0, palette.secondary, palette.text, tip)
+                        .clicked()
+                })
+                .inner
+            };
+            if arrow(ui, Icon::ChevronLeft, page > 0, "Previous photo") {
+                step = Some(-1);
+            }
+            let label = widgets::line(
+                ui,
+                &format!("Photo {} of {count}", page + 1),
+                theme::regular(11.5),
+                palette.secondary,
+                (width - 100.0).max(16.0),
+                1,
+            );
+            let (label_rect, _) = ui.allocate_exact_size(label.size(), Sense::hover());
+            if ui.is_rect_visible(label_rect) {
+                label.paint(ui, label_rect.min, palette.secondary);
+            }
+            if arrow(ui, Icon::ChevronRight, page + 1 < count, "Next photo") {
+                step = Some(1);
+            }
+            ui.add_space((ui.available_width() - 30.0).max(0.0));
+            ui.add_enabled_ui(photo.is_some(), |ui| {
+                if theme::icon_button(
+                    ui,
+                    Icon::Maximize,
+                    14.0,
+                    palette.secondary,
+                    palette.text,
+                    "Open photo",
+                )
+                .clicked()
+                    && let Some(photo) = photo
+                {
+                    actions.push(Action::PreviewImage(photo.clone()));
+                }
+            });
+        },
+    );
+    step
 }
 
 #[allow(clippy::too_many_arguments)]

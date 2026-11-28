@@ -212,6 +212,19 @@ and archive. This is an explicit additional target; keep the Mac build intact.
   `media/video-posters` is keyed by source path, size and modification time.
   Eviction/forgetting invalidates pending jobs; never prune original attachments.
   Keep the transmitted 96px thumbnail separate and show it until a local still is ready.
+- `src/tiktok.rs` plays TikTok links in place (Settings `tiktok_inline`).
+  The worker fetches TikTok's public page over plain HTTP (no browser), reads
+  `__UNIVERSAL_DATA_FOR_REHYDRATION__`, then the cover and, on click or with
+  automatic downloads, the MP4 (with the page's cookies) or a photo post's
+  pictures. `/photo/` pages carry no data: photo posts are read through the same
+  id's `/video/` address, including after a short link lands on `/photo/`. Only
+  the link is sent and only TikTok hosts are contacted. Posts live in
+  `cache/tiktok` (256 MiB, LRU). The player has a fixed 9:16 size and a 30 pt
+  control row (video controls or photo pager) so row heights never depend on
+  fetch state; it replaces the link text (`without_link`), but transcript copies
+  keep the link. Videos reuse the single `video::Player` keyed by the text
+  message; pictures open in the image viewer. Test with `--demo-page tiktok`,
+  `tiktok-photos` and parser fixtures, not live links.
 - `src/sticker_still.rs` decodes a sticker's first frame (at most 320 px) on one
   background worker, for picker tiles and stickers that are not playing; egui's
   own loader would decode every frame on the interface thread. Stills drawn in

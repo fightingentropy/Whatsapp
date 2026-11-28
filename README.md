@@ -213,6 +213,21 @@ See [PERFORMANCE.md](PERFORMANCE.md) for measurements, remaining costs and valid
   The message menu still offers opening a video in another app; documents open
   in their default desktop apps. If an attachment has expired, Whatsapp asks your
   phone to upload it again.
+- **TikTok links play in the chat.** A message with a TikTok link
+  (`vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/@user/video/…` or `/photo/…`)
+  shows a portrait player with the post's cover, author and caption in place of
+  the link text; the **TikTok** badge on it opens the post in your browser.
+  Videos play in place with the same controls as an attached video. Photo posts
+  page through their pictures with the arrows on the picture or under it, and a
+  click opens a picture in the image viewer (their soundtrack is not played).
+  When the message comes into view, Whatsapp asks TikTok's public web page for
+  the cover and details; the video or pictures download when you click, or right
+  away while **Download attachments automatically** is on. Only the link is sent,
+  only to TikTok's own hosts, and nothing passes through any other service.
+  Private or removed posts say so in the player. Turn this off with **Settings ›
+  Chats › Play TikTok videos in chats**, which leaves TikTok links as ordinary
+  links. TikTok can change its page at any time, so this may stop working until
+  the app is updated.
 - **Emoji, GIF, and sticker picker.** Search emoji and GIFs, use recent emoji
   and stickers, and save stickers with a right-click. Emoji autocomplete and
   picker search select their first match; use the arrow keys and Enter to
@@ -316,6 +331,9 @@ cargo run --locked --features demo --example inline_video_probe
 Use `--demo-page inline-video` or `--demo-page portrait-video` with `--demo`
 to try the same synthetic clips in the chat. `video-preview` and
 `portrait-video-preview` open them in the larger player.
+`--demo-page tiktok` shows a TikTok link with the portrait clip already cached,
+`tiktok-photos` a two-picture photo post; `tiktok-loading` and `tiktok-failed`
+show the other states. None use the network.
 
 For a local test DMG:
 
@@ -370,6 +388,8 @@ Downloaded media and avatars are under
 `~/Library/Caches/org.erlin.whatsapp/`.
 Derived video previews are in its `media/video-posters/` subdirectory and are
 trimmed independently of the original videos.
+TikTok clips, pictures, covers and details are in its `tiktok/` subdirectory,
+kept to 256 MiB by dropping the least recently used posts.
 Window state uses eframe's independent `whatsapp` app id.
 On first launch after upgrading from our previous **ZapFast Silicon** build,
 Whatsapp moves only the `org.erlin.zapfast-silicon` profile and cache to these

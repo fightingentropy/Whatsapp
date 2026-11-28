@@ -14,7 +14,7 @@ const SELECTION_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Default)]
 pub struct Heights {
     rows: HashMap<String, Row>,
-    context: Option<(u32, u32, bool, bool)>,
+    context: Option<(u32, u32, bool, bool, bool)>,
     selection_bytes: usize,
     pub changed: bool,
     /// First visible row and its screen position, for preserving the reader's
@@ -135,8 +135,23 @@ impl Heights {
         self.changed = true;
     }
 
-    pub fn prepare(&mut self, width: f32, pixels: f32, pictures: bool, contact_names: bool) {
-        let context = (width.to_bits(), pixels.to_bits(), pictures, contact_names);
+    /// Clears every height when something that changes row layout changed:
+    /// width, scale, sender pictures, name source or in-place TikTok players.
+    pub fn prepare(
+        &mut self,
+        width: f32,
+        pixels: f32,
+        pictures: bool,
+        contact_names: bool,
+        tiktok: bool,
+    ) {
+        let context = (
+            width.to_bits(),
+            pixels.to_bits(),
+            pictures,
+            contact_names,
+            tiktok,
+        );
         if self.context != Some(context) {
             self.clear();
             self.context = Some(context);
@@ -228,7 +243,7 @@ mod tests {
     #[test]
     fn selection_cache_is_bounded_and_invalidations_release_it() {
         let mut heights = Heights::default();
-        heights.prepare(600.0, 2.0, false, true);
+        heights.prepare(600.0, 2.0, false, true, true);
         for id in ["cached", "too-large"] {
             heights.set(id, None, 30.0);
             heights.set(id, None, 30.0);
@@ -267,8 +282,19 @@ mod tests {
         heights.invalidate("cached");
         assert_eq!(heights.selection_bytes, 0);
         heights.set_selection("too-large", snapshot("smaller".into()));
-        heights.prepare(500.0, 2.0, false, true);
+        heights.prepare(500.0, 2.0, false, true, true);
         assert_eq!(heights.selection_bytes, 0, "resizing clears geometry");
         assert!(heights.selection("too-large").is_none());
+    }
+
+    #[test]
+    fn switching_tiktok_players_remeasures_rows() {
+        let mut heights = Heights::default();
+        heights.prepare(600.0, 2.0, false, true, true);
+        heights.set("link", None, 30.0);
+        heights.set("link", None, 30.0);
+        assert_eq!(heights.get("link", None), Some(30.0));
+        heights.prepare(600.0, 2.0, false, true, false);
+        assert_eq!(heights.get("link", None), None);
     }
 }

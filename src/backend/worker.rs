@@ -2977,6 +2977,23 @@ impl Worker {
                     }
                 });
             }
+            Command::FetchTikTok { link, video } => {
+                let events = self.events.clone();
+                let waker = self.waker.clone();
+                let dir = self.dirs.cache.join("tiktok");
+                tokio::task::spawn_blocking(move || {
+                    let result = crate::tiktok::fetch(&link, &dir, video);
+                    if let Err(error) = &result {
+                        log::debug!("TikTok fetch failed: {error}");
+                    }
+                    let _ = events.send(Event::TikTok {
+                        link,
+                        video,
+                        result,
+                    });
+                    waker.wake();
+                });
+            }
             Command::GifResults { query, results } => {
                 self.emit(Event::Gifs { query, results });
             }

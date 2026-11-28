@@ -1149,6 +1149,87 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     });
                 }
             }
+            "tiktok" | "tiktok-loading" | "tiktok-failed" | "tiktok-photos" => {
+                // A TikTok link already fetched into the cache, playable offline
+                // from the portrait fixture; the other states never touch the network.
+                let chat = SAMPLES[0].id;
+                let link = "https://vm.tiktok.com/ZMdemo01/";
+                let load = match part {
+                    "tiktok-loading" => crate::tiktok::Load::Fetching {
+                        video: true,
+                        known: None,
+                    },
+                    "tiktok-failed" => {
+                        crate::tiktok::Load::Failed("This TikTok is private or was removed".into())
+                    }
+                    "tiktok-photos" => {
+                        // Two synthetic pictures, portrait then landscape.
+                        let dir = app.dirs.cache.join("tiktok");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let sizes = [[600u32, 1000u32], [1000, 600]];
+                        let photos = sizes
+                            .iter()
+                            .enumerate()
+                            .map(|(index, &[width, height])| {
+                                let path = dir.join(format!("demo.p{index}.jpg"));
+                                let image = image::RgbImage::from_fn(width, height, |x, y| {
+                                    let t = (x + y) as f32 / (width + height) as f32;
+                                    image::Rgb(crate::theme::hsl_rgb(
+                                        20.0 + 160.0 * index as f32 + 60.0 * t,
+                                        0.55,
+                                        0.3 + 0.4 * t,
+                                    ))
+                                });
+                                let _ = image.save(&path);
+                                path
+                            })
+                            .collect();
+                        crate::tiktok::Load::Ready(crate::tiktok::Clip {
+                            author: "trail.notes".into(),
+                            caption: "Two views from the ridge #hiking".into(),
+                            width: 600,
+                            height: 1000,
+                            photo_sizes: sizes.to_vec(),
+                            photos,
+                            ..Default::default()
+                        })
+                    }
+                    _ => {
+                        let path = app.dirs.cache.join("tiktok").join("demo.mp4");
+                        let _ = std::fs::create_dir_all(app.dirs.cache.join("tiktok"));
+                        let _ = std::fs::write(
+                            &path,
+                            include_bytes!("../tests/fixtures/inline-video-portrait.mp4"),
+                        );
+                        crate::tiktok::Load::Ready(crate::tiktok::Clip {
+                            author: "lighthouse.keeper".into(),
+                            caption: "Storm rolling in over the bay 🌊 #weather #coast".into(),
+                            width: 360,
+                            height: 640,
+                            seconds: 6,
+                            video: Some(path),
+                            ..Default::default()
+                        })
+                    }
+                };
+                app.tiktok.insert(link.into(), load);
+                let row = message(
+                    chat,
+                    "demo-tiktok",
+                    false,
+                    jiff::Timestamp::now().as_second(),
+                    Content::Text {
+                        text: link.into(),
+                        preview: None,
+                    },
+                );
+                if let Some(conversation) = app.conversations.get_mut(chat) {
+                    conversation.messages.retain(|row| row.id != "demo-tiktok");
+                    conversation.messages.push(row);
+                }
+                app.open_chat = Some(chat.into());
+                app.scroll_to_bottom = true;
+            }
             "voice" => {
                 // Use a valid clip for playback tests.
                 let tone: Vec<f32> = (0..crate::voice::RATE * 6)
@@ -1456,6 +1537,10 @@ mod tests {
             "portrait-video",
             "video-preview",
             "portrait-video-preview",
+            "tiktok",
+            "tiktok-loading",
+            "tiktok-failed",
+            "tiktok-photos",
             "recording",
             "gifs",
             "gifs-badkey",
@@ -1538,6 +1623,138 @@ mod tests {
             pressed: true,
             repeat: false,
             modifiers,
+        }
+    }
+
+    #[test]
+    fn tiktok_photo_posts_page_open_in_the_viewer_and_the_badge_opens_tiktok() {
+        let mut app = app();
+        apply_flags(&mut app, Some("tiktok-photos"));
+        let chat = SAMPLES[0].id;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let rect = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(
+                    crate::ui::conversation::bubble_id(chat, "demo-tiktok").with("tiktok"),
+                )
+            })
+            .unwrap();
+        let click = |app: &mut App, pos: egui::Pos2| {
+            app.actions.clear();
+            for pressed in [true, false] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1180.0, 780.0),
+                        )),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| crate::ui::show(app, ui),
+                );
+                output.textures_delta.clear();
+            }
+            std::mem::take(&mut app.actions)
+        };
+        let photo = |index: usize| {
+            crate::model::Action::PreviewImage(
+                app.dirs
+                    .cache
+                    .join("tiktok")
+                    .join(format!("demo.p{index}.jpg")),
+            )
+        };
+        let (first, second) = (photo(0), photo(1));
+        assert_eq!(click(&mut app, rect.center()), [first]);
+        let next = egui::pos2(rect.right() - 24.0, rect.center().y);
+        assert!(
+            click(&mut app, next).is_empty(),
+            "paging is the bubble's own"
+        );
+        assert_eq!(click(&mut app, rect.center()), [second]);
+        assert_eq!(
+            click(&mut app, rect.min + egui::vec2(20.0, 16.0)),
+            [crate::model::Action::OpenUrl(
+                "https://vm.tiktok.com/ZMdemo01/".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn tiktok_links_play_in_place_unless_switched_off() {
+        for (own, inline) in [(false, true), (true, true), (false, false)] {
+            let mut app = app();
+            app.settings.tiktok_inline = inline;
+            apply_flags(&mut app, Some("tiktok"));
+            let chat = SAMPLES[0].id;
+            app.conversations
+                .get_mut(chat)
+                .unwrap()
+                .message_mut("demo-tiktok")
+                .unwrap()
+                .from_me = own;
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            let rect = ctx.data(|data| {
+                data.get_temp::<egui::Rect>(
+                    crate::ui::conversation::bubble_id(chat, "demo-tiktok").with("tiktok"),
+                )
+            });
+            let Some(rect) = rect else {
+                assert!(!inline, "the player is drawn while switched on");
+                continue;
+            };
+            assert!(inline, "switched off, the link stays a link");
+            assert!(
+                (rect.height() / rect.width() - 16.0 / 9.0).abs() < 0.01,
+                "{rect:?}"
+            );
+            app.actions.clear();
+            for pressed in [true, false] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1180.0, 780.0),
+                        )),
+                        events: vec![
+                            egui::Event::PointerMoved(rect.center()),
+                            egui::Event::PointerButton {
+                                pos: rect.center(),
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| crate::ui::show(&mut app, ui),
+                );
+                output.textures_delta.clear();
+            }
+            assert_eq!(
+                app.actions
+                    .iter()
+                    .filter(|action| matches!(action, crate::model::Action::PlayTikTok { chat: id, message, link } if id == chat && message == "demo-tiktok" && link == "https://vm.tiktok.com/ZMdemo01/"))
+                    .count(),
+                1
+            );
+            assert!(!app.actions.iter().any(|action| matches!(
+                action,
+                crate::model::Action::OpenUrl(_) | crate::model::Action::OpenFile(_)
+            )));
         }
     }
 

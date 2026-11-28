@@ -30,6 +30,7 @@ pub mod single_instance;
 pub mod sticker_still;
 pub mod system_fonts;
 pub mod theme;
+pub mod tiktok;
 pub mod transcript;
 #[cfg(target_os = "linux")]
 pub mod tray;

@@ -436,6 +436,11 @@ pub enum Command {
     },
     /// Ask GitHub whether a newer release exists.
     CheckForUpdates,
+    /// Fetch a TikTok link's details and cover, and with `video` its MP4.
+    FetchTikTok {
+        link: String,
+        video: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -583,6 +588,12 @@ pub enum Event {
     UpdateAvailable {
         version: String,
         url: String,
+    },
+    /// A TikTok link was fetched from the cache or TikTok.
+    TikTok {
+        link: String,
+        video: bool,
+        result: Result<crate::tiktok::Clip, String>,
     },
     Error(String),
 }

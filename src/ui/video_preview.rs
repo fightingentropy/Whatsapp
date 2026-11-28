@@ -20,7 +20,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let Content::Video {
-        media, gif: false, ..
+        media,
+        gif: false,
+        seconds,
+        ..
     } = &row.content
     else {
         return;
@@ -133,6 +136,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         &overlay_palette,
                         active,
                         row,
+                        *seconds,
+                        Action::PlayVideo {
+                            chat: chat.clone(),
+                            message: message.clone(),
+                        },
                         bar.width() - 16.0,
                         &mut actions,
                     );
@@ -179,17 +187,19 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     app.actions.extend(actions);
 }
 
+/// Play/pause, timeline, time and mute under a video. `play` toggles playback;
+/// `seconds` is the length shown before the player has loaded.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn controls(
     ui: &mut egui::Ui,
     palette: &Palette,
     active: Option<&Playback>,
     message: &Message,
+    seconds: Option<u32>,
+    play: Action,
     width: f32,
     actions: &mut Vec<Action>,
 ) {
-    let Content::Video { seconds, .. } = &message.content else {
-        return;
-    };
     let playing = active.is_some_and(Playback::is_playing);
     let failed = active.is_some_and(|active| active.state == State::Failed);
     let total = active.map_or_else(|| f64::from(seconds.unwrap_or(0)), |active| active.duration);
@@ -214,10 +224,7 @@ pub(super) fn controls(
             )
             .clicked()
             {
-                actions.push(Action::PlayVideo {
-                    chat: message.chat.clone(),
-                    message: message.id.clone(),
-                });
+                actions.push(play);
             }
             ui.spacing_mut().slider_width = (width - 102.0).max(16.0);
             // The played part follows the text colour, so it stays visible on
