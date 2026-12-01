@@ -124,6 +124,11 @@ Silicon Mac to build. This is a personal-device build, not an App Store release.
   downloads remain in their message with a retry action. Attachment transfers
   share two active slots, coalesce duplicate pending requests and stream to
   private temporary files. Only verified, completed files replace saved media.
+  Downloaded attachments from others are kept to about 1 GB: beyond that, the
+  least recently used are deleted (down to 750 MB) and show as downloadable
+  again; WhatsApp keeps media for a few weeks, after which your phone is asked
+  to upload it again. Your own attachments are never deleted, and linked
+  TikTok/Facebook videos have their own 256 MB per-site caches.
 - Ordinary videos play inside their message with native playback and seeking
   controls. Only an explicit Play starts playback; one player is active, scrolling
   away pauses it, and leaving the chat/backgrounding releases it.

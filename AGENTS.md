@@ -79,7 +79,10 @@ and archive. This is an explicit additional target; keep the Mac build intact.
   message ID. File preparation reserves a shared byte budget before reading;
   iPhone allows one job, desktop two. Voice PCM is validated/read on that worker,
   never on the FFI control queue. Never prune referenced outgoing files or
-  archived originals. Opus-to-WAV runs on a bounded, cancellable worker outside
+  archived originals. The one exception is `worker/media_budget.rs`: on the
+  iPhone only, received attachments beyond 1 GiB are deleted least recently used
+  first (never our own, unreferenced or used in the last ten minutes) and their
+  rows lose the path, so they download again. Opus-to-WAV runs on a bounded, cancellable worker outside
   the FFI control queue and streams PCM. Native inline video owns one AVPlayer,
   pauses offscreen and releases on chat close/background. Test with synthetic
   frames and decoded audio, never live messages.

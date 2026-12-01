@@ -574,6 +574,23 @@ impl Archive {
         Ok(Some(message))
     }
 
+    /// Attachment paths of messages received from others, the only files a
+    /// storage bound may delete (they can be downloaded again).
+    pub fn received_media_paths(&self) -> Result<Vec<(String, String, std::path::PathBuf)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT chat, id, json_extract(content, '$.media.path') AS path
+             FROM messages WHERE from_me = 0 AND path IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                std::path::PathBuf::from(row.get::<_, String>(2)?),
+            ))
+        })?;
+        rows.collect()
+    }
+
     /// Returns all recorded attachment paths.
     pub fn media_paths(&self) -> Result<Vec<(String, String, std::path::PathBuf)>> {
         let mut statement = self.connection.prepare(

@@ -358,6 +358,16 @@ pub enum Command {
         token: u64,
         result: Result<PathBuf, String>,
     },
+    /// Internal: the attachment folder's size, measured off the worker loop.
+    MediaMeasured {
+        bytes: u64,
+    },
+    /// Internal: received attachments deleted to stay within the bound, and
+    /// the folder's size afterwards.
+    MediaPruned {
+        removed: Vec<(ChatId, String)>,
+        bytes: u64,
+    },
     /// Internal recent-sticker download result.
     StickerFetched {
         hash: String,

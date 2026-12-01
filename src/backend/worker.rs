@@ -42,6 +42,8 @@ mod early_events;
 use early_events::WaitingReaction;
 #[path = "worker/link_watch.rs"]
 mod link_watch;
+#[path = "worker/media_budget.rs"]
+mod media_budget;
 #[path = "worker/sticker_pace.rs"]
 mod sticker_pace;
 #[path = "worker/upload_budget.rs"]
@@ -257,6 +259,7 @@ pub async fn run(
         early: Default::default(),
         link_watch: Default::default(),
         upload_budget: Default::default(),
+        media_budget: media_budget::MediaBudget::new(media_budget::BUDGET),
         downloads: Default::default(),
     };
     worker.load_state();
@@ -301,6 +304,8 @@ pub async fn run(
 struct Worker {
     downloads: downloads::Downloads,
     upload_budget: upload_budget::UploadBudget,
+    /// The attachment folder's bound (the iPhone's), and what it holds.
+    media_budget: media_budget::MediaBudget,
     /// None while in flight, otherwise the next retry time.
     read_syncs: HashMap<ChatId, Option<Instant>>,
     early: early_events::EarlyEvents,
@@ -475,6 +480,51 @@ impl Worker {
         }
     }
 
+    /// Deletes the least recently used received attachments, off the worker
+    /// loop, once the folder is over its bound; the rows lose their paths
+    /// when the result comes back.
+    fn prune_media(&mut self) {
+        let received = match self.archive.received_media_paths() {
+            Ok(received) => received,
+            Err(error) => {
+                log::warn!("could not list attachments to free space: {error}");
+                // Counting from zero again retries after another budget's worth.
+                self.media_budget.pruned(0);
+                return;
+            }
+        };
+        let dir = self.dirs.media_cache_dir();
+        let target = self.media_budget.target();
+        let commands = self.commands.clone();
+        let spawned = std::thread::Builder::new()
+            .name("media-prune".into())
+            .spawn(move || {
+                let total = media_budget::folder_bytes(&dir);
+                let chosen = media_budget::choose(
+                    &dir,
+                    total,
+                    target,
+                    received,
+                    std::time::SystemTime::now(),
+                );
+                let mut removed = Vec::with_capacity(chosen.len());
+                for victim in chosen {
+                    let gone = match std::fs::remove_file(&victim.path) {
+                        Ok(()) => true,
+                        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                    };
+                    if gone {
+                        removed.push((victim.chat, victim.id));
+                    }
+                }
+                let bytes = media_budget::folder_bytes(&dir);
+                let _ = commands.send(Command::MediaPruned { removed, bytes });
+            });
+        if spawned.is_err() {
+            self.media_budget.pruned(0);
+        }
+    }
+
     fn emit_message(&self, chat: &str, id: &str) {
         if let Ok(Some(mut message)) = self.archive.message(chat, id) {
             self.polish_mentions(&mut message);
@@ -570,6 +620,16 @@ impl Worker {
                     log::info!("removed {removed} staging files left by an earlier session");
                 }
             });
+        if self.media_budget.bounded() {
+            let dir = self.dirs.media_cache_dir();
+            let commands = self.commands.clone();
+            let _ = std::thread::Builder::new()
+                .name("media-measure".into())
+                .spawn(move || {
+                    let bytes = media_budget::folder_bytes(&dir);
+                    let _ = commands.send(Command::MediaMeasured { bytes });
+                });
+        }
         self.me_pn = self.archive.meta("me_pn").ok().flatten();
         self.me_lid = self.archive.meta("me_lid").ok().flatten();
         self.me_name = self.archive.meta("me_name").ok().flatten();
@@ -620,6 +680,9 @@ impl Worker {
             return;
         };
         if path.is_file() {
+            if self.media_budget.bounded() {
+                media_budget::touch(path, std::time::SystemTime::now());
+            }
             return;
         }
         let candidate = path
@@ -3006,6 +3069,27 @@ impl Worker {
                 self.fetch_missing_stickers();
                 self.emit_stickers();
             }
+            Command::MediaMeasured { bytes } => {
+                if self.media_budget.measured(bytes) {
+                    self.prune_media();
+                }
+            }
+            Command::MediaPruned { removed, bytes } => {
+                if !removed.is_empty() {
+                    log::info!(
+                        "removed {} older received attachments to stay within storage",
+                        removed.len()
+                    );
+                }
+                for (chat, id) in removed {
+                    // A merge may have moved the row meanwhile.
+                    let chat = self.canonical_str(&chat);
+                    if let Ok(Some(_)) = self.archive.clear_media_path(&chat, &id) {
+                        self.emit_message(&chat, &id);
+                    }
+                }
+                self.media_budget.pruned(bytes);
+            }
             Command::StickerFetched { hash, result } => {
                 self.sticker_fetches.remove(&hash);
                 match result {
@@ -3254,6 +3338,10 @@ impl Worker {
                 }
                 if let Ok(path) = &result {
                     let _ = self.archive.set_media_path(&chat, &id, path);
+                    let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+                    if self.media_budget.added(size) {
+                        self.prune_media();
+                    }
                 }
                 let for_picker = self.sticker_downloads.remove(&(chat.clone(), id.clone()));
                 if for_picker && let Err(error) = &result {
@@ -7295,6 +7383,7 @@ mod receipt_tests {
         let worker = Worker {
             downloads: Default::default(),
             upload_budget: Default::default(),
+            media_budget: media_budget::MediaBudget::new(None),
             dirs: AppDirs::under(&root),
             events,
             commands,
@@ -7342,6 +7431,66 @@ mod receipt_tests {
             link_watch: Default::default(),
         };
         (worker, events_rx, inbox, wa_events)
+    }
+
+    #[tokio::test]
+    async fn over_budget_prunes_old_received_attachments_and_tells_the_interface() {
+        let (mut worker, events, mut inbox, _wa) = worker();
+        let root = tempfile::tempdir().unwrap();
+        worker.dirs = AppDirs::under(root.path());
+        worker.media_budget = media_budget::MediaBudget::new(Some(1000));
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        let dir = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(3 * 86_400);
+        let stored = |id: &str, from_me: bool| {
+            let path = dir.join(format!("{id}.jpg"));
+            std::fs::write(&path, vec![0u8; 800]).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+            let mut message = own_message(id, 100);
+            message.from_me = from_me;
+            message.sender = if from_me { ME.into() } else { PEER.into() };
+            message.content = Content::Image {
+                caption: None,
+                media: Media {
+                    path: Some(path.clone()),
+                    ..media(None, None, None, None)
+                },
+            };
+            worker.archive.insert_message(&message, None).unwrap();
+            path
+        };
+        let received = stored("received", false);
+        let sent = stored("sent", true);
+        worker
+            .handle_command(Command::MediaMeasured { bytes: 1600 })
+            .await;
+        let pruned = tokio::time::timeout(Duration::from_secs(10), inbox.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&pruned, Command::MediaPruned { removed, bytes: 800 } if removed == &[(PEER.to_owned(), "received".to_owned())])
+        );
+        worker.handle_command(pruned).await;
+        assert!(
+            !received.exists(),
+            "the received picture can be downloaded again"
+        );
+        assert!(sent.exists(), "our own attachment is never deleted");
+        let row = worker.archive.message(PEER, "received").unwrap().unwrap();
+        assert!(row.content.media().unwrap().path.is_none());
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::MessageUpdated(message) if message.id == "received" && message.content.media().unwrap().path.is_none()
+        )));
+        // Under budget again, a new download does not prune.
+        assert!(!worker.media_budget.added(100));
     }
 
     #[test]
