@@ -584,11 +584,13 @@ pub enum Action {
     /// Drops a replaced profile picture's decoded image, so the same path
     /// shows the new picture instead of the cached old one.
     ForgetAvatar(PathBuf),
-    /// Fetches a TikTok link's cover and details once it comes into view.
+    /// Fetches a TikTok or Facebook link's cover and details once it comes
+    /// into view.
     LoadTikTok {
         link: String,
     },
-    /// Plays or pauses a TikTok link in its message, downloading on demand.
+    /// Plays or pauses a TikTok or Facebook link in its message, downloading
+    /// on demand.
     PlayTikTok {
         chat: ChatId,
         message: String,

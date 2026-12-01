@@ -1,8 +1,9 @@
-//! TikTok links played inside the chat. A link is resolved through TikTok's own
-//! public web page, which names the clip's MP4 (or a photo post's pictures) and
-//! cover image. They are kept in a byte-bounded cache under `cache/tiktok`, keyed
-//! by the link. Only the link itself is sent, and only to TikTok's hosts; this is
-//! plain HTTP, no browser.
+//! TikTok and Facebook links played inside the chat. A TikTok link is resolved
+//! through TikTok's own public web page, which names the clip's MP4 (or a photo
+//! post's pictures) and cover image; `crate::facebook` does the same for
+//! Facebook. They are kept in a byte-bounded cache per site (`cache/tiktok`,
+//! `cache/facebook`), keyed by the link. Only the link itself is sent, and only
+//! to that site's hosts; this is plain HTTP, no browser.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -12,27 +13,115 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Bytes of videos, covers and metadata kept on disk.
+/// Bytes of videos, covers and metadata kept on disk, per site.
 pub const DISK_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PAGE: u64 = 4 * 1024 * 1024;
-const MAX_COVER: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_COVER: u64 = 4 * 1024 * 1024;
 /// Largest clip downloaded; TikToks at the web player's quality are far smaller.
-const MAX_VIDEO: u64 = 64 * 1024 * 1024;
-/// Prefer the best rendition up to this size when TikTok offers several.
-const PREFERRED_VIDEO: u64 = 24 * 1024 * 1024;
-const COVER_SIDE: u32 = 480;
+pub(crate) const MAX_VIDEO: u64 = 64 * 1024 * 1024;
+/// Prefer the best rendition up to this size when a site offers several.
+pub(crate) const PREFERRED_VIDEO: u64 = 24 * 1024 * 1024;
+pub(crate) const COVER_SIDE: u32 = 480;
 /// Photo-post pictures are kept large enough for the image viewer.
 const PHOTO_SIDE: u32 = 1600;
 const MAX_PHOTO: u64 = 16 * 1024 * 1024;
 /// TikTok allows 35 pictures in a photo post.
 const MAX_PHOTOS: usize = 35;
-const PAGE_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const PAGE_TIMEOUT: Duration = Duration::from_secs(20);
 const VIDEO_TIMEOUT: Duration = Duration::from_secs(120);
-/// TikTok serves its page data to ordinary browsers only.
-const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
+/// TikTok and Facebook serve their page data to ordinary browsers only.
+pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
                           (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 const REFERER: &str = "https://www.tiktok.com/";
 const DATA_MARKER: &str = "id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"";
+
+const TIKTOK: Host = Host {
+    site: "TikTok",
+    noun: "TikTok",
+    referer: REFERER,
+    allowed: allowed_media,
+};
+
+/// A site whose video links play in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Site {
+    TikTok,
+    Facebook,
+}
+
+impl Site {
+    /// The site a canonical link (from [`find_playable`]) belongs to.
+    pub fn of(link: &str) -> Self {
+        if crate::facebook::find(link).as_deref() == Some(link) {
+            Self::Facebook
+        } else {
+            Self::TikTok
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TikTok => "TikTok",
+            Self::Facebook => "Facebook",
+        }
+    }
+
+    /// Its cache folder, under the app's cache directory.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::TikTok => "tiktok",
+            Self::Facebook => "facebook",
+        }
+    }
+}
+
+/// Which sites' links play in place, from Settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Sites {
+    pub tiktok: bool,
+    pub facebook: bool,
+}
+
+impl Sites {
+    pub fn allows(self, site: Site) -> bool {
+        match site {
+            Site::TikTok => self.tiktok,
+            Site::Facebook => self.facebook,
+        }
+    }
+}
+
+/// The first link in `text` that plays in place on one of `sites`, in its
+/// canonical form (also its cache key). Earlier links win across sites.
+pub fn find_playable(text: &str, sites: Sites) -> Option<String> {
+    let tiktok = sites.tiktok && mentions_tiktok(text);
+    let facebook = sites.facebook && crate::facebook::mentioned(text);
+    if !tiktok && !facebook {
+        return None;
+    }
+    tokens(text).find_map(|token| {
+        tiktok.then(|| canonical(token)).flatten().or_else(|| {
+            facebook
+                .then(|| crate::facebook::canonical(token))
+                .flatten()
+        })
+    })
+}
+
+/// Whether a playable link's player is portrait (TikToks and Facebook reels)
+/// rather than landscape. It is known from the link alone, so a row's height
+/// never depends on what has been fetched.
+pub fn portrait(link: &str) -> bool {
+    match Site::of(link) {
+        Site::TikTok => true,
+        Site::Facebook => crate::facebook::portrait(link),
+    }
+}
+
+fn tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || "<>\"'()[]{}".contains(c))
+        .filter(|token| !token.is_empty())
+}
 
 /// What the chat shows for a TikTok link. Paths are filled from the cache.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -91,17 +180,19 @@ pub fn find(text: &str) -> Option<String> {
     if !mentions_tiktok(text) {
         return None;
     }
-    text.split(|c: char| c.is_whitespace() || "<>\"'()[]{}".contains(c))
+    tokens(text)
         .filter(|token| mentions_tiktok(token))
         .find_map(canonical)
 }
 
-/// `text` with its first TikTok link taken out, for a bubble whose player
-/// already stands for that link. Empty when the link was all it said.
-pub fn without_link(text: &str) -> String {
-    let token = text
-        .split(|c: char| c.is_whitespace() || "<>\"'()[]{}".contains(c))
-        .find(|token| mentions_tiktok(token) && canonical(token).is_some());
+/// `text` with the first occurrence of `link` (a canonical link from
+/// [`find_playable`]) taken out, for a bubble whose player already stands for
+/// that link. Empty when the link was all it said.
+pub fn without_link(text: &str, link: &str) -> String {
+    let token = tokens(text).find(|token| {
+        canonical(token).as_deref() == Some(link)
+            || crate::facebook::canonical(token).as_deref() == Some(link)
+    });
     let Some(token) = token else {
         return text.to_owned();
     };
@@ -166,10 +257,17 @@ fn canonical(token: &str) -> Option<String> {
     }
 }
 
-/// Returns the clip for `link` from the cache or TikTok. With `video`, the MP4
-/// or a photo post's pictures are downloaded too; otherwise only the details
-/// and cover are fetched.
+/// Returns the clip for `link` (from [`find_playable`]) from the cache or its
+/// site. With `video`, the MP4 or a photo post's pictures are downloaded too;
+/// otherwise only the details and cover are fetched.
 pub fn fetch(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
+    if Site::of(link) == Site::Facebook {
+        return crate::facebook::fetch(link, dir, video);
+    }
+    fetch_tiktok(link, dir, video)
+}
+
+fn fetch_tiktok(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
     if find(link).as_deref() != Some(link) {
         return Err("Not a TikTok video link".into());
     }
@@ -192,7 +290,7 @@ pub fn fetch(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
     let item = parse(&page.html)?;
     if !files.cover.is_file()
         && let Some(url) = &item.cover
-        && let Err(error) = save_cover(url, &files.cover)
+        && let Err(error) = save_image(&TIKTOK, url, &files.cover, COVER_SIDE, MAX_COVER)
     {
         log::debug!("TikTok cover unavailable: {error}");
     }
@@ -200,12 +298,12 @@ pub fn fetch(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
         for (index, url) in item.photos.iter().enumerate() {
             let dest = files.photo(index);
             if !dest.is_file() {
-                save_image(url, &dest, PHOTO_SIDE, MAX_PHOTO)
+                save_image(&TIKTOK, url, &dest, PHOTO_SIDE, MAX_PHOTO)
                     .map_err(|_| "Could not download the photos".to_owned())?;
             }
         }
     } else if video {
-        download_video(&item.videos, &page.cookies, &files.video)?;
+        download_video(&TIKTOK, &item.videos, &page.cookies, &files.video)?;
     }
     let json = serde_json::to_vec(&item.clip).map_err(|_| "Could not store the TikTok")?;
     write_atomically(&files.meta, &json).map_err(|_| "Could not store the TikTok")?;
@@ -215,16 +313,17 @@ pub fn fetch(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
         .ok_or_else(|| "Could not store the TikTok".into())
 }
 
-struct Files {
+/// One link's files in a site's cache folder.
+pub(crate) struct Files {
     dir: PathBuf,
-    key: String,
-    meta: PathBuf,
-    cover: PathBuf,
-    video: PathBuf,
+    pub key: String,
+    pub meta: PathBuf,
+    pub cover: PathBuf,
+    pub video: PathBuf,
 }
 
 impl Files {
-    fn new(dir: &Path, link: &str) -> Self {
+    pub fn new(dir: &Path, link: &str) -> Self {
         let digest = Sha256::digest(link.as_bytes());
         let key: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
         Self {
@@ -240,7 +339,7 @@ impl Files {
         self.dir.join(format!("{}.p{index}.jpg", self.key))
     }
 
-    fn cached(&self) -> Option<Clip> {
+    pub fn cached(&self) -> Option<Clip> {
         let mut clip: Clip = serde_json::from_slice(&fs::read(&self.meta).ok()?).ok()?;
         clip.cover = self.cover.is_file().then(|| self.cover.clone());
         clip.video = self.video.is_file().then(|| self.video.clone());
@@ -252,7 +351,7 @@ impl Files {
     }
 
     /// Marks the entry as recently used for pruning.
-    fn touch(&self) {
+    pub fn touch(&self) {
         let photos = (0..MAX_PHOTOS).map(|index| self.photo(index));
         for path in [self.meta.clone(), self.cover.clone(), self.video.clone()]
             .into_iter()
@@ -459,6 +558,17 @@ fn parse(html: &str) -> Result<Item, String> {
     })
 }
 
+/// How media is fetched from one site: its name for messages, the page it is
+/// requested from, and the only hosts it may come from.
+pub(crate) struct Host {
+    /// The site, as in "TikTok refused the download".
+    pub site: &'static str,
+    /// One post, as in "Could not store the Facebook video".
+    pub noun: &'static str,
+    pub referer: &'static str,
+    pub allowed: fn(&str) -> bool,
+}
+
 /// Media comes only over HTTPS from TikTok's own and CDN hosts.
 fn allowed_media(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
@@ -483,10 +593,15 @@ fn allowed_media(url: &str) -> bool {
         .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
 }
 
-fn media_request(url: &str, cookies: &str, timeout: Duration) -> Result<ureq::Body, String> {
+fn media_request(
+    host: &Host,
+    url: &str,
+    cookies: &str,
+    timeout: Duration,
+) -> Result<ureq::Body, String> {
     let mut request = ureq::get(url)
         .header("User-Agent", USER_AGENT)
-        .header("Referer", REFERER);
+        .header("Referer", host.referer);
     if !cookies.is_empty() {
         request = request.header("Cookie", cookies);
     }
@@ -496,18 +611,25 @@ fn media_request(url: &str, cookies: &str, timeout: Duration) -> Result<ureq::Bo
         .max_redirects(3)
         .build()
         .call()
-        .map_err(|_| "TikTok refused the download".to_owned())?;
+        .map_err(|_| format!("{} refused the download", host.site))?;
     let landed = ureq::ResponseExt::get_uri(&response).to_string();
-    if !allowed_media(&landed) {
-        return Err("TikTok sent the download elsewhere".into());
+    if !(host.allowed)(&landed) {
+        return Err(format!("{} sent the download elsewhere", host.site));
     }
     Ok(response.into_body())
 }
 
-fn download_video(urls: &[String], cookies: &str, dest: &Path) -> Result<(), String> {
-    let mut last = String::from("This TikTok has no playable video");
+/// Downloads the first of `urls` that answers with an MP4, within
+/// [`MAX_VIDEO`].
+pub(crate) fn download_video(
+    host: &Host,
+    urls: &[String],
+    cookies: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    let mut last = format!("This {} has no playable video", host.noun);
     for url in urls {
-        match download_one(url, cookies, dest) {
+        match download_one(host, url, cookies, dest) {
             Ok(()) => return Ok(()),
             Err(error) => last = error,
         }
@@ -515,24 +637,25 @@ fn download_video(urls: &[String], cookies: &str, dest: &Path) -> Result<(), Str
     Err(last)
 }
 
-fn download_one(url: &str, cookies: &str, dest: &Path) -> Result<(), String> {
-    let mut body = media_request(url, cookies, VIDEO_TIMEOUT)?;
+fn download_one(host: &Host, url: &str, cookies: &str, dest: &Path) -> Result<(), String> {
+    let mut body = media_request(host, url, cookies, VIDEO_TIMEOUT)?;
     let mut reader = body.with_config().limit(MAX_VIDEO).reader();
     let staging = staging(dest);
+    let store = || format!("Could not store the {}", host.noun);
     let result = (|| {
-        let mut file = File::create(&staging).map_err(|_| "Could not store the TikTok")?;
+        let mut file = File::create(&staging).map_err(|_| store())?;
         let mut head = [0u8; 12];
         reader
             .read_exact(&mut head)
-            .map_err(|_| "TikTok sent no video")?;
+            .map_err(|_| format!("{} sent no video", host.site))?;
         if &head[4..8] != b"ftyp" {
-            return Err("TikTok sent something other than a video".to_owned());
+            return Err(format!("{} sent something other than a video", host.site));
         }
-        file.write_all(&head)
-            .map_err(|_| "Could not store the TikTok")?;
-        std::io::copy(&mut reader, &mut file).map_err(|_| "The TikTok download stopped")?;
-        file.sync_all().map_err(|_| "Could not store the TikTok")?;
-        fs::rename(&staging, dest).map_err(|_| "Could not store the TikTok".to_owned())
+        file.write_all(&head).map_err(|_| store())?;
+        std::io::copy(&mut reader, &mut file)
+            .map_err(|_| format!("The {} download stopped", host.noun))?;
+        file.sync_all().map_err(|_| store())?;
+        fs::rename(&staging, dest).map_err(|_| store())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&staging);
@@ -540,13 +663,15 @@ fn download_one(url: &str, cookies: &str, dest: &Path) -> Result<(), String> {
     result
 }
 
-fn save_cover(url: &str, dest: &Path) -> Result<(), String> {
-    save_image(url, dest, COVER_SIDE, MAX_COVER)
-}
-
-/// Stores a TikTok image as a JPEG no larger than `side` on either edge.
-fn save_image(url: &str, dest: &Path, side: u32, limit: u64) -> Result<(), String> {
-    let bytes = media_request(url, "", PAGE_TIMEOUT)?
+/// Stores an image from `host` as a JPEG no larger than `side` on either edge.
+pub(crate) fn save_image(
+    host: &Host,
+    url: &str,
+    dest: &Path,
+    side: u32,
+    limit: u64,
+) -> Result<(), String> {
+    let bytes = media_request(host, url, "", PAGE_TIMEOUT)?
         .with_config()
         .limit(limit)
         .read_to_vec()
@@ -575,7 +700,7 @@ fn staging(dest: &Path) -> PathBuf {
     dest.with_file_name(format!(".{name}.{}.part", std::process::id()))
 }
 
-fn write_atomically(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomically(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let staging = staging(dest);
     let result = fs::write(&staging, bytes).and_then(|()| fs::rename(&staging, dest));
     if result.is_err() {
@@ -586,7 +711,7 @@ fn write_atomically(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Keeps the cache within `budget`, dropping the least recently used clips
 /// whole. Staging files of other processes are abandoned and removed.
-fn prune(dir: &Path, budget: u64, keep: &str) {
+pub(crate) fn prune(dir: &Path, budget: u64, keep: &str) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -690,22 +815,63 @@ mod tests {
 
     #[test]
     fn the_link_text_gives_way_to_the_player() {
-        assert_eq!(without_link("https://vm.tiktok.com/ZN8H4ATbe/"), "");
-        assert_eq!(without_link("  https://vm.tiktok.com/ZN8H4ATbe/.\n"), "");
+        let link = "https://vm.tiktok.com/ZN8H4ATbe/";
+        assert_eq!(without_link("https://vm.tiktok.com/ZN8H4ATbe/", link), "");
         assert_eq!(
-            without_link("look at this https://vm.tiktok.com/ZN8H4ATbe/ lol"),
+            without_link("  https://vm.tiktok.com/ZN8H4ATbe/.\n", link),
+            ""
+        );
+        assert_eq!(
+            without_link("look at this https://vm.tiktok.com/ZN8H4ATbe/ lol", link),
             "look at this lol"
         );
         assert_eq!(
-            without_link("ha\nhttps://vm.tiktok.com/ZN8H4ATbe/\nso true"),
+            without_link("ha\nhttps://vm.tiktok.com/ZN8H4ATbe/\nso true", link),
             "ha\nso true"
         );
         // Only the link the player stands for goes; other links stay.
         assert_eq!(
-            without_link("https://example.com/tiktok.com https://vm.tiktok.com/A/"),
+            without_link(
+                "https://example.com/tiktok.com https://vm.tiktok.com/A/",
+                "https://vm.tiktok.com/A/"
+            ),
             "https://example.com/tiktok.com"
         );
-        assert_eq!(without_link("no link"), "no link");
+        assert_eq!(without_link("no link", link), "no link");
+        let reel = "https://www.facebook.com/share/r/1A8CG3PxhJ/";
+        assert_eq!(
+            without_link("https://www.facebook.com/share/r/1A8CG3PxhJ/ haha", reel),
+            "haha"
+        );
+    }
+
+    #[test]
+    fn finds_the_first_playable_link_among_switched_on_sites() {
+        let both = Sites {
+            tiktok: true,
+            facebook: true,
+        };
+        let text = "https://fb.watch/abcDEF12/ and https://vm.tiktok.com/Two/";
+        assert_eq!(
+            find_playable(text, both).as_deref(),
+            Some("https://fb.watch/abcDEF12/")
+        );
+        let tiktok = Sites {
+            facebook: false,
+            ..both
+        };
+        assert_eq!(
+            find_playable(text, tiktok).as_deref(),
+            Some("https://vm.tiktok.com/Two/")
+        );
+        assert_eq!(find_playable(text, Sites::default()), None);
+        assert_eq!(Site::of("https://fb.watch/abcDEF12/"), Site::Facebook);
+        assert_eq!(Site::of("https://vm.tiktok.com/Two/"), Site::TikTok);
+        assert!(portrait("https://vm.tiktok.com/Two/"));
+        assert!(portrait("https://www.facebook.com/reel/1816561869295855/"));
+        assert!(!portrait(
+            "https://www.facebook.com/watch/?v=1816561869295855"
+        ));
     }
 
     #[test]

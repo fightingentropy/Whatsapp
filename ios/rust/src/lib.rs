@@ -7,6 +7,8 @@ pub mod backend;
 #[cfg(target_os = "macos")]
 #[path = "../../../src/background.rs"]
 pub mod background;
+#[path = "../../../src/facebook.rs"]
+pub mod facebook;
 #[path = "../../../src/model.rs"]
 pub mod model;
 // The shared worker's tests check which downloads open in a viewer.

@@ -225,6 +225,16 @@ and archive. This is an explicit additional target; keep the Mac build intact.
   keep the link. Videos reuse the single `video::Player` keyed by the text
   message; pictures open in the image viewer. Test with `--demo-page tiktok`,
   `tiktok-photos` and parser fixtures, not live links.
+- `src/facebook.rs` plays Facebook video links the same way (Settings
+  `facebook_inline`), through `tiktok.rs`'s `Site`/`Sites`, `find_playable`,
+  `Clip`/`Load`, cache and downloads; app actions/events keep their TikTok
+  names. It reads the public page's `<script type="application/json">` blocks
+  for `browser_native_hd_url`/`sd_url` of the video whose id the final address
+  names (never another video on the page), follows meta-refresh share redirects
+  only within facebook.com, and accepts media only from fbcdn.net/facebook.com.
+  Reels and `/share/r/` links are 9:16, other Facebook links 16:9, decided from
+  the link alone. Cache `cache/facebook`. Test with `--demo-page facebook`,
+  `facebook-video` and synthetic pages, not live links.
 - `src/sticker_still.rs` decodes a sticker's first frame (at most 320 px) on one
   background worker, for picker tiles and stickers that are not playing; egui's
   own loader would decode every frame on the interface thread. Stills drawn in

@@ -2980,11 +2980,12 @@ impl Worker {
             Command::FetchTikTok { link, video } => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
-                let dir = self.dirs.cache.join("tiktok");
+                let site = crate::tiktok::Site::of(&link);
+                let dir = self.dirs.cache.join(site.folder());
                 tokio::task::spawn_blocking(move || {
                     let result = crate::tiktok::fetch(&link, &dir, video);
                     if let Err(error) = &result {
-                        log::debug!("TikTok fetch failed: {error}");
+                        log::debug!("{} fetch failed: {error}", site.name());
                     }
                     let _ = events.send(Event::TikTok {
                         link,

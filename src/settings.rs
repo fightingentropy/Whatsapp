@@ -45,6 +45,8 @@ pub struct Settings {
     pub show_sender_pictures: bool,
     /// Show TikTok links as videos that play in the chat.
     pub tiktok_inline: bool,
+    /// Show Facebook video links as videos that play in the chat.
+    pub facebook_inline: bool,
     /// Last open chat, restored at startup.
     pub last_chat: Option<String>,
     pub show_shortcut_hints: bool,
@@ -76,6 +78,7 @@ impl Default for Settings {
             auto_download: true,
             show_sender_pictures: false,
             tiktok_inline: true,
+            facebook_inline: true,
             last_chat: None,
             show_shortcut_hints: true,
             recent_emoji: Vec::new(),
@@ -96,6 +99,14 @@ pub const BUILT_IN_GIPHY_KEY: Option<&str> = match option_env!("WHATSAPP_GIPHY_K
 };
 
 impl Settings {
+    /// Sites whose video links play inside the chat.
+    pub fn inline_sites(&self) -> crate::tiktok::Sites {
+        crate::tiktok::Sites {
+            tiktok: self.tiktok_inline,
+            facebook: self.facebook_inline,
+        }
+    }
+
     /// Returns the user key, built-in key, or `None`.
     pub fn effective_giphy_key(&self) -> Option<String> {
         let own = self.giphy_key.trim();

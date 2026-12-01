@@ -47,7 +47,8 @@ enum ScrollAxis {
     Vertical,
 }
 /// Delay after the last keystroke before clearing typing state.
-/// TikTok links fetched at once as they come into view; a play click may add one.
+/// TikTok and Facebook links fetched at once as they come into view; a play
+/// click may add one.
 const TIKTOK_FETCHES: usize = 2;
 
 const COMPOSING_TIMEOUT: Duration = Duration::from_secs(4);
@@ -243,7 +244,7 @@ pub struct App {
     pub video: crate::video::Player,
     /// A video or TikTok link to play once its download arrives.
     video_to_play: Option<(ChatId, String)>,
-    /// TikTok links seen in chats, keyed by canonical link.
+    /// TikTok and Facebook links seen in chats, keyed by canonical link.
     pub tiktok: HashMap<String, crate::tiktok::Load>,
     /// Expanded presentation of the same in-chat player, including downloads.
     pub video_preview: Option<(ChatId, String)>,
@@ -2433,7 +2434,10 @@ impl App {
                     .values()
                     .filter(|load| matches!(load, crate::tiktok::Load::Fetching { .. }))
                     .count();
-                if self.settings.tiktok_inline
+                if self
+                    .settings
+                    .inline_sites()
+                    .allows(crate::tiktok::Site::of(&link))
                     && !self.tiktok.contains_key(&link)
                     && in_flight < TIKTOK_FETCHES
                 {
@@ -3070,10 +3074,13 @@ impl App {
         }
     }
 
-    /// The TikTok link a message plays in place, while that is switched on.
+    /// The TikTok or Facebook link a message plays in place, while that site
+    /// is switched on.
     pub fn tiktok_link(&self, row: &Message) -> Option<String> {
         match &row.content {
-            Content::Text { text, .. } if self.settings.tiktok_inline => crate::tiktok::find(text),
+            Content::Text { text, .. } => {
+                crate::tiktok::find_playable(text, self.settings.inline_sites())
+            }
             _ => None,
         }
     }
@@ -4632,6 +4639,33 @@ mod tests {
             [("https://vm.tiktok.com/Second/".to_owned(), false)],
             "at most two fetches run at once"
         );
+    }
+
+    #[test]
+    fn facebook_links_follow_their_own_switch() {
+        const REEL: &str = "https://www.facebook.com/share/r/1A8CG3PxhJ/";
+        let (mut app, _events) = app_with_tiktok();
+        let ctx = egui::Context::default();
+        app.settings.auto_download = false;
+        app.settings.facebook_inline = false;
+        app.apply(Action::LoadTikTok { link: REEL.into() }, &ctx);
+        assert!(tiktok_fetches(&app).is_empty());
+        app.settings.facebook_inline = true;
+        app.settings.tiktok_inline = false;
+        app.apply(Action::LoadTikTok { link: REEL.into() }, &ctx);
+        assert_eq!(tiktok_fetches(&app), [(REEL.to_owned(), false)]);
+        let mut row = message("fixture", "reel", 2);
+        row.content = Content::Text {
+            text: format!("{TIKTOK} then {REEL}"),
+            preview: None,
+        };
+        assert_eq!(
+            app.tiktok_link(&row).as_deref(),
+            Some(REEL),
+            "a switched-off TikTok gives way to the Facebook link"
+        );
+        app.settings.facebook_inline = false;
+        assert_eq!(app.tiktok_link(&row), None);
     }
 
     #[test]

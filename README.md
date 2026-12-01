@@ -228,6 +228,19 @@ See [PERFORMANCE.md](PERFORMANCE.md) for measurements, remaining costs and valid
   Chats › Play TikTok videos in chats**, which leaves TikTok links as ordinary
   links. TikTok can change its page at any time, so this may stop working until
   the app is updated.
+- **Facebook videos play in the chat too.** Facebook video links
+  (`facebook.com/share/r/…` and `/share/v/…`, `/reel/…`, `/watch/?v=…`,
+  `/{page}/videos/…` and `fb.watch/…`) get the same in-place player: portrait
+  for reels and reel share links, landscape for other videos, with a
+  **Facebook** badge that opens the post in your browser. Whatsapp reads
+  Facebook's public video page (following its share-link redirect only within
+  Facebook) for the thumbnail, author and caption, and downloads Facebook's own
+  MP4 (720p, or 360p when the 720p one would be large) when you click or while
+  automatic downloads are on. Only the link is sent, only to Facebook's own
+  hosts, with no account or login. Videos that need a Facebook login, and posts
+  that are not videos, say so in the player or stay ordinary links. Turn this off
+  with **Settings › Chats › Play Facebook videos in chats**. Facebook can change
+  its page at any time, so this may stop working until the app is updated.
 - **Emoji, GIF, and sticker picker.** Search emoji and GIFs, use recent emoji
   and stickers, and save stickers with a right-click. Emoji autocomplete and
   picker search select their first match; use the arrow keys and Enter to
@@ -333,7 +346,8 @@ to try the same synthetic clips in the chat. `video-preview` and
 `portrait-video-preview` open them in the larger player.
 `--demo-page tiktok` shows a TikTok link with the portrait clip already cached,
 `tiktok-photos` a two-picture photo post; `tiktok-loading` and `tiktok-failed`
-show the other states. None use the network.
+show the other states. `facebook` shows a cached Facebook reel and
+`facebook-video` a landscape Facebook video. None use the network.
 
 For a local test DMG:
 
@@ -389,7 +403,8 @@ Downloaded media and avatars are under
 Derived video previews are in its `media/video-posters/` subdirectory and are
 trimmed independently of the original videos.
 TikTok clips, pictures, covers and details are in its `tiktok/` subdirectory,
-kept to 256 MiB by dropping the least recently used posts.
+and Facebook videos in `facebook/`; each is kept to 256 MiB by dropping the
+least recently used posts.
 Window state uses eframe's independent `whatsapp` app id.
 On first launch after upgrading from our previous **ZapFast Silicon** build,
 Whatsapp moves only the `org.erlin.zapfast-silicon` profile and cache to these

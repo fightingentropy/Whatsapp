@@ -1147,8 +1147,8 @@ struct View<'a> {
     player: &'a crate::audio::Player,
     video: &'a crate::video::Player,
     video_visible: &'a std::cell::Cell<bool>,
-    /// TikTok links play in place when on; otherwise they stay links.
-    tiktok_inline: bool,
+    /// Sites whose video links play in place; other links stay links.
+    inline_sites: crate::tiktok::Sites,
     tiktok: &'a HashMap<String, crate::tiktok::Load>,
     copy_rows: &'a Mutex<Vec<Arc<crate::transcript::Row>>>,
     layout_pending: &'a std::cell::Cell<bool>,
@@ -1201,7 +1201,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
         player: &app.player,
         video: &app.video,
         video_visible: &video_visible,
-        tiktok_inline: app.settings.tiktok_inline,
+        inline_sites: app.settings.inline_sites(),
         tiktok: &app.tiktok,
         copy_rows: app.copy_rows.as_ref(),
         layout_pending: &layout_pending,
@@ -1238,7 +1238,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
         && view.anchor.is_none()
         && !ui.input(|input| input.pointer.any_down() || input.smooth_scroll_delta.y != 0.0);
     let contact_names = app.settings.names_from_contacts;
-    let tiktok_inline = app.settings.tiktok_inline;
+    let inline_sites = app.settings.inline_sites();
     // Do not animate programmatic scrolling. Pending animations can delay a
     // later request to reach the end.
     let mut edge_scrolled_up = false;
@@ -1296,7 +1296,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
                         ui.ctx().pixels_per_point(),
                         chat.is_group() || app_pictures,
                         contact_names,
-                        tiktok_inline,
+                        inline_sites,
                     );
                     let old_anchor = heights.anchor.clone();
                     let mut first_visible = None;
@@ -2583,15 +2583,12 @@ fn content(
     }
     match &message.content {
         Content::Text { text, preview } => {
-            let tiktok = view
-                .tiktok_inline
-                .then(|| crate::tiktok::find(text))
-                .flatten();
+            let tiktok = crate::tiktok::find_playable(text, view.inline_sites);
             let span = if let Some(link) = &tiktok {
                 // The player replaces WhatsApp's small card and the link text;
                 // its badge opens the link.
                 let drawn = tiktok_player(ui, view, message, link, width, actions);
-                let rest = crate::tiktok::without_link(text);
+                let rest = crate::tiktok::without_link(text, link);
                 if rest.trim().is_empty() {
                     // Copying across messages still yields the link.
                     let row = Arc::new(transcript_row(view, message, text.clone(), Vec::new()));
@@ -3140,8 +3137,11 @@ pub(super) fn paint_video_poster(ui: &egui::Ui, message: &Message, rect: Rect, r
 
 /// Default image bounds based on [`CARD_WIDTH`].
 const PICTURE_WIDTH: f32 = CARD_WIDTH;
-/// Width of an in-place TikTok player; its height follows TikTok's 9:16.
+/// Width of an in-place portrait player (TikToks, Facebook reels); its height
+/// follows their 9:16.
 const TIKTOK_WIDTH: f32 = 240.0;
+/// Width of an in-place landscape player (other Facebook videos), at 16:9.
+const LANDSCAPE_LINK_WIDTH: f32 = 360.0;
 const PICTURE_HEIGHT: f32 = 440.0;
 const STICKER_SIDE: f32 = 180.0;
 /// Width of an image plus bubble padding.
@@ -3684,12 +3684,14 @@ fn inline_video(
     size.x
 }
 
-/// A TikTok link as a portrait player of fixed size, so the row's height never
-/// depends on what has been fetched. The cover comes into view first; a clip
-/// downloads on play (or with automatic downloads) and plays in the shared
-/// native player, with the same controls as an attached video. A photo post
-/// pages through its pictures instead, and a click opens one in the image
-/// viewer. The TikTok badge opens the post in the browser.
+/// A TikTok or Facebook link as a player of fixed size, so the row's height
+/// never depends on what has been fetched: portrait for TikToks and Facebook
+/// reels, landscape for other Facebook videos (`tiktok::portrait`). The cover
+/// comes into view first; a clip downloads on play (or with automatic
+/// downloads) and plays in the shared native player, with the same controls as
+/// an attached video. A TikTok photo post pages through its pictures instead,
+/// and a click opens one in the image viewer. The site's badge opens the post
+/// in the browser.
 fn tiktok_player(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -3700,8 +3702,15 @@ fn tiktok_player(
 ) -> f32 {
     use crate::tiktok::Load;
     let palette = view.palette;
-    let side = width.min(TIKTOK_WIDTH).floor();
-    let size = vec2(side, (side * 16.0 / 9.0).round());
+    let site = crate::tiktok::Site::of(link);
+    let size = if crate::tiktok::portrait(link) {
+        let side = width.min(TIKTOK_WIDTH).floor();
+        vec2(side, (side * 16.0 / 9.0).round())
+    } else {
+        let side = width.min(LANDSCAPE_LINK_WIDTH).floor();
+        vec2(side, (side * 9.0 / 16.0).round())
+    };
+    let side = size.x;
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let id = bubble_id(&message.chat, &message.id);
     let load = view.tiktok.get(link);
@@ -3736,7 +3745,10 @@ fn tiktok_player(
     let failed = match load {
         Some(Load::Failed(reason)) => Some(reason.as_str()),
         _ if active.is_some_and(|active| active.state == crate::video::State::Failed) => {
-            Some("Cannot play this TikTok")
+            Some(match site {
+                crate::tiktok::Site::TikTok => "Cannot play this TikTok",
+                crate::tiktok::Site::Facebook => "Cannot play this Facebook video",
+            })
         }
         _ => None,
     };
@@ -3750,7 +3762,7 @@ fn tiktok_player(
     let shade = Color32::from_black_alpha(150);
     let badge_galley =
         ui.painter()
-            .layout_no_wrap("TikTok".into(), theme::semibold(11.0), Color32::WHITE);
+            .layout_no_wrap(site.name().into(), theme::semibold(11.0), Color32::WHITE);
     let badge = Rect::from_min_size(
         rect.min + vec2(8.0, 8.0),
         badge_galley.size() + vec2(30.0, 8.0),
@@ -3789,7 +3801,7 @@ fn tiktok_player(
                 .corner_radius(6.0)
                 .paint_at(ui, fitted);
         }
-        // Badge, so a TikTok never passes for an attachment from the sender.
+        // Badge, so a linked video never passes for an attachment from the sender.
         painter.rect_filled(badge, badge.height() / 2.0, shade);
         let text_at = badge.min + vec2(7.0, 4.0);
         let icon = Rect::from_min_size(
@@ -3821,7 +3833,12 @@ fn tiktok_player(
             if let Some(clip) = clip {
                 let mut lines = Vec::new();
                 if !clip.author.is_empty() {
-                    lines.push((format!("@{}", clip.author), theme::semibold(12.5)));
+                    // TikTok names a handle; Facebook a page or person.
+                    let author = match site {
+                        crate::tiktok::Site::TikTok => format!("@{}", clip.author),
+                        crate::tiktok::Site::Facebook => clip.author.clone(),
+                    };
+                    lines.push((author, theme::semibold(12.5)));
                 }
                 if !clip.caption.is_empty() {
                     lines.push((clip.caption.clone(), theme::regular(12.0)));
@@ -3925,7 +3942,7 @@ fn tiktok_player(
     if ui
         .interact(badge, id.with("tiktok-open"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Open in TikTok")
+        .on_hover_text(format!("Open in {}", site.name()))
         .clicked()
     {
         actions.push(Action::OpenUrl(link.to_owned()));

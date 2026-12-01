@@ -1230,6 +1230,66 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.open_chat = Some(chat.into());
                 app.scroll_to_bottom = true;
             }
+            "facebook" | "facebook-video" => {
+                // A Facebook reel (portrait) or video (landscape) already in the
+                // cache, playable offline from the fixtures.
+                let chat = SAMPLES[0].id;
+                let reel = part == "facebook";
+                let (link, fixture, width, height, author, caption): (_, &[u8], _, _, _, _) =
+                    if reel {
+                        (
+                            "https://www.facebook.com/share/r/1Demo2Reel/",
+                            include_bytes!("../tests/fixtures/inline-video-portrait.mp4"),
+                            360,
+                            640,
+                            "Harbour Kitchen",
+                            "Morning catch, straight onto the grill 🔥",
+                        )
+                    } else {
+                        (
+                            "https://www.facebook.com/watch/?v=1234567890123",
+                            include_bytes!("../tests/fixtures/inline-video.mp4"),
+                            640,
+                            360,
+                            "City Cycling Club",
+                            "Sunday ride along the canal",
+                        )
+                    };
+                let dir = app.dirs.cache.join("facebook");
+                let path = dir.join(format!("demo-{part}.mp4"));
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(&path, fixture);
+                app.tiktok.insert(
+                    link.into(),
+                    crate::tiktok::Load::Ready(crate::tiktok::Clip {
+                        author: author.into(),
+                        caption: caption.into(),
+                        width,
+                        height,
+                        seconds: 6,
+                        video: Some(path),
+                        ..Default::default()
+                    }),
+                );
+                let row = message(
+                    chat,
+                    "demo-facebook",
+                    false,
+                    jiff::Timestamp::now().as_second(),
+                    Content::Text {
+                        text: format!("haha look {link}"),
+                        preview: None,
+                    },
+                );
+                if let Some(conversation) = app.conversations.get_mut(chat) {
+                    conversation
+                        .messages
+                        .retain(|row| row.id != "demo-facebook");
+                    conversation.messages.push(row);
+                }
+                app.open_chat = Some(chat.into());
+                app.scroll_to_bottom = true;
+            }
             "voice" => {
                 // Use a valid clip for playback tests.
                 let tone: Vec<f32> = (0..crate::voice::RATE * 6)
@@ -1541,6 +1601,8 @@ mod tests {
             "tiktok-loading",
             "tiktok-failed",
             "tiktok-photos",
+            "facebook",
+            "facebook-video",
             "recording",
             "gifs",
             "gifs-badkey",
@@ -1755,6 +1817,86 @@ mod tests {
                 action,
                 crate::model::Action::OpenUrl(_) | crate::model::Action::OpenFile(_)
             )));
+        }
+    }
+
+    #[test]
+    fn facebook_links_play_in_place_in_their_shape_unless_switched_off() {
+        for (page, link, ratio) in [
+            (
+                "facebook",
+                "https://www.facebook.com/share/r/1Demo2Reel/",
+                16.0 / 9.0,
+            ),
+            (
+                "facebook-video",
+                "https://www.facebook.com/watch/?v=1234567890123",
+                9.0 / 16.0,
+            ),
+        ] {
+            for inline in [true, false] {
+                let mut app = app();
+                app.settings.facebook_inline = inline;
+                apply_flags(&mut app, Some(page));
+                let chat = SAMPLES[0].id;
+                let ctx = egui::Context::default();
+                app.attach(&ctx);
+                render(&mut app, &ctx);
+                let rect = ctx.data(|data| {
+                    data.get_temp::<egui::Rect>(
+                        crate::ui::conversation::bubble_id(chat, "demo-facebook").with("tiktok"),
+                    )
+                });
+                let Some(rect) = rect else {
+                    assert!(!inline, "{page}: the player is drawn while switched on");
+                    continue;
+                };
+                assert!(inline, "{page}: switched off, the link stays a link");
+                assert!(
+                    (rect.height() / rect.width() - ratio).abs() < 0.01,
+                    "{page}: {rect:?}"
+                );
+                let click = |app: &mut App, pos: egui::Pos2| {
+                    app.actions.clear();
+                    for pressed in [true, false] {
+                        let mut output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(1180.0, 780.0),
+                                )),
+                                events: vec![
+                                    egui::Event::PointerMoved(pos),
+                                    egui::Event::PointerButton {
+                                        pos,
+                                        button: egui::PointerButton::Primary,
+                                        pressed,
+                                        modifiers: egui::Modifiers::NONE,
+                                    },
+                                ],
+                                ..Default::default()
+                            },
+                            |ui| crate::ui::show(app, ui),
+                        );
+                        output.textures_delta.clear();
+                    }
+                    std::mem::take(&mut app.actions)
+                };
+                let actions = click(&mut app, rect.center());
+                assert!(
+                    actions.iter().any(|action| matches!(
+                        action,
+                        crate::model::Action::PlayTikTok { chat: id, message, link: played }
+                            if id == chat && message == "demo-facebook" && played == link
+                    )),
+                    "{page}: {actions:?}"
+                );
+                assert_eq!(
+                    click(&mut app, rect.min + egui::vec2(20.0, 16.0)),
+                    [crate::model::Action::OpenUrl(link.into())],
+                    "{page}: the Facebook badge opens the post"
+                );
+            }
         }
     }
 

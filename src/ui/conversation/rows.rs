@@ -14,7 +14,7 @@ const SELECTION_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Default)]
 pub struct Heights {
     rows: HashMap<String, Row>,
-    context: Option<(u32, u32, bool, bool, bool)>,
+    context: Option<(u32, u32, bool, bool, crate::tiktok::Sites)>,
     selection_bytes: usize,
     pub changed: bool,
     /// First visible row and its screen position, for preserving the reader's
@@ -136,14 +136,15 @@ impl Heights {
     }
 
     /// Clears every height when something that changes row layout changed:
-    /// width, scale, sender pictures, name source or in-place TikTok players.
+    /// width, scale, sender pictures, name source or which sites' links play
+    /// in place.
     pub fn prepare(
         &mut self,
         width: f32,
         pixels: f32,
         pictures: bool,
         contact_names: bool,
-        tiktok: bool,
+        tiktok: crate::tiktok::Sites,
     ) {
         let context = (
             width.to_bits(),
@@ -233,6 +234,11 @@ impl Heights {
 mod tests {
     use super::*;
 
+    const SITES: crate::tiktok::Sites = crate::tiktok::Sites {
+        tiktok: true,
+        facebook: true,
+    };
+
     fn snapshot(body: String) -> Selection {
         Selection::new(Arc::new(crate::transcript::Row {
             body,
@@ -243,7 +249,7 @@ mod tests {
     #[test]
     fn selection_cache_is_bounded_and_invalidations_release_it() {
         let mut heights = Heights::default();
-        heights.prepare(600.0, 2.0, false, true, true);
+        heights.prepare(600.0, 2.0, false, true, SITES);
         for id in ["cached", "too-large"] {
             heights.set(id, None, 30.0);
             heights.set(id, None, 30.0);
@@ -282,7 +288,7 @@ mod tests {
         heights.invalidate("cached");
         assert_eq!(heights.selection_bytes, 0);
         heights.set_selection("too-large", snapshot("smaller".into()));
-        heights.prepare(500.0, 2.0, false, true, true);
+        heights.prepare(500.0, 2.0, false, true, SITES);
         assert_eq!(heights.selection_bytes, 0, "resizing clears geometry");
         assert!(heights.selection("too-large").is_none());
     }
@@ -290,11 +296,15 @@ mod tests {
     #[test]
     fn switching_tiktok_players_remeasures_rows() {
         let mut heights = Heights::default();
-        heights.prepare(600.0, 2.0, false, true, true);
+        heights.prepare(600.0, 2.0, false, true, SITES);
         heights.set("link", None, 30.0);
         heights.set("link", None, 30.0);
         assert_eq!(heights.get("link", None), Some(30.0));
-        heights.prepare(600.0, 2.0, false, true, false);
+        let no_facebook = crate::tiktok::Sites {
+            facebook: false,
+            ..SITES
+        };
+        heights.prepare(600.0, 2.0, false, true, no_facebook);
         assert_eq!(heights.get("link", None), None);
     }
 }
