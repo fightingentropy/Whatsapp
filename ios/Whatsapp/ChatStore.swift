@@ -71,7 +71,25 @@ final class ChatStore {
     /// One ticket per accepted load/around/newer command, in send order. The
     /// worker answers each with exactly one page reply, in FIFO order; tickets
     /// abandoned by a visit boundary or merge discard their late reply.
-    @ObservationIgnored var pageReplies: [(id: UUID, live: Bool)] = []
+    /// A `prefetch` ticket warms the conversation cache for that chat instead
+    /// of answering the open window.
+    @ObservationIgnored var pageReplies: [(id: UUID, live: Bool, prefetch: String?)] = []
+    /// Chats whose latest page is being read into the cache ahead of opening.
+    @ObservationIgnored var prefetching: Set<String> = []
+    @ObservationIgnored var prefetchWork: DispatchWorkItem?
+    /// The chat list and its first pages are ready; until then a cold launch
+    /// shows the pulsing mark instead of an empty list and spinners.
+    var launchReady = false
+    @ObservationIgnored var launchPrefetched = false
+    /// TikTok and Facebook links seen in bubbles, keyed by canonical link.
+    var clips: [String: ClipLoad] = [:]
+    /// The message whose clip plays once its download arrives.
+    @ObservationIgnored var pendingClipPlay: (chat: String, message: String, link: String)?
+    /// Links waiting for one of the two fetch slots.
+    @ObservationIgnored var clipQueue: [String] = []
+    /// Attachments downloading while the app is in the background, so a
+    /// refresh can wait for them before disconnecting.
+    @ObservationIgnored var backgroundDownloads: Set<String> = []
     @ObservationIgnored var recentConversations = ConversationCache()
     @ObservationIgnored var phoneHistory: [String: (complete: Bool, retryAfter: Date)] = [:]
     var gifQuery = ""
@@ -107,7 +125,7 @@ final class ChatStore {
     private let diagnostics: ConnectionDiagnostics
     @ObservationIgnored private var root: URL?
     @ObservationIgnored private var observer: NSObjectProtocol?
-    @ObservationIgnored private var engineStarted = false
+    @ObservationIgnored private(set) var engineStarted = false
     @ObservationIgnored var foreground = false
     @ObservationIgnored private var receiptsDisabled = false
     @ObservationIgnored private var requestedAvatars: Set<String> = []
@@ -150,7 +168,7 @@ final class ChatStore {
         self.hasSession = demo || defaults.bool(forKey: "hasLinkedSession")
         self.sendReadReceipts = defaults.object(forKey: "readReceipts") as? Bool ?? true
         self.draftStorage = draftStorage
-        if demo { root = Self.demoRoot; loadDemo(); restoreDrafts(); chatsLoaded = true; return }
+        if demo { root = Self.demoRoot; loadDemo(); restoreDrafts(); chatsLoaded = true; launchReady = true; return }
         if engine is CoreEngine {
             root = try? CoreEngine.storageDirectory()
             self.draftStorage = draftStorage ?? root.map { DraftStorage(root: $0) }
@@ -200,6 +218,8 @@ final class ChatStore {
             caughtUp = false
             recentConversations.removeAll()
             requestedAvatars.removeAll()
+            forgetEngineWork()
+            scheduleLaunchTimeout()
             engine.start(root: root)
             // The stopped worker can never answer its outstanding page, phone
             // history or jump requests; the new one is asked again below.
@@ -327,6 +347,7 @@ final class ChatStore {
         status = "connecting"
         recentConversations.removeAll()
         requestedAvatars.removeAll()
+        forgetEngineWork()
         pageReplies.removeAll()
         fetchingPhone = false; loadingNewer = false; jumpRequested = false
         engine.start(root: root)
@@ -335,6 +356,11 @@ final class ChatStore {
         let deadline = clock.now + BackgroundRefresh.catchUpLimit
         func current() -> Bool { generation == backgroundGeneration && refreshing && engineStarted && !foreground }
         while !caughtUp, clock.now < deadline, !Task.isCancelled, current() {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        // Pictures, voice messages and linked videos that arrived with the
+        // backlog download within the same allowance, so opening finds them.
+        while caughtUp, !backgroundWorkDone, clock.now < deadline, !Task.isCancelled, current() {
             try? await Task.sleep(for: .milliseconds(250))
         }
         if caughtUp, !Task.isCancelled, current() { try? await Task.sleep(for: BackgroundRefresh.settle) }
@@ -561,6 +587,11 @@ final class ChatStore {
             }
             // Every page reply takes its ticket, whichever chat it is for.
             if (event.type == "messages" && event.requested == true) || ["around", "newer", "load_failed"].contains(event.type) {
+                if let chat = pageReplies.first?.prefetch {
+                    pageReplies.removeFirst()
+                    finishPrefetch(chat, event)
+                    continue
+                }
                 guard consumePageReply() else { continue }
             }
             switch event.type {
@@ -603,6 +634,7 @@ final class ChatStore {
                         audioRequest = UUID(); playedMessages = []
                         accountID = nil; accountName = "Your account"; accountAbout = nil
                         gifs = []; gifQuery = ""; savedStickers = []; recentStickers = []; stickerPacks = []
+                        clips = [:]; pendingClipPlay = nil
                         if !isDemo, let root { engine.clearTransientMedia(root: root); notifications.clear() }
                     }
                 }
@@ -736,18 +768,21 @@ final class ChatStore {
             case "stickers":
                 savedStickers = event.saved ?? []; recentStickers = event.recent ?? []; stickerPacks = event.packs ?? []
             case "incoming":
+                if let message = event.message { prefetchInBackground(message) }
                 if let message = event.message, preferences.notifications, !isDemo,
                    (!foreground || selectedChat != canonical(message.chat)),
                    chatByID(message.chat)?.muted != true {
                     notifications.show(message, name: chatByID(message.chat)?.name ?? displayName(message.sender))
                 }
             case "media":
+                if let id = event.id { backgroundDownloads.remove(id) }
                 if event.chat.map(canonical) == selectedChat, let index = messages.firstIndex(where: { $0.id == event.id }) {
                     messages[index].mediaPath = event.path
                     messages[index].mediaState = event.path == nil ? "failed" : "idle"
                     messages[index].mediaError = event.detail
                 }
             case "attachment": finishAttachment(event)
+            case "clip": finishClip(event)
             case "sync":
                 syncProgress = event.active == true ? 0 : nil
                 if !isDemo { diagnostics.record(event.active == true ? .syncStarted : .syncFinished) }
@@ -773,5 +808,7 @@ final class ChatStore {
             if loadLatestAfterPage && !loading && !loadingNewer { loadLatest() }
         }
         flushPortraits(); flushChats()
+        if chatsLoaded { schedulePrefetch() }
+        checkLaunchReady()
     }
 }

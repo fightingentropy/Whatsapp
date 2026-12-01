@@ -57,7 +57,10 @@ targets:
         NSCameraUsageDescription: Take a photo to attach to your message. Photos are sent only when you tap Send.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
-        UILaunchScreen: {}
+        # The same mark pulses in LaunchSplash until the chats are ready.
+        UILaunchScreen:
+          UIImageName: LaunchMark
+          UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         # Background App Refresh catch-up (BackgroundRefresh.identifier).
         UIBackgroundModes: [fetch]

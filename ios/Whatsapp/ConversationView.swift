@@ -19,6 +19,9 @@ struct ConversationView: View {
     @State private var infoPresented = false
     @State private var selection = Set<String>()
     @State private var selecting = false
+    /// A first page from the local archive usually lands at once; the
+    /// spinner appears only if it is noticeably slow.
+    @State private var slowLoad = false
 
     private var pageBounds: String { (store.messages.first?.id ?? "") + ":" + (store.messages.last?.id ?? "") }
     private var chat: Chat? { store.chatByID(chatID) }
@@ -27,7 +30,7 @@ struct ConversationView: View {
             VStack(spacing: 0) {
                 ScrollView {
                     LazyVStack(spacing: 3) {
-                        if store.loading || store.fetchingPhone {
+                        if store.fetchingPhone || (store.loading && (slowLoad || !store.messages.isEmpty)) {
                             ProgressView(store.fetchingPhone ? "Asking your phone for history…" : "Loading messages…")
                                 .font(.caption).padding(16)
                         } else if !(store.archiveComplete && store.phoneComplete) {
@@ -124,6 +127,12 @@ struct ConversationView: View {
                     if atBottom && !store.newerComplete && !store.loading && !store.loadingNewer && !store.fetchingPhone && !selecting {
                         historyAnchor = store.visibleMessageIDs.first; store.loadNewer()
                     }
+                }
+                .task(id: store.loading) {
+                    slowLoad = false
+                    guard store.loading else { return }
+                    do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                    slowLoad = true
                 }
                 .overlay {
                     if store.messages.isEmpty && !store.loading && !store.fetchingPhone {

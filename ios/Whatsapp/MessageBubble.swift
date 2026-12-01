@@ -77,7 +77,8 @@ struct MessageBubble: View {
                     } else {
                         VStack(alignment: .trailing, spacing: 5) {
                             VStack(alignment: .leading, spacing: 7) {
-                                if message.kind != "revoked" { richContent }
+                                if let clipLink { ClipPlayer(message: message, link: clipLink) }
+                                else if message.kind != "revoked" { richContent }
                                 if message.hasMedia && message.kind != "revoked" { media }
                                 if showsText { text }
                             }
@@ -122,9 +123,13 @@ struct MessageBubble: View {
     private var senderName: String { store.displayName(message.sender, fallback: message.senderName) }
     private var isSticker: Bool { message.kind == "sticker" && message.mediaPath != nil }
     private var showsText: Bool {
-        !message.text.isEmpty && !["poll", "contact", "location"].contains(message.content?.kind ?? "") && message.kind != "audio"
+        !displayText.isEmpty && !["poll", "contact", "location"].contains(message.content?.kind ?? "") && message.kind != "audio"
     }
-    private var isPlainText: Bool { showsText && !message.hasMedia && message.content?.preview == nil && message.quote == nil }
+    private var isPlainText: Bool { showsText && !message.hasMedia && message.content?.preview == nil && message.quote == nil && clipLink == nil }
+    /// A TikTok or Facebook link this bubble plays in place, while that site is on.
+    private var clipLink: String? { message.kind == "text" ? store.clipLink(message) : nil }
+    /// The text under a player leaves out the link the player stands for.
+    private var displayText: String { clipLink != nil ? (message.clipText ?? message.text) : message.text }
     private var bubbleColor: Color { message.fromMe ? ChatAppearance.outgoing : ChatAppearance.incoming }
     private var bubbleShape: UnevenRoundedRectangle {
         UnevenRoundedRectangle(topLeadingRadius: !message.fromMe && joinsPrevious ? 5 : 16,
@@ -133,7 +138,7 @@ struct MessageBubble: View {
                                topTrailingRadius: message.fromMe && joinsPrevious ? 5 : 16)
     }
     private var messageText: some View {
-        Text(MessageText.render(message.text, mentions: mentions, size: textSize)).textSelection(.enabled)
+        Text(MessageText.render(displayText, mentions: mentions, size: textSize)).textSelection(.enabled)
             .foregroundStyle(message.kind == "revoked" ? .secondary : .primary)
             .fixedSize(horizontal: false, vertical: true)
     }

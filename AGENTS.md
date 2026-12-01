@@ -31,7 +31,15 @@ and archive. This is an explicit additional target; keep the Mac build intact.
   when no worker is running: it connects with presence withheld
   (`Command::Presence`), waits for `Event::CaughtUp` (the offline backlog has been
   archived) up to 18 s, settles receipts and stops; opening the app during it keeps
-  that connection and restores presence. Do not claim background delivery. Test with `--demo`
+  that connection and restores presence. While not in the foreground, new messages'
+  small attachments (and linked clips) download within that allowance
+  (`prefetchInBackground`, bounded) and the refresh waits for them before stopping.
+  A cold launch shows `LaunchSplash` (the launch screen's `LaunchMark`, pulsing)
+  until chats load and the top three chats' latest pages are prefetched into the
+  conversation cache (`prefetch` page tickets share the FIFO), at most 2.5 s.
+  TikTok/Facebook players reuse the shared `tiktok`/`facebook` modules through
+  the `clip` command/event; `message_json` names the canonical link (`clip`).
+  Do not claim background delivery. Test with `--demo`
   and fixtures, never send live messages as an automated check.
 
 - The iPhone uses Observation for property-scoped view updates. Recent chat

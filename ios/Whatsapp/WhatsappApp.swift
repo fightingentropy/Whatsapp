@@ -38,7 +38,13 @@ struct WhatsappApp: App {
         WindowGroup {
             Group {
                 if store.hasSession {
-                    RootTabs()
+                    // A cold launch keeps the launch screen's mark, pulsing,
+                    // until the chat list and its first pages are ready.
+                    ZStack {
+                        RootTabs()
+                        if !store.launchReady { LaunchSplash().transition(.opacity).zIndex(1) }
+                    }
+                    .animation(.easeOut(duration: 0.25), value: store.launchReady)
                 } else { PairingView() }
             }
             .environment(store)

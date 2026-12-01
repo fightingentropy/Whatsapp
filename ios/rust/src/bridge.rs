@@ -66,6 +66,12 @@ enum Input {
         chat: String,
         message: String,
     },
+    /// A TikTok or Facebook link's details and cover, with `video` its media.
+    Clip {
+        link: String,
+        #[serde(default)]
+        video: bool,
+    },
     Avatar {
         id: String,
         #[serde(default)]
@@ -287,6 +293,9 @@ fn parse_command(input: &str, dirs: Option<&AppDirs>) -> Option<Command> {
         }
         Input::Download { chat, message } if valid_chat(&chat) && valid_id(&message) => {
             Some(Command::Download { chat, message })
+        }
+        Input::Clip { link, video } if link.len() <= 512 && playable(&link) => {
+            Some(Command::FetchTikTok { link, video })
         }
         Input::Avatar { id, full } if valid_chat(&id) => Some(Command::FetchAvatar { id, full }),
         Input::Search { query } if query.len() <= 1024 => Some(Command::SearchMessages { query }),
@@ -531,6 +540,17 @@ fn parse_command(input: &str, dirs: Option<&AppDirs>) -> Option<Command> {
     }
 }
 
+/// Every site the shared player knows; the phone applies its own switches.
+const ALL_SITES: crate::tiktok::Sites = crate::tiktok::Sites {
+    tiktok: true,
+    facebook: true,
+};
+
+/// Only a canonical link (as `message_json` names it) may be fetched.
+fn playable(link: &str) -> bool {
+    crate::tiktok::find_playable(link, ALL_SITES).as_deref() == Some(link)
+}
+
 fn chat_json(chat: &Chat) -> Value {
     json!({
         "id": chat.id, "name": chat.name, "kind": chat.kind,
@@ -559,7 +579,17 @@ fn message_json(message: &Message) -> Value {
         _ => ("other", message.summary()),
     };
     let media = message.content.media();
+    // The link a player stands for, and the text left once it is taken out.
+    let clip = match &message.content {
+        Content::Text { text, .. } => crate::tiktok::find_playable(text, ALL_SITES),
+        _ => None,
+    };
+    let clip_text = clip
+        .as_deref()
+        .map(|link| crate::tiktok::without_link(&text, link));
     json!({
+        "clip": clip, "clipSite": clip.as_deref().map(|link| crate::tiktok::Site::of(link).folder()),
+        "clipText": clip_text, "clipPortrait": clip.as_deref().map(crate::tiktok::portrait),
         "id": message.id, "chat": message.chat, "sender": message.sender,
         "senderName": message.sender_name, "fromMe": message.from_me,
         "timestamp": message.timestamp, "kind": kind, "text": text,
@@ -695,6 +725,22 @@ fn event_json(event: Event) -> Option<Value> {
         } => match result {
             Ok(path) => json!({"type":"media","chat":chat,"id":message,"path":path}),
             Err(error) => json!({"type":"media","chat":chat,"id":message,"detail":error}),
+        },
+        Event::TikTok {
+            link,
+            video,
+            result,
+        } => match result {
+            Ok(clip) => json!({
+                "type": "clip", "link": link, "video": video,
+                "clip": {
+                    "author": clip.author, "caption": clip.caption,
+                    "width": clip.width, "height": clip.height, "seconds": clip.seconds,
+                    "photoSizes": clip.photo_sizes, "cover": clip.cover,
+                    "video": clip.video, "photos": clip.photos,
+                },
+            }),
+            Err(error) => json!({"type":"clip","link":link,"video":video,"detail":error}),
         },
         Event::Syncing(active) => json!({"type":"sync","active":active}),
         Event::SyncProgress(progress) => json!({"type":"progress","progress":progress}),
@@ -1148,6 +1194,62 @@ mod tests {
             event_json(Event::CaughtUp),
             Some(serde_json::json!({"type":"caught_up"}))
         );
+    }
+
+    #[test]
+    fn clip_commands_take_only_canonical_tiktok_and_facebook_links() {
+        for link in [
+            "https://vm.tiktok.com/ZN8H4ATbe/",
+            "https://www.facebook.com/share/r/1A8CG3PxhJ/",
+        ] {
+            let input = json!({"type": "clip", "link": link, "video": true}).to_string();
+            assert!(
+                matches!(parse_command(&input, None), Some(Command::FetchTikTok { link: l, video: true }) if l == link),
+                "{link}"
+            );
+        }
+        for link in [
+            "https://m.facebook.com/reel/1816561869295855",
+            "https://example.com/video.mp4",
+            "file:///etc/passwd",
+        ] {
+            let input = json!({"type": "clip", "link": link}).to_string();
+            assert!(parse_command(&input, None).is_none(), "{link}");
+        }
+        let message = Message {
+            id: "m".into(),
+            chat: "fixture@lid".into(),
+            sender: "fixture@lid".into(),
+            sender_name: None,
+            from_me: false,
+            timestamp: 1,
+            content: Content::text("haha look https://www.facebook.com/share/r/1A8CG3PxhJ/"),
+            status: Delivery::None,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        let value = message_json(&message);
+        assert_eq!(
+            value["clip"],
+            "https://www.facebook.com/share/r/1A8CG3PxhJ/"
+        );
+        assert_eq!(value["clipSite"], "facebook");
+        assert_eq!(value["clipText"], "haha look");
+        assert_eq!(value["clipPortrait"], true);
+        let event = event_json(Event::TikTok {
+            link: "https://vm.tiktok.com/A/".into(),
+            video: false,
+            result: Err("This TikTok is private or was removed".into()),
+        })
+        .unwrap();
+        assert_eq!(event["type"], "clip");
+        assert_eq!(event["detail"], "This TikTok is private or was removed");
     }
 
     #[test]

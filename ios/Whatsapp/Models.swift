@@ -39,6 +39,12 @@ struct Message: Codable, Identifiable, Equatable {
     var mentions: [Mention]? = nil
     var content: RichContent? = nil
     var reactionDetails: [Reaction]? = nil
+    /// A TikTok or Facebook link the bubble can play in place (canonical, from
+    /// the shared Rust finder), its site, the text without it, and its shape.
+    var clip: String? = nil
+    var clipSite: String? = nil
+    var clipText: String? = nil
+    var clipPortrait: Bool? = nil
 
     var canEdit: Bool { fromMe && kind == "text" && Date().timeIntervalSince1970 - timestamp <= 900 }
     var canRevoke: Bool { fromMe && kind != "revoked" && Date().timeIntervalSince1970 - timestamp <= 172_800 }
@@ -121,6 +127,24 @@ struct CoreEvent: Decodable {
     var recent: [String]? = nil
     var packs: [StickerPack]? = nil
     var messageID: String? = nil
+    var link: String? = nil
+    var video: Bool? = nil
+    var clip: ClipInfo? = nil
+
+    /// What a TikTok or Facebook link shows; paths are under the app's cache.
+    struct ClipInfo: Decodable, Equatable {
+        var author = ""
+        var caption = ""
+        var width = 0
+        var height = 0
+        var seconds = 0
+        var photoSizes: [[Int]] = []
+        var cover: String? = nil
+        var video: String? = nil
+        var photos: [String] = []
+        var isPhotos: Bool { !photoSizes.isEmpty }
+        var complete: Bool { isPhotos ? photos.count == photoSizes.count : video != nil }
+    }
 
     struct Contact: Decodable, Equatable {
         let id: String
@@ -177,6 +201,35 @@ struct Preferences: Codable, Equatable {
     var giphyKey = ""
     var textSize = 17.0
     var recentEmoji: [String] = []
+    // Optional so snapshots saved before these switches still decode.
+    var tiktokInline: Bool? = nil
+    var facebookInline: Bool? = nil
+
+    var playsTikTok: Bool {
+        get { tiktokInline ?? true }
+        set { tiktokInline = newValue }
+    }
+    var playsFacebook: Bool {
+        get { facebookInline ?? true }
+        set { facebookInline = newValue }
+    }
+}
+
+/// Where the phone stands with one TikTok or Facebook link.
+enum ClipLoad: Equatable {
+    /// `video` when the media is being downloaded too; `known` keeps what an
+    /// earlier fetch showed meanwhile.
+    case fetching(video: Bool, known: CoreEvent.ClipInfo?)
+    case ready(CoreEvent.ClipInfo)
+    case failed(String)
+
+    var info: CoreEvent.ClipInfo? {
+        switch self {
+        case .ready(let info): info
+        case .fetching(_, let known): known
+        case .failed: nil
+        }
+    }
 }
 
 enum ConversationMessages {

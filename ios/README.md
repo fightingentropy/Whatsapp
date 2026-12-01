@@ -127,6 +127,13 @@ Silicon Mac to build. This is a personal-device build, not an App Store release.
 - Ordinary videos play inside their message with native playback and seeking
   controls. Only an explicit Play starts playback; one player is active, scrolling
   away pauses it, and leaving the chat/backgrounding releases it.
+- TikTok and Facebook video links play inside the message, as on the Mac: a
+  portrait player for TikToks and Facebook reels, landscape for other Facebook
+  videos, with the cover, author and caption, and a badge that opens the post.
+  The shared Rust core reads the site's public page (only the link is sent, only
+  to that site) when the bubble appears and downloads the video on tap or with
+  automatic downloads; TikTok photo posts swipe through their pictures. Media &
+  downloads has a switch for each site.
 - Quoted messages preserve mention identities and resolve names like message
   bodies. Message/quote/composer fonts follow system Dynamic Type as well as the
   app's size setting; accessibility sizes move camera and stickers into Plus.
@@ -149,10 +156,16 @@ reconnects when reopened. While closed, the app also asks iOS for Background App
 Refresh: when iOS grants a slot (it decides how often, from your usage, battery
 and the Background App Refresh setting), the app connects without appearing
 online, takes the messages WhatsApp queued for it, archives them, shows the usual
-local notifications and disconnects within about 25 seconds. Opening the app then
-shows them at once, with only newer messages left to fetch. The chat list appears
-from the local archive immediately; the connection status row appears only when
-reconnecting takes more than two seconds. Optional local notifications work only
+local notifications and disconnects within about 25 seconds. With automatic
+downloads on, pictures, voice messages, stickers, small videos (up to 16 MB) and
+linked TikTok/Facebook videos that arrive in that backlog download in the same
+allowance. Opening the app then shows them at once, with only newer messages left
+to fetch. A cold launch keeps the launch screen's mark, pulsing, until the chat
+list and the latest pages of the top three chats are read from the archive (at
+most 2.5 seconds), so the first screen is complete and those chats open without a
+spinner; their pages are refreshed shortly after they change. Any other chat's
+first page shows a spinner only if it takes more than 0.4 seconds. The
+connection status row appears only when reconnecting takes more than two seconds. Optional local notifications work only
 while a connection is running; muted chats do not notify.
 **No push delivery or always-on background connection**: refreshes are
 opportunistic, so a message can still wait until the next refresh or launch. Desktop tray behavior,

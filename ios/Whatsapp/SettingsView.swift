@@ -128,7 +128,11 @@ private struct MediaSettings: View {
         List {
             Section {
                 Toggle("Download attachments automatically", isOn: $store.preferences.autoDownload)
-            } header: { Eyebrow("Downloads") } footer: { Text("Downloads visible attachments up to 64 MB while you read a conversation.") }.cardRows()
+            } header: { Eyebrow("Downloads") } footer: { Text("Downloads visible attachments up to 64 MB while you read a conversation, and pictures, voice messages and small videos that arrive while the app catches up in the background.") }.cardRows()
+            Section {
+                Toggle("Play TikTok videos in chats", isOn: $store.preferences.playsTikTok)
+                Toggle("Play Facebook videos in chats", isOn: $store.preferences.playsFacebook)
+            } header: { Eyebrow("Links") } footer: { Text("Show TikTok and Facebook video links as players inside the message. The app asks the site's public page for the cover when the message comes into view, and for the video when you play it or when attachments download automatically. Only the link is sent. When off, these links open in the browser.") }.cardRows()
             Section {
                 SecureField("GIPHY API key", text: $store.preferences.giphyKey).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .font(Theme.mono(14))

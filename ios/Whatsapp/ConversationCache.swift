@@ -24,6 +24,7 @@ struct ConversationCache {
         order.removeAll { $0 == id }; return pages.removeValue(forKey: id)
     }
     mutating func remove(_ id: String) { _ = take(id) }
+    func contains(_ id: String) -> Bool { pages[id] != nil }
     mutating func removeAll() { pages.removeAll(); order.removeAll() }
     mutating func insert(_ page: Page, for id: String) {
         remove(id)
