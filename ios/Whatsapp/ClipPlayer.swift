@@ -210,7 +210,8 @@ extension ChatStore {
 /// and Facebook reels, landscape for other Facebook videos, known from the
 /// link alone so the row never changes height. The cover shows first; the
 /// video downloads on tap (or automatically) and plays in the shared player.
-/// A TikTok photo post pages through its pictures. The badge opens the post.
+/// A TikTok photo post pages through its pictures. The site's logo in the
+/// corner opens the post.
 struct ClipPlayer: View {
     let message: Message
     let link: String
@@ -248,16 +249,21 @@ struct ClipPlayer: View {
         .accessibilityIdentifier("clip-\(message.id)")
     }
 
+    /// The site's round logo, which is the link to the post, so a linked video
+    /// never passes for an attachment from the sender.
     private var badge: some View {
-        Button { if let url = URL(string: link) { openURL(url) } } label: {
-            HStack(spacing: 4) {
-                Text(site).font(.caption.weight(.semibold))
-                Image(systemName: "arrow.up.right").font(.caption2.weight(.bold))
-            }
-            .foregroundStyle(.white).padding(.horizontal, 8).padding(.vertical, 4)
-            .background(.black.opacity(0.6), in: Capsule())
+        let facebook = site == "Facebook"
+        return Button { if let url = URL(string: link) { openURL(url) } } label: {
+            Image(facebook ? "FacebookMark" : "TikTokMark")
+                .resizable().scaledToFit()
+                .frame(width: facebook ? 18 : 15, height: facebook ? 18 : 15)
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(facebook ? Color(red: 0x18 / 255, green: 0x77 / 255, blue: 0xF2 / 255) : .black, in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1))
+                .contentShape(Circle().inset(by: -8))
         }
-        .buttonStyle(.plain).padding(8)
+        .buttonStyle(.plain).padding(10)
         .accessibilityLabel("Open in \(site)")
     }
 
@@ -279,19 +285,22 @@ struct ClipPlayer: View {
                             .font(.title2).foregroundStyle(.white)
                     }
                 }
-                .frame(width: 54, height: 54).background(.black.opacity(0.55), in: Circle())
+                .frame(width: 56, height: 56)
+                .background(.black.opacity(0.45), in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1))
                 if let failed {
                     Text("\(failed) · tap to retry").font(.caption2).foregroundStyle(.white)
                         .multilineTextAlignment(.center).padding(.horizontal, 12)
                 }
             }
+            // The length sits opposite the logo, as on the desktop.
             if let seconds = info?.seconds, seconds > 0, failed == nil {
-                VStack { Spacer(); HStack {
+                VStack { HStack {
                     Spacer()
                     Text(Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)))
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.white)
-                        .padding(.horizontal, 6).padding(.vertical, 3).background(.black.opacity(0.6), in: Capsule())
-                }.padding(8) }
+                        .font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+                        .padding(.horizontal, 8).padding(.vertical, 4).background(.black.opacity(0.45), in: Capsule())
+                }.padding(.horizontal, 10).padding(.vertical, 14); Spacer() }
             }
         }
     }
@@ -308,9 +317,12 @@ struct ClipPlayer: View {
             }
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10).padding(.bottom, 26).padding(.top, 30)
+            .padding(.horizontal, 12).padding(.bottom, 12).padding(.top, 30)
             .background(alignment: .bottom) {
-                LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).frame(height: 90)
+                // Eased, so the picture stays clear until near the text.
+                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.18), location: 0.45),
+                                       .init(color: .black.opacity(0.7), location: 1)],
+                               startPoint: .top, endPoint: .bottom).frame(height: 110)
             }
         }
     }

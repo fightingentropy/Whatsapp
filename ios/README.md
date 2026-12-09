@@ -134,7 +134,8 @@ Silicon Mac to build. This is a personal-device build, not an App Store release.
   away pauses it, and leaving the chat/backgrounding releases it.
 - TikTok and Facebook video links play inside the message, as on the Mac: a
   portrait player for TikToks and Facebook reels, landscape for other Facebook
-  videos, with the cover, author and caption, and a badge that opens the post.
+  videos, with the cover, author and caption, and the site's logo in the corner
+  that opens the post.
   The shared Rust core reads the site's public page (only the link is sent, only
   to that site) when the bubble appears and downloads the video on tap or with
   automatic downloads; TikTok photo posts swipe through their pictures. Media &
