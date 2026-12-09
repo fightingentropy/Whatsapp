@@ -18,12 +18,19 @@ final class BackgroundActivity: BackgroundActivityManaging {
 
     func end(_ task: UIBackgroundTaskIdentifier) { UIApplication.shared.endBackgroundTask(task) }
 
+    /// Allowance kept back for stopping the worker and its completion callback.
+    /// A stop normally takes tens of milliseconds; the bot's five-second and
+    /// the runtime's three-second limits are only reached when the network
+    /// hangs, and then the expiration handler ends the assertion on time.
+    /// Reserving those eight seconds cost every short app switch its
+    /// connection: iOS can grant as little as five seconds in all.
+    static let shutdownReserve: TimeInterval = 3
+
     static func nextCheck(remaining: TimeInterval) -> TimeInterval? {
-        // Rust can need five seconds to stop the bot and three to stop its
-        // runtime. Recheck the changing UIKit allowance, reserving one more
-        // second for the completion callback. Infinity is not a fixed budget.
-        guard !remaining.isNaN, remaining > 9 else { return nil }
-        return min(1, remaining - 9)
+        // Recheck the changing UIKit allowance each second until only the
+        // reserve is left. Infinity is not a fixed budget.
+        guard !remaining.isNaN, remaining > shutdownReserve else { return nil }
+        return min(1, remaining - shutdownReserve)
     }
 }
 

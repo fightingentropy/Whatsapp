@@ -37,7 +37,7 @@ final class PairingLifecycleTests: XCTestCase {
         let (store, engine, activity, _) = fixture()
         store.apply([codeEvent()])
         store.prepareForBackground()
-        activity.timeRemaining = 8
+        activity.timeRemaining = 2
         store.background()
         XCTAssertTrue(store.pairingInterrupted)
         XCTAssertNil(store.pairingCode)
@@ -63,7 +63,7 @@ final class PairingLifecycleTests: XCTestCase {
     func testOldShutdownCannotSuspendNewForegroundOrEndItsBackgroundAssertion() {
         let (store, engine, activity, _) = fixture()
         store.prepareForBackground()
-        activity.timeRemaining = 8
+        activity.timeRemaining = 2
         store.background()
         let old = activity.begun[0]
         store.activate()
@@ -104,7 +104,7 @@ final class PairingLifecycleTests: XCTestCase {
     func testExpirationDuringOldShutdownDoesNotStopNewConnection() async {
         let (store, engine, activity, _) = fixture()
         store.prepareForBackground()
-        activity.timeRemaining = 8
+        activity.timeRemaining = 2
         store.background()
         store.activate()
         store.prepareForBackground()
@@ -125,10 +125,22 @@ final class PairingLifecycleTests: XCTestCase {
         XCTAssertEqual(BackgroundActivity.nextCheck(remaining: .infinity), 1)
         XCTAssertEqual(BackgroundActivity.nextCheck(remaining: .greatestFiniteMagnitude), 1)
         XCTAssertEqual(BackgroundActivity.nextCheck(remaining: 180), 1)
-        XCTAssertEqual(BackgroundActivity.nextCheck(remaining: 9.5), 0.5)
-        XCTAssertNil(BackgroundActivity.nextCheck(remaining: 9))
+        XCTAssertEqual(BackgroundActivity.nextCheck(remaining: 3.5), 0.5)
+        // The five seconds iOS has granted on a real switch keep the
+        // connection two more, instead of stopping at once.
+        XCTAssertEqual(BackgroundActivity.nextCheck(remaining: 5), 1)
+        XCTAssertNil(BackgroundActivity.nextCheck(remaining: 3))
         XCTAssertNil(BackgroundActivity.nextCheck(remaining: 0))
         XCTAssertNil(BackgroundActivity.nextCheck(remaining: .nan))
+    }
+
+    func testFiveSecondAllowanceKeepsConnectionForAQuickReturn() {
+        let (store, engine, activity, _) = fixture()
+        store.prepareForBackground(); activity.timeRemaining = 5; store.background()
+        XCTAssertEqual(engine.stops.count, 0, "Stop only once just the shutdown reserve is left")
+        store.activate()
+        XCTAssertEqual(engine.starts, 1, "Coming back meanwhile keeps the same connection")
+        XCTAssertEqual(engine.stops.count, 0)
     }
 
     func testDiagnosticHistoryIsBoundedAndExcludesPrivatePayloads() throws {
@@ -201,7 +213,7 @@ final class PairingLifecycleTests: XCTestCase {
         store.status = "connected"; store.archiveComplete = true; store.phoneComplete = false
         store.loadOlder()
         XCTAssertTrue(store.fetchingPhone); XCTAssertEqual(engine.commands.last, "older")
-        store.prepareForBackground(); activity.timeRemaining = 8; store.background()
+        store.prepareForBackground(); activity.timeRemaining = 2; store.background()
         XCTAssertEqual(engine.stops.count, 1)
         store.activate()
         XCTAssertFalse(store.fetchingPhone); XCTAssertFalse(store.loadingNewer)
@@ -216,7 +228,7 @@ final class PairingLifecycleTests: XCTestCase {
         store.open("fixture@lid"); store.apply([page(["a", "b"])])
         store.jump(to: "missing")
         XCTAssertEqual(engine.commands.last, "around")
-        store.prepareForBackground(); activity.timeRemaining = 8; store.background()
+        store.prepareForBackground(); activity.timeRemaining = 2; store.background()
         store.activate(); engine.finishStop()
         engine.commands = []
         store.apply([page(["a", "b"])])
@@ -235,7 +247,7 @@ final class PairingLifecycleTests: XCTestCase {
         var link = CoreEvent(type: "link"); link.status = "connected"
         var page = CoreEvent(type: "messages"); page.chat = "fixture@g.us"; page.requested = true
         engine.finalEvents = [link, ack, page]
-        store.prepareForBackground(); activity.timeRemaining = 8; store.background()
+        store.prepareForBackground(); activity.timeRemaining = 2; store.background()
         engine.finishStop()
         XCTAssertTrue(store.outgoingAttachments.isEmpty, "The acknowledged upload is not marked interrupted")
         XCTAssertNil(store.uploadingAttachment)
