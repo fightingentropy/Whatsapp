@@ -34,6 +34,9 @@ and archive. This is an explicit additional target; keep the Mac build intact.
   that connection and restores presence. While not in the foreground, new messages'
   small attachments (and linked clips) download within that allowance
   (`prefetchInBackground`, bounded) and the refresh waits for them before stopping.
+  A `BGProcessingTask` (`BackgroundRefresh.chargingIdentifier`, external power and
+  network required, registered in the App's init) runs the same catch-up with a
+  60 s limit while the phone charges.
   A cold launch shows `LaunchSplash` (the launch screen's `LaunchMark`, pulsing)
   until chats load and the top three chats' latest pages are prefetched into the
   conversation cache (`prefetch` page tickets share the FIFO), at most 2.5 s.

@@ -331,7 +331,7 @@ final class ChatStore {
     /// what the server queued while the app was closed (archived, with the usual
     /// notifications), then disconnect. Opening the app meanwhile keeps the
     /// connection. iOS decides when this runs; it is not push delivery.
-    func refreshInBackground() async {
+    func refreshInBackground(limit: Duration = BackgroundRefresh.catchUpLimit) async {
         guard !isDemo, hasSession else { return }
         BackgroundRefresh.schedule()
         // A worker still inside the UIKit grace period, or stopping, is not ours.
@@ -353,7 +353,7 @@ final class ChatStore {
         engine.start(root: root)
         engine.send(["type": "presence", "available": false])
         let clock = ContinuousClock()
-        let deadline = clock.now + BackgroundRefresh.catchUpLimit
+        let deadline = clock.now + limit
         func current() -> Bool { generation == backgroundGeneration && refreshing && engineStarted && !foreground }
         while !caughtUp, clock.now < deadline, !Task.isCancelled, current() {
             try? await Task.sleep(for: .milliseconds(250))

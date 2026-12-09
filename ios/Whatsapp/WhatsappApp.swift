@@ -30,6 +30,11 @@ struct WhatsappApp: App {
         if demo && ProcessInfo.processInfo.arguments.contains("--demo-inline-video") { store.loadInlineVideoDemo() }
         if demo && ProcessInfo.processInfo.arguments.contains("--demo-voice-recovery") { store.loadVoiceRecoveryDemo() }
         #endif
+        if !demo {
+            BackgroundRefresh.registerCharging { [store] in
+                await store.refreshInBackground(limit: BackgroundRefresh.chargingCatchUpLimit)
+            }
+        }
         _store = State(initialValue: store)
     }
 

@@ -166,7 +166,10 @@ local notifications and disconnects within about 25 seconds. With automatic
 downloads on, pictures, voice messages, stickers, small videos (up to 16 MB) and
 linked TikTok/Facebook videos that arrive in that backlog download in the same
 allowance. Opening the app then shows them at once, with only newer messages left
-to fetch. A cold launch keeps the launch screen's mark, pulsing, until the chat
+to fetch. The app also asks iOS for a longer catch-up while the iPhone is
+charging and idle (usually overnight; iOS runs these more reliably than
+refreshes): the same invisible connection, allowed up to a minute, so the first
+open afterwards has little left to sync. A cold launch keeps the launch screen's mark, pulsing, until the chat
 list and the latest pages of the top three chats are read from the archive (at
 most 2.5 seconds), so the first screen is complete and those chats open without a
 spinner; their pages are refreshed shortly after they change. Any other chat's
@@ -186,7 +189,8 @@ and lifecycle stages are saved locally in app preferences for troubleshooting;
 they contain timestamps and background time only, never codes, phone numbers,
 account identifiers, messages or error payloads. They are not transmitted.
 No background audio workaround or remote notification server is used; the only
-background mode is `fetch`, for the refresh above.
+background modes are `fetch` and `processing`, for the refresh and the
+charging catch-up above.
 Removing the app removes its local history. Unlink this companion in Settings or
 from the official app's Linked Devices settings when finished using it.
 

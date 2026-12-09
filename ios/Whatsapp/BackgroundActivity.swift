@@ -65,13 +65,48 @@ enum BackgroundRefresh {
     /// Lets receipts for the drained backlog leave before disconnecting.
     static let settle: Duration = .milliseconds(1500)
 
+    /// The same catch-up as a `BGProcessingTask`, which iOS runs while the
+    /// phone charges and sits idle (usually overnight) and more reliably than
+    /// refreshes, so the first open after it has little left to sync.
+    static let chargingIdentifier = "org.erlin.whatsapp.ios.charging"
+    /// Its earliest start; iOS then waits for power and an idle moment.
+    static let chargingInterval: TimeInterval = 60 * 60
+    /// Processing tasks get minutes rather than seconds: room for a longer
+    /// backlog and its attachments, well inside that allowance.
+    static let chargingCatchUpLimit: Duration = .seconds(60)
+
     static func schedule(after interval: TimeInterval = interval) {
         let request = BGAppRefreshTaskRequest(identifier: identifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: interval)
         // Replaces an earlier request with the same identifier. Fails in the
         // simulator and when Background App Refresh is off; neither is an error.
         try? BGTaskScheduler.shared.submit(request)
+        let charging = BGProcessingTaskRequest(identifier: chargingIdentifier)
+        charging.requiresExternalPower = true
+        charging.requiresNetworkConnectivity = true
+        charging.earliestBeginDate = Date(timeIntervalSinceNow: chargingInterval)
+        try? BGTaskScheduler.shared.submit(charging)
     }
 
-    static func cancel() { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier) }
+    static func cancel() {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: chargingIdentifier)
+    }
+
+    /// Runs `catchUp` for the charging task. SwiftUI's `backgroundTask` covers
+    /// only app refresh, so this registers with BGTaskScheduler directly; it
+    /// must happen before launch finishes (the App's init). Expiration cancels
+    /// the catch-up, which then disconnects before the task is completed.
+    static func registerCharging(_ catchUp: @escaping @MainActor () async -> Void) {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: chargingIdentifier, using: .main) { task in
+            MainActor.assumeIsolated {
+                let work = Task { @MainActor in await catchUp() }
+                task.expirationHandler = { work.cancel() }
+                Task { @MainActor in
+                    await work.value
+                    task.setTaskCompleted(success: !work.isCancelled)
+                }
+            }
+        }
+    }
 }

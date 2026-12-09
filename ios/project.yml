@@ -62,9 +62,10 @@ targets:
           UIImageName: LaunchMark
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        # Background App Refresh catch-up (BackgroundRefresh.identifier).
-        UIBackgroundModes: [fetch]
-        BGTaskSchedulerPermittedIdentifiers: [org.erlin.whatsapp.ios.refresh]
+        # Background App Refresh catch-up (BackgroundRefresh.identifier) and the
+        # longer one while charging (BackgroundRefresh.chargingIdentifier).
+        UIBackgroundModes: [fetch, processing]
+        BGTaskSchedulerPermittedIdentifiers: [org.erlin.whatsapp.ios.refresh, org.erlin.whatsapp.ios.charging]
     scheme:
       testTargets: [WhatsappTests, WhatsappUITests]
       gatherCoverageData: true

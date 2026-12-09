@@ -282,6 +282,15 @@ final class PairingLifecycleTests: XCTestCase {
         XCTAssertTrue(activity.begun.isEmpty, "Uses the refresh task's own time, not a UIKit assertion")
     }
 
+    func testChargingCatchUpGivesUpAtItsOwnLimitAndDisconnects() async {
+        let (store, engine, _) = linkedStore()
+        engine.onStop = { engine.finishStop() }
+        await store.refreshInBackground(limit: .milliseconds(300))
+        XCTAssertEqual(engine.starts, 1)
+        XCTAssertEqual(engine.presence, [false], "Charging catch-up is as invisible as a refresh")
+        XCTAssertEqual(store.status, "suspended", "No backlog answer: stop at the deadline given")
+    }
+
     func testOpeningDuringBackgroundRefreshKeepsTheConnectionAndPresence() async {
         let (store, engine, _) = linkedStore()
         let refresh = Task { await store.refreshInBackground() }
