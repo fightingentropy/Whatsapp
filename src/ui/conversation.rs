@@ -3701,7 +3701,6 @@ fn tiktok_player(
     actions: &mut Vec<Action>,
 ) -> f32 {
     use crate::tiktok::Load;
-    let palette = view.palette;
     let site = crate::tiktok::Site::of(link);
     let size = if crate::tiktok::portrait(link) {
         let side = width.min(TIKTOK_WIDTH).floor();
@@ -3759,25 +3758,49 @@ fn tiktok_player(
         let scale = (rect.width() / w as f32).min(rect.height() / h as f32);
         Rect::from_center_size(rect.center(), vec2(w as f32, h as f32) * scale)
     };
-    let shade = Color32::from_black_alpha(150);
-    let badge_galley =
-        ui.painter()
-            .layout_no_wrap(site.name().into(), theme::semibold(11.0), Color32::WHITE);
-    let badge = Rect::from_min_size(
-        rect.min + vec2(8.0, 8.0),
-        badge_galley.size() + vec2(30.0, 8.0),
-    );
+    let shade = Color32::from_black_alpha(120);
+    // The site's mark is the link to the post, so a linked video never passes
+    // for an attachment from the sender.
+    let badge = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(28.0));
     let hovered = ui.rect_contains_pointer(rect);
     let arrows = (count > 1 && hovered).then(|| {
         let disc = |x: f32| Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(32.0));
         (disc(rect.left() + 24.0), disc(rect.right() - 24.0))
     });
+    let is_video = clip.is_some_and(|clip| !clip.is_photos());
+    // Controls live inside the picture: shown while paused or hovered once the
+    // player has started, otherwise only a hairline of progress.
+    let controls = (is_video && active.is_some() && failed.is_none() && (!playing || hovered))
+        .then(|| {
+            let row = Rect::from_min_max(
+                pos2(rect.left() + 6.0, rect.bottom() - 34.0),
+                rect.max - vec2(6.0, 6.0),
+            );
+            let bar = Rect::from_min_max(
+                pos2(rect.left() + 12.0, row.top() - 12.0),
+                pos2(rect.right() - 12.0, row.top()),
+            );
+            let toggle = Rect::from_min_size(row.min, Vec2::splat(row.height()));
+            let mute = Rect::from_min_size(
+                pos2(row.right() - row.height(), row.top()),
+                Vec2::splat(row.height()),
+            );
+            (bar, toggle, mute)
+        });
+    let total = active.map_or(0.0, |active| active.duration);
+    let position = active.map_or(0.0, |active| active.position);
+    let fraction = if total > 0.0 {
+        (position / total).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let badge_hovered = ui.rect_contains_pointer(badge);
     if ui.is_rect_visible(rect) {
         if active.is_some() {
             view.video_visible.set(true);
         }
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 6.0, Color32::BLACK);
+        painter.rect_filled(rect, 8.0, Color32::BLACK);
         let picture = if let Some(clip) = photos {
             // Until the pictures arrive, the first page shows the cover.
             full_photo
@@ -3798,78 +3821,128 @@ fn tiktok_player(
             active.paint(&painter, rect);
         } else if let Some((path, fitted)) = picture {
             egui::Image::new(file_uri(path))
-                .corner_radius(6.0)
+                .corner_radius(8.0)
                 .paint_at(ui, fitted);
         }
-        // Badge, so a linked video never passes for an attachment from the sender.
-        painter.rect_filled(badge, badge.height() / 2.0, shade);
-        let text_at = badge.min + vec2(7.0, 4.0);
-        let icon = Rect::from_min_size(
-            pos2(
-                text_at.x + badge_galley.size().x + 4.0,
-                badge.center().y - 6.0,
+        let (fill, mark, mark_size) = match site {
+            crate::tiktok::Site::TikTok => (Color32::from_rgb(0, 0, 0), Icon::TikTok, 15.0),
+            crate::tiktok::Site::Facebook => {
+                (Color32::from_rgb(0x18, 0x77, 0xF2), Icon::Facebook, 18.0)
+            }
+        };
+        painter.circle_filled(badge.center(), 14.0, fill);
+        painter.circle_stroke(
+            badge.center(),
+            14.0,
+            egui::Stroke::new(
+                1.0,
+                Color32::from_white_alpha(if badge_hovered { 200 } else { 60 }),
             ),
-            Vec2::splat(12.0),
         );
-        painter.galley(text_at, badge_galley, Color32::WHITE);
-        theme::paint_icon(ui, Icon::ExternalLink, icon, 12.0, Color32::WHITE);
-        if count > 1 {
-            let galley = painter.layout_no_wrap(
-                format!("{} / {count}", page + 1),
-                theme::semibold(11.0),
-                Color32::WHITE,
-            );
+        theme::paint_icon(ui, mark, badge, mark_size, Color32::WHITE);
+        // A chip in the top right: the page of a photo post, or a video's length
+        // until it starts.
+        let chip = if count > 1 {
+            Some(format!("{} / {count}", page + 1))
+        } else {
+            clip.filter(|clip| is_video && active.is_none() && clip.seconds > 0)
+                .map(|clip| crate::util::duration(clip.seconds))
+        };
+        if let Some(chip) = chip {
+            let galley = painter.layout_no_wrap(chip, theme::semibold(11.0), Color32::WHITE);
             let chip = Rect::from_min_size(
                 pos2(
-                    rect.right() - 8.0 - galley.size().x - 14.0,
-                    rect.top() + 8.0,
+                    rect.right() - 10.0 - galley.size().x - 16.0,
+                    badge.center().y - galley.size().y / 2.0 - 4.0,
                 ),
-                galley.size() + vec2(14.0, 8.0),
+                galley.size() + vec2(16.0, 8.0),
             );
             painter.rect_filled(chip, chip.height() / 2.0, shade);
-            painter.galley(chip.min + vec2(7.0, 4.0), galley, Color32::WHITE);
+            painter.galley(chip.min + vec2(8.0, 4.0), galley, Color32::WHITE);
         }
-        if !playing {
-            if let Some(clip) = clip {
-                let mut lines = Vec::new();
-                if !clip.author.is_empty() {
-                    // TikTok names a handle; Facebook a page or person.
-                    let author = match site {
-                        crate::tiktok::Site::TikTok => format!("@{}", clip.author),
-                        crate::tiktok::Site::Facebook => clip.author.clone(),
-                    };
-                    lines.push((author, theme::semibold(12.5)));
-                }
-                if !clip.caption.is_empty() {
-                    lines.push((clip.caption.clone(), theme::regular(12.0)));
-                }
-                let lines: Vec<_> = lines
-                    .into_iter()
-                    .map(|(text, font)| {
-                        widgets::line(ui, &text, font, Color32::WHITE, side - 20.0, 2)
-                    })
-                    .collect();
-                if !lines.is_empty() {
-                    let height: f32 = lines.iter().map(|line| line.size().y + 4.0).sum();
-                    let mut top = rect.bottom() - 8.0 - height + 4.0;
-                    let back = Rect::from_min_max(pos2(rect.left(), top - 8.0), rect.max);
-                    painter.rect_filled(
-                        back,
-                        CornerRadius {
-                            nw: 0,
-                            ne: 0,
-                            sw: 6,
-                            se: 6,
-                        },
-                        Color32::from_black_alpha(110),
-                    );
-                    for line in lines {
-                        let size = line.size().y;
-                        line.paint(ui, pos2(rect.left() + 10.0, top), Color32::WHITE);
-                        top += size + 4.0;
-                    }
-                }
+        // Author and caption over a scrim fading up from the bottom edge, until
+        // the controls take their place.
+        let mut lines = Vec::new();
+        if let Some(clip) = clip.filter(|_| !playing && controls.is_none()) {
+            if !clip.author.is_empty() {
+                // TikTok names a handle; Facebook a page or person.
+                let author = match site {
+                    crate::tiktok::Site::TikTok => format!("@{}", clip.author),
+                    crate::tiktok::Site::Facebook => clip.author.clone(),
+                };
+                lines.push((author, theme::semibold(12.5)));
             }
+            if !clip.caption.is_empty() {
+                lines.push((clip.caption.clone(), theme::regular(12.0)));
+            }
+        }
+        let lines: Vec<_> = lines
+            .into_iter()
+            .map(|(text, font)| widgets::line(ui, &text, font, Color32::WHITE, side - 24.0, 2))
+            .collect();
+        let text_height: f32 = lines.iter().map(|line| line.size().y + 3.0).sum();
+        let base = match controls {
+            Some((bar, ..)) => bar.top() - 2.0,
+            None => rect.bottom() - 10.0,
+        };
+        if !lines.is_empty() || controls.is_some() {
+            let top = base - text_height - 24.0;
+            paint_scrim(
+                &painter,
+                Rect::from_min_max(pos2(rect.left(), top), rect.max),
+                8,
+            );
+        }
+        let mut top = base - text_height + 3.0;
+        for line in lines {
+            let height = line.size().y;
+            line.paint(ui, pos2(rect.left() + 12.0, top), Color32::WHITE);
+            top += height + 3.0;
+        }
+        if let Some((_, toggle, mute)) = controls {
+            theme::paint_icon(
+                ui,
+                if playing { Icon::Pause } else { Icon::Play },
+                toggle,
+                16.0,
+                Color32::WHITE,
+            );
+            painter.text(
+                pos2(toggle.right() + 2.0, toggle.center().y),
+                Align2::LEFT_CENTER,
+                format!(
+                    "{} / {}",
+                    crate::util::duration(position as u32),
+                    crate::util::duration(total as u32)
+                ),
+                theme::medium(11.0),
+                Color32::WHITE,
+            );
+            if active.is_some_and(|active| active.has_audio) {
+                let muted = active.is_some_and(|active| active.muted);
+                theme::paint_icon(
+                    ui,
+                    if muted { Icon::VolumeX } else { Icon::Volume2 },
+                    mute,
+                    16.0,
+                    Color32::WHITE,
+                );
+            }
+        } else if is_video && active.is_some() && total > 0.0 {
+            // While playing untouched, a hairline along the bottom edge.
+            let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
+            painter.rect_filled(line, 0.0, Color32::from_white_alpha(50));
+            painter.rect_filled(
+                Rect::from_min_max(
+                    line.min,
+                    pos2(line.left() + line.width() * fraction as f32, line.bottom()),
+                ),
+                0.0,
+                Color32::WHITE,
+            );
+        }
+        let disc = Rect::from_center_size(rect.center(), Vec2::splat(56.0));
+        if !playing {
             // Photos need a disc only while their picture is missing.
             let center = if photos.is_some() {
                 (picture.is_none() || failed.is_some()).then_some(if failed.is_some() {
@@ -3885,12 +3958,17 @@ fn tiktok_player(
                 })
             };
             if let Some(icon) = center {
-                let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
-                painter.circle_filled(disc.center(), 24.0, shade);
+                paint_disc(&painter, disc);
                 if loading {
-                    theme::paint_spinner(ui, disc, 24.0, Color32::WHITE);
+                    theme::paint_spinner(ui, disc, 26.0, Color32::WHITE);
                 } else {
-                    theme::paint_icon(ui, icon, disc, 22.0, Color32::WHITE);
+                    // Play's triangle sits a little right of centre to look centred.
+                    let nudge = if icon == Icon::Play {
+                        vec2(2.0, 0.0)
+                    } else {
+                        Vec2::ZERO
+                    };
+                    theme::paint_icon(ui, icon, disc.translate(nudge), 24.0, Color32::WHITE);
                 }
                 let note = match failed {
                     Some(reason) => Some(format!("{reason} · click to retry")),
@@ -3911,9 +3989,8 @@ fn tiktok_player(
                 }
             }
         } else if loading {
-            let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
-            painter.circle_filled(disc.center(), 24.0, shade);
-            theme::paint_spinner(ui, disc, 24.0, Color32::WHITE);
+            paint_disc(&painter, disc);
+            theme::paint_spinner(ui, disc, 26.0, Color32::WHITE);
         }
         if let Some((left, right)) = arrows {
             for (disc, icon, enabled) in [
@@ -3921,7 +3998,7 @@ fn tiktok_player(
                 (right, Icon::ChevronRight, page + 1 < count),
             ] {
                 if enabled {
-                    painter.circle_filled(disc.center(), 16.0, shade);
+                    paint_disc(&painter, disc);
                     theme::paint_icon(ui, icon, disc, 18.0, Color32::WHITE);
                 }
             }
@@ -3938,6 +4015,7 @@ fn tiktok_player(
         link: link.to_owned(),
     };
     let mut turn = None;
+    let mut handled = false;
     // Overlays are registered after the frame, so they win its clicks.
     if ui
         .interact(badge, id.with("tiktok-open"), Sense::click())
@@ -3946,7 +4024,52 @@ fn tiktok_player(
         .clicked()
     {
         actions.push(Action::OpenUrl(link.to_owned()));
-    } else if let Some((left, right)) = arrows {
+        handled = true;
+    }
+    if let Some((bar, toggle, mute)) = controls {
+        let (bar, picked) = super::video_preview::timeline(
+            ui,
+            bar,
+            id.with("tiktok-timeline"),
+            fraction,
+            total > 0.0,
+            Color32::WHITE,
+            Color32::from_white_alpha(70),
+        );
+        if let Some(fraction) = picked {
+            actions.push(Action::SeekVideo {
+                chat: message.chat.clone(),
+                message: message.id.clone(),
+                fraction,
+            });
+        }
+        handled |= bar.is_pointer_button_down_on() || bar.clicked();
+        if ui
+            .interact(toggle, id.with("tiktok-toggle"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if playing { "Pause" } else { "Play" })
+            .clicked()
+        {
+            actions.push(play.clone());
+            handled = true;
+        }
+        if active.is_some_and(|active| active.has_audio) {
+            let muted = active.is_some_and(|active| active.muted);
+            if ui
+                .interact(mute, id.with("tiktok-mute"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if muted { "Unmute" } else { "Mute" })
+                .clicked()
+            {
+                actions.push(Action::MuteVideo {
+                    chat: message.chat.clone(),
+                    message: message.id.clone(),
+                });
+                handled = true;
+            }
+        }
+    }
+    if let Some((left, right)) = arrows.filter(|_| !handled) {
         for (disc, step, enabled, salt) in [
             (left, -1isize, page > 0, "tiktok-previous"),
             (right, 1, page + 1 < count, "tiktok-next"),
@@ -3955,6 +4078,11 @@ fn tiktok_player(
                 && ui
                     .interact(disc, id.with(salt), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(if step < 0 {
+                        "Previous photo"
+                    } else {
+                        "Next photo"
+                    })
                     .clicked()
             {
                 turn = Some(step);
@@ -3976,25 +4104,11 @@ fn tiktok_player(
         } else {
             "Play here"
         });
-    if turn.is_none() && response.clicked() {
+    if turn.is_none() && !handled && response.clicked() {
         match full_photo {
             Some(path) if failed.is_none() => actions.push(Action::PreviewImage(path.clone())),
-            _ => actions.push(play.clone()),
+            _ => actions.push(play),
         }
-    }
-    if let Some(clip) = photos {
-        turn = turn.or(photo_pager(
-            ui,
-            &palette,
-            page,
-            count,
-            clip.photos.get(page),
-            side,
-            actions,
-        ));
-    } else {
-        let seconds = clip.map(|clip| clip.seconds).filter(|seconds| *seconds > 0);
-        super::video_preview::controls(ui, &palette, active, message, seconds, play, side, actions);
     }
     if let Some(step) = turn {
         let page = page
@@ -4009,67 +4123,51 @@ fn tiktok_player(
     side
 }
 
-/// Previous/next and open-in-viewer controls under a photo post, in the same
-/// height as a video's controls. Returns a requested page step.
-fn photo_pager(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    page: usize,
-    count: usize,
-    photo: Option<&PathBuf>,
-    width: f32,
-    actions: &mut Vec<Action>,
-) -> Option<isize> {
-    let mut step = None;
-    ui.allocate_ui_with_layout(
-        vec2(width, 30.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let arrow = |ui: &mut egui::Ui, icon, enabled, tip| {
-                ui.add_enabled_ui(enabled, |ui| {
-                    theme::icon_button(ui, icon, 14.0, palette.secondary, palette.text, tip)
-                        .clicked()
-                })
-                .inner
-            };
-            if arrow(ui, Icon::ChevronLeft, page > 0, "Previous photo") {
-                step = Some(-1);
-            }
-            let label = widgets::line(
-                ui,
-                &format!("Photo {} of {count}", page + 1),
-                theme::regular(11.5),
-                palette.secondary,
-                (width - 100.0).max(16.0),
-                1,
-            );
-            let (label_rect, _) = ui.allocate_exact_size(label.size(), Sense::hover());
-            if ui.is_rect_visible(label_rect) {
-                label.paint(ui, label_rect.min, palette.secondary);
-            }
-            if arrow(ui, Icon::ChevronRight, page + 1 < count, "Next photo") {
-                step = Some(1);
-            }
-            ui.add_space((ui.available_width() - 30.0).max(0.0));
-            ui.add_enabled_ui(photo.is_some(), |ui| {
-                if theme::icon_button(
-                    ui,
-                    Icon::Maximize,
-                    14.0,
-                    palette.secondary,
-                    palette.text,
-                    "Open photo",
-                )
-                .clicked()
-                    && let Some(photo) = photo
-                {
-                    actions.push(Action::PreviewImage(photo.clone()));
-                }
-            });
-        },
+/// A translucent round button face over a picture.
+fn paint_disc(painter: &egui::Painter, disc: Rect) {
+    let radius = disc.width() / 2.0;
+    painter.circle_filled(disc.center(), radius, Color32::from_black_alpha(110));
+    painter.circle_stroke(
+        disc.center(),
+        radius - 0.5,
+        egui::Stroke::new(1.0, Color32::from_white_alpha(40)),
     );
-    step
+}
+
+/// Darkens `rect` from clear at its top to deep at its bottom along an eased
+/// gradient, keeping the picture's rounded bottom corners.
+fn paint_scrim(painter: &egui::Painter, rect: Rect, corner: u8) {
+    const ROWS: usize = 12;
+    const DEEPEST: f32 = 175.0;
+    let ramp = Rect::from_min_max(
+        rect.min,
+        pos2(rect.right(), rect.bottom() - f32::from(corner)),
+    );
+    let mut mesh = egui::Mesh::default();
+    for row in 0..=ROWS {
+        let t = row as f32 / ROWS as f32;
+        // Ease in, so the picture stays clear until near the text.
+        let color = Color32::from_black_alpha((DEEPEST * t * t) as u8);
+        let y = ramp.top() + ramp.height() * t;
+        mesh.colored_vertex(pos2(ramp.left(), y), color);
+        mesh.colored_vertex(pos2(ramp.right(), y), color);
+        if row > 0 {
+            let i = (row as u32) * 2;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i + 1, i);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.rect_filled(
+        Rect::from_min_max(pos2(rect.left(), ramp.bottom()), rect.max),
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: corner,
+            se: corner,
+        },
+        Color32::from_black_alpha(DEEPEST as u8),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

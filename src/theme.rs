@@ -358,6 +358,8 @@ pub enum Icon {
     Ellipsis,
     ExternalLink,
     EyeOff,
+    /// The Facebook "f" (filled, not Lucide-style), for a linked video's badge.
+    Facebook,
     FileText,
     Forward,
     Gif,
@@ -386,6 +388,8 @@ pub enum Icon {
     Smile,
     SquarePen,
     Sticker,
+    /// TikTok's note (filled, not Lucide-style), for a linked video's badge.
+    TikTok,
     Trash,
     User,
     Users,
@@ -419,6 +423,7 @@ const ICONS: &[(Icon, &str, &[u8])] = icons! {
     Ellipsis => "ellipsis",
     ExternalLink => "external-link",
     EyeOff => "eye-off",
+    Facebook => "facebook",
     FileText => "file-text",
     Forward => "forward",
     Gif => "gif",
@@ -447,6 +452,7 @@ const ICONS: &[(Icon, &str, &[u8])] = icons! {
     Smile => "smile",
     SquarePen => "square-pen",
     Sticker => "sticker",
+    TikTok => "tiktok",
     Trash => "trash-2",
     User => "user",
     Users => "users",

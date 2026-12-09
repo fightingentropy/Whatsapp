@@ -226,21 +226,30 @@ pub(super) fn controls(
             {
                 actions.push(play);
             }
-            ui.spacing_mut().slider_width = (width - 102.0).max(16.0);
             // The played part follows the text colour, so it stays visible on
             // the dark overlay as well as in a bubble.
-            ui.visuals_mut().selection.bg_fill = palette.text;
-            let slider = ui
-                .add_enabled(
-                    active.is_some_and(|active| active.duration > 0.0 && !failed),
-                    egui::Slider::new(&mut fraction, 0.0..=1.0).show_value(false),
-                )
-                .on_hover_text(format!(
+            let (track, _) =
+                ui.allocate_exact_size(vec2((width - 102.0).max(16.0), 24.0), Sense::hover());
+            let enabled = active.is_some_and(|active| active.duration > 0.0 && !failed);
+            let (bar, picked) = timeline(
+                ui,
+                track,
+                // The bubble and the expanded preview each draw one, on their own layers.
+                egui::Id::new(("video-timeline", ui.layer_id(), &message.chat, &message.id)),
+                fraction,
+                enabled,
+                palette.text,
+                palette.secondary.gamma_multiply(0.3),
+            );
+            if enabled {
+                bar.on_hover_text(format!(
                     "{} / {}",
                     crate::util::duration(position as u32),
                     crate::util::duration(total as u32)
                 ));
-            if slider.changed() {
+            }
+            if let Some(picked) = picked {
+                fraction = picked;
                 actions.push(Action::SeekVideo {
                     chat: message.chat.clone(),
                     message: message.id.clone(),
@@ -282,4 +291,103 @@ pub(super) fn controls(
             );
         },
     );
+}
+
+/// A slim seek bar in `rect`: a rounded track and its played part, thickening
+/// with a knob while hovered or dragged. Returns the bar's response and the
+/// fraction a press or drag picks.
+pub(super) fn timeline(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    fraction: f64,
+    enabled: bool,
+    played: Color32,
+    rest: Color32,
+) -> (egui::Response, Option<f64>) {
+    let sense = if enabled {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, id, sense);
+    let held = enabled && response.is_pointer_button_down_on();
+    let lit = enabled && (response.hovered() || held);
+    let picked = held
+        .then(|| response.interact_pointer_pos())
+        .flatten()
+        .map(|pos| f64::from((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
+    if ui.is_rect_visible(rect) {
+        let thickness = if lit { 5.0 } else { 3.0 };
+        let track = Rect::from_center_size(rect.center(), vec2(rect.width(), thickness));
+        let x = track.left() + track.width() * picked.unwrap_or(fraction) as f32;
+        let painter = ui.painter();
+        painter.rect_filled(track, thickness / 2.0, rest);
+        if x > track.left() {
+            painter.rect_filled(
+                Rect::from_min_max(track.min, egui::pos2(x, track.bottom())),
+                thickness / 2.0,
+                played,
+            );
+        }
+        if lit {
+            painter.circle_filled(egui::pos2(x, track.center().y), 6.0, played);
+        }
+    }
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    (response, picked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Presses at a point on the bar and returns what it picks.
+    fn press(at: f32, enabled: bool) -> Option<f64> {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::pos2(100.0, 50.0), vec2(200.0, 12.0));
+        let pos = egui::pos2(at, rect.center().y);
+        let mut picked = None;
+        for events in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    picked = timeline(
+                        ui,
+                        rect,
+                        egui::Id::new("timeline"),
+                        0.25,
+                        enabled,
+                        Color32::WHITE,
+                        Color32::GRAY,
+                    )
+                    .1;
+                },
+            );
+            output.textures_delta.clear();
+        }
+        picked
+    }
+
+    #[test]
+    fn timeline_picks_the_pressed_fraction_only_when_enabled() {
+        assert_eq!(press(150.0, true), Some(0.25));
+        assert_eq!(press(250.0, true), Some(0.75));
+        assert_eq!(press(150.0, false), None);
+    }
 }

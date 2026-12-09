@@ -216,10 +216,12 @@ See [PERFORMANCE.md](PERFORMANCE.md) for measurements, remaining costs and valid
 - **TikTok links play in the chat.** A message with a TikTok link
   (`vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/@user/video/…` or `/photo/…`)
   shows a portrait player with the post's cover, author and caption in place of
-  the link text; the **TikTok** badge on it opens the post in your browser.
-  Videos play in place with the same controls as an attached video. Photo posts
-  page through their pictures with the arrows on the picture or under it, and a
-  click opens a picture in the image viewer (their soundtrack is not played).
+  the link text; the TikTok logo in its corner opens the post in your browser.
+  Videos play in place, with play/pause, a seek bar, the time and mute laid over
+  the bottom of the picture while it is paused or under the pointer (otherwise a
+  thin progress line). Photo posts page through their pictures with the arrows
+  on the picture, and a click opens a picture in the image viewer (their
+  soundtrack is not played).
   When the message comes into view, Whatsapp asks TikTok's public web page for
   the cover and details; the video or pictures download when you click, or right
   away while **Download attachments automatically** is on. Only the link is sent,
@@ -231,8 +233,8 @@ See [PERFORMANCE.md](PERFORMANCE.md) for measurements, remaining costs and valid
 - **Facebook videos play in the chat too.** Facebook video links
   (`facebook.com/share/r/…` and `/share/v/…`, `/reel/…`, `/watch/?v=…`,
   `/{page}/videos/…` and `fb.watch/…`) get the same in-place player: portrait
-  for reels and reel share links, landscape for other videos, with a
-  **Facebook** badge that opens the post in your browser. Whatsapp reads
+  for reels and reel share links, landscape for other videos, with the Facebook
+  logo in its corner opening the post in your browser. Whatsapp reads
   Facebook's public video page (following its share-link redirect only within
   Facebook) for the thumbnail, author and caption, and downloads Facebook's own
   MP4 (720p, or 360p when the 720p one would be large) when you click or while

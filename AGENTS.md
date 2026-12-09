@@ -230,9 +230,10 @@ and archive. This is an explicit additional target; keep the Mac build intact.
   pictures. `/photo/` pages carry no data: photo posts are read through the same
   id's `/video/` address, including after a short link lands on `/photo/`. Only
   the link is sent and only TikTok hosts are contacted. Posts live in
-  `cache/tiktok` (256 MiB, LRU). The player has a fixed 9:16 size and a 30 pt
-  control row (video controls or photo pager) so row heights never depend on
-  fetch state; it replaces the link text (`without_link`), but transcript copies
+  `cache/tiktok` (256 MiB, LRU). The player has a fixed 9:16 size with its
+  controls drawn inside the picture (none below it), so row heights never depend
+  on fetch or playback state; the site's logo (`Icon::TikTok`/`Icon::Facebook`,
+  filled brand marks rather than Lucide strokes) is the link out. It replaces the link text (`without_link`), but transcript copies
   keep the link. Videos reuse the single `video::Player` keyed by the text
   message; pictures open in the image viewer. Test with `--demo-page tiktok`,
   `tiktok-photos` and parser fixtures, not live links.
