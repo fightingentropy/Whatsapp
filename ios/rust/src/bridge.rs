@@ -71,6 +71,8 @@ enum Input {
         link: String,
         #[serde(default)]
         video: bool,
+        #[serde(default)]
+        background: bool,
     },
     Avatar {
         id: String,
@@ -294,9 +296,15 @@ fn parse_command(input: &str, dirs: Option<&AppDirs>) -> Option<Command> {
         Input::Download { chat, message } if valid_chat(&chat) && valid_id(&message) => {
             Some(Command::Download { chat, message })
         }
-        Input::Clip { link, video } if link.len() <= 512 && playable(&link) => {
-            Some(Command::FetchTikTok { link, video })
-        }
+        Input::Clip {
+            link,
+            video,
+            background,
+        } if link.len() <= 512 && playable(&link) => Some(Command::FetchTikTok {
+            link,
+            video,
+            background,
+        }),
         Input::Avatar { id, full } if valid_chat(&id) => Some(Command::FetchAvatar { id, full }),
         Input::Search { query } if query.len() <= 1024 => Some(Command::SearchMessages { query }),
         Input::Until { chat, id, before }
@@ -1204,9 +1212,18 @@ mod tests {
         ] {
             let input = json!({"type": "clip", "link": link, "video": true}).to_string();
             assert!(
-                matches!(parse_command(&input, None), Some(Command::FetchTikTok { link: l, video: true }) if l == link),
+                matches!(parse_command(&input, None), Some(Command::FetchTikTok { link: l, video: true, background: false }) if l == link),
                 "{link}"
             );
+            let input =
+                json!({"type": "clip","link":link,"video":true,"background":true}).to_string();
+            assert!(matches!(
+                parse_command(&input, None),
+                Some(Command::FetchTikTok {
+                    background: true,
+                    ..
+                })
+            ));
         }
         for link in [
             "https://m.facebook.com/reel/1816561869295855",

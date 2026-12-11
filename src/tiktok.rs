@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 pub const DISK_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PAGE: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_COVER: u64 = 4 * 1024 * 1024;
+/// Media allowance per linked post, reserved in ChatStore.backgroundClipBytes.
+const BACKGROUND_BYTES: u64 = 16 * 1024 * 1024;
 /// Largest clip downloaded; TikToks at the web player's quality are far smaller.
 pub(crate) const MAX_VIDEO: u64 = 64 * 1024 * 1024;
 /// Prefer the best rendition up to this size when a site offers several.
@@ -261,13 +263,26 @@ fn canonical(token: &str) -> Option<String> {
 /// site. With `video`, the MP4 or a photo post's pictures are downloaded too;
 /// otherwise only the details and cover are fetched.
 pub fn fetch(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
-    if Site::of(link) == Site::Facebook {
-        return crate::facebook::fetch(link, dir, video);
-    }
-    fetch_tiktok(link, dir, video)
+    fetch_with_limit(link, dir, video, u64::MAX)
 }
 
-fn fetch_tiktok(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
+pub(crate) fn fetch_background(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
+    fetch_with_limit(link, dir, video, BACKGROUND_BYTES)
+}
+
+fn fetch_with_limit(
+    link: &str,
+    dir: &Path,
+    video: bool,
+    mut remaining: u64,
+) -> Result<Clip, String> {
+    if Site::of(link) == Site::Facebook {
+        return crate::facebook::fetch(link, dir, video, &mut remaining);
+    }
+    fetch_tiktok(link, dir, video, &mut remaining)
+}
+
+fn fetch_tiktok(link: &str, dir: &Path, video: bool, remaining: &mut u64) -> Result<Clip, String> {
     if find(link).as_deref() != Some(link) {
         return Err("Not a TikTok video link".into());
     }
@@ -290,7 +305,7 @@ fn fetch_tiktok(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
     let item = parse(&page.html)?;
     if !files.cover.is_file()
         && let Some(url) = &item.cover
-        && let Err(error) = save_image(&TIKTOK, url, &files.cover, COVER_SIDE, MAX_COVER)
+        && let Err(error) = save_image(&TIKTOK, url, &files.cover, COVER_SIDE, MAX_COVER, remaining)
     {
         log::debug!("TikTok cover unavailable: {error}");
     }
@@ -298,12 +313,18 @@ fn fetch_tiktok(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
         for (index, url) in item.photos.iter().enumerate() {
             let dest = files.photo(index);
             if !dest.is_file() {
-                save_image(&TIKTOK, url, &dest, PHOTO_SIDE, MAX_PHOTO)
+                save_image(&TIKTOK, url, &dest, PHOTO_SIDE, MAX_PHOTO, remaining)
                     .map_err(|_| "Could not download the photos".to_owned())?;
             }
         }
     } else if video {
-        download_video(&TIKTOK, &item.videos, &page.cookies, &files.video)?;
+        download_video(
+            &TIKTOK,
+            &item.videos,
+            &page.cookies,
+            &files.video,
+            remaining,
+        )?;
     }
     let json = serde_json::to_vec(&item.clip).map_err(|_| "Could not store the TikTok")?;
     write_atomically(&files.meta, &json).map_err(|_| "Could not store the TikTok")?;
@@ -619,6 +640,32 @@ fn media_request(
     Ok(response.into_body())
 }
 
+/// Charge every media byte read, even on a failed URL. The underlying
+/// ureq limit reports overflow as an error instead of storing a truncated file.
+struct MediaReader<'a, R> {
+    inner: R,
+    remaining: &'a mut u64,
+}
+
+impl<R: Read> Read for MediaReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        *self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
+fn media_reader<'a>(
+    body: &'a mut ureq::Body,
+    limit: u64,
+    remaining: &'a mut u64,
+) -> impl Read + 'a {
+    MediaReader {
+        inner: body.with_config().limit(limit.min(*remaining)).reader(),
+        remaining,
+    }
+}
+
 /// Downloads the first of `urls` that answers with an MP4, within
 /// [`MAX_VIDEO`].
 pub(crate) fn download_video(
@@ -626,10 +673,14 @@ pub(crate) fn download_video(
     urls: &[String],
     cookies: &str,
     dest: &Path,
+    remaining: &mut u64,
 ) -> Result<(), String> {
     let mut last = format!("This {} has no playable video", host.noun);
     for url in urls {
-        match download_one(host, url, cookies, dest) {
+        if *remaining < 12 {
+            break;
+        }
+        match download_one(host, url, cookies, dest, remaining) {
             Ok(()) => return Ok(()),
             Err(error) => last = error,
         }
@@ -637,9 +688,15 @@ pub(crate) fn download_video(
     Err(last)
 }
 
-fn download_one(host: &Host, url: &str, cookies: &str, dest: &Path) -> Result<(), String> {
+fn download_one(
+    host: &Host,
+    url: &str,
+    cookies: &str,
+    dest: &Path,
+    remaining: &mut u64,
+) -> Result<(), String> {
     let mut body = media_request(host, url, cookies, VIDEO_TIMEOUT)?;
-    let mut reader = body.with_config().limit(MAX_VIDEO).reader();
+    let mut reader = media_reader(&mut body, MAX_VIDEO, remaining);
     let staging = staging(dest);
     let store = || format!("Could not store the {}", host.noun);
     let result = (|| {
@@ -670,11 +727,15 @@ pub(crate) fn save_image(
     dest: &Path,
     side: u32,
     limit: u64,
+    remaining: &mut u64,
 ) -> Result<(), String> {
-    let bytes = media_request(host, url, "", PAGE_TIMEOUT)?
-        .with_config()
-        .limit(limit)
-        .read_to_vec()
+    if *remaining == 0 {
+        return Err("Media allowance exhausted".into());
+    }
+    let mut body = media_request(host, url, "", PAGE_TIMEOUT)?;
+    let mut bytes = Vec::new();
+    media_reader(&mut body, limit, remaining)
+        .read_to_end(&mut bytes)
         .map_err(|_| "could not read the image")?;
     let image = image::load_from_memory(&bytes).map_err(|_| "unreadable image")?;
     let image = if image.width().max(image.height()) > side {
@@ -762,6 +823,23 @@ pub(crate) fn prune(dir: &Path, budget: u64, keep: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_budget_is_shared_across_pictures_and_failed_attempts() {
+        let mut remaining = 12;
+        let mut body = ureq::Body::builder().data(vec![1; 6]);
+        media_reader(&mut body, 20, &mut remaining)
+            .read_to_end(&mut vec![])
+            .unwrap();
+        assert_eq!(remaining, 6);
+        let mut second = ureq::Body::builder().data(vec![2; 8]);
+        assert!(
+            media_reader(&mut second, 20, &mut remaining)
+                .read_to_end(&mut vec![])
+                .is_err()
+        );
+        assert_eq!(remaining, 0);
+    }
 
     #[test]
     fn finds_short_and_full_video_links_only_on_tiktok() {

@@ -1332,6 +1332,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
                                 ui.ctx().data_mut(|data| {
                                     let id = bubble_id(&chat.id, &message.id);
                                     data.remove::<Rect>(id.with("rect"));
+                                    #[cfg(any(test, feature = "demo"))]
                                     data.remove::<Rect>(id.with("body"));
                                 });
                             }
@@ -2187,12 +2188,6 @@ fn quote_block(
             );
         })
         .response;
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            bubble_id(&view.chat.id, &message.id).with("quote"),
-            response.rect,
-        );
-    });
     let response = ui
         .interact(
             response.rect,
@@ -2908,7 +2903,8 @@ fn rich_body(
                 markup::selection_galley(ui, &laid, rect.min),
             )));
     }
-    // Store the body rect for selection tests.
+    // Body geometry is used only by selection tests and the demo probe.
+    #[cfg(any(test, feature = "demo"))]
     ui.ctx().data_mut(|data| {
         data.insert_temp(bubble_id(&view.chat.id, &message.id).with("body"), rect);
     });
@@ -3013,12 +3009,6 @@ fn preview_card(
             );
         })
         .response;
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            bubble_id(&view.chat.id, &message.id).with("preview"),
-            response.rect,
-        );
-    });
     let response = ui
         .interact(
             response.rect,
@@ -3058,9 +3048,9 @@ pub(crate) fn forget_cached_messages(
     for message in messages {
         let id = bubble_id(chat, &message.id);
         ctx.data_mut(|data| {
-            for part in ["rect", "body", "quote", "preview", "card"] {
-                data.remove::<Rect>(id.with(part));
-            }
+            data.remove::<Rect>(id.with("rect"));
+            #[cfg(any(test, feature = "demo"))]
+            data.remove::<Rect>(id.with("body"));
         });
         let uri = thumbnail_key(chat, &message.id);
         if known.as_ref().is_some_and(|known| {
@@ -4248,12 +4238,6 @@ fn attachment(
             message: message.id.clone(),
         });
     }
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            bubble_id(&view.chat.id, &message.id).with("card"),
-            response.rect,
-        );
-    });
     let response = ui
         .interact(
             response.rect,

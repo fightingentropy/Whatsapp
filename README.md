@@ -46,14 +46,15 @@ Build from source below; signed, notarized public downloads will appear under
 - Long conversations reuse measured row heights and skip offscreen bubble layout.
   Search jumps, history insertion, edits and resizing preserve the reading position.
   Rows are remeasured when their content or layout changes. During text selection,
-  offscreen messages reuse glyph positions and transcript data while keeping the
-  full message range registered for copying. This optional cache is capped at
+  offscreen messages reuse exact glyph positions and share repeated font metrics.
+  Every message stays registered for copying. This optional cache is capped at
   16 MiB per conversation, counts toward the inactive-history budget, and falls
   back to full layout when exhausted.
 - Chats stop redrawing once they reach the newest message. New messages and
   expanding media keep the view pinned without a continuous idle repaint loop.
-- The main and archived chat lists copy only visible rows for drawing, avoiding
-  repeated copies of offscreen chat previews and group membership on every repaint.
+- The main list, archive and search results draw only visible rows. Sidebar
+  search reuses matching chats and contacts until the query or app state changes.
+  Keyboard navigation can still reveal a result anywhere in the list.
 - Inactive conversation history keeps up to eight chats within an estimated
   32 MiB message/layout budget. Open chats and active loads, sends and downloads
   are protected and can exceed that budget. Evicted histories reload from SQLite;
@@ -321,6 +322,7 @@ cargo build --locked --release --features demo
 ./target/aarch64-apple-darwin/release/whatsapp --demo --demo-page long --demo-benchmark /tmp/full-scroll.json --demo-benchmark-scroll --demo-full-layout
 cargo run --locked --release --features demo --example conversation_probe > /tmp/layout.json
 cargo run --locked --release --features demo --example conversation_probe -- 2070 > /tmp/selection.json
+cargo run --locked --release --features demo --example sidebar_probe -- project > /tmp/sidebar-search.json
 cargo run --locked --release --features demo --example video_probe -- tests/fixtures/h264-bframes.mp4
 ```
 
@@ -333,6 +335,10 @@ An optional message count lets it match smaller histories. It verifies scrolling
 an active text selection and complete copy registration at native 2× scale. Its
 CPU timings exclude native rendering, tessellation and GPU work; they are not
 frame-rate measurements.
+
+The sidebar probe accepts an optional search term. `project` matches nearly
+every synthetic chat and exercises steady-state scrolling-list layout at
+1,000 and 10,000 chats. It measures unchanged UI passes after warmup.
 
 The offline inline-video probe checks decoded frames and the audio track,
 pause, forward/backward seeking, mute, replay, switching, failed media,

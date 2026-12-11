@@ -365,7 +365,7 @@ pub enum Command {
     /// Internal: received attachments deleted to stay within the bound, and
     /// the folder's size afterwards.
     MediaPruned {
-        removed: Vec<(ChatId, String)>,
+        removed: Vec<(ChatId, String, PathBuf)>,
         bytes: u64,
     },
     /// Internal recent-sticker download result.
@@ -451,6 +451,7 @@ pub enum Command {
     FetchTikTok {
         link: String,
         video: bool,
+        background: bool,
     },
 }
 

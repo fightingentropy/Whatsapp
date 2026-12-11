@@ -125,6 +125,14 @@ CREATE TRIGGER IF NOT EXISTS delete_group_receipts AFTER DELETE ON messages BEGI
 END;
 ";
 
+// Include both owners. A forward can reuse a received file. Keep the
+// predicate identical to the partial index and tolerate unreadable rows.
+const MEDIA_INDEX: &str = "CREATE INDEX IF NOT EXISTS messages_local_media
+    ON messages (from_me, CASE WHEN json_valid(content) THEN json_extract(content,'$.media.path') END, chat, id)
+    WHERE CASE WHEN json_valid(content) THEN json_extract(content,'$.media.path') END IS NOT NULL";
+const LOCAL_MEDIA: &str = "SELECT from_me, CASE WHEN json_valid(content) THEN json_extract(content,'$.media.path') END, chat, id
+    FROM messages WHERE CASE WHEN json_valid(content) THEN json_extract(content,'$.media.path') END IS NOT NULL";
+
 // Both sticker queries repeat the `messages_stickers` partial index's
 // condition verbatim, so SQLite reads only sticker rows instead of parsing the
 // content of every message. The json_valid guard keeps an unreadable row from
@@ -574,21 +582,31 @@ impl Archive {
         Ok(Some(message))
     }
 
-    /// Attachment paths of messages received from others, the only files a
-    /// storage bound may delete (they can be downloaded again).
+    /// Received files with no outgoing reference. Compare filenames as well
+    /// as paths because a container move is repaired one message at a time.
     pub fn received_media_paths(&self) -> Result<Vec<(String, String, std::path::PathBuf)>> {
-        let mut statement = self.connection.prepare(
-            "SELECT chat, id, json_extract(content, '$.media.path') AS path
-             FROM messages WHERE from_me = 0 AND path IS NOT NULL",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                std::path::PathBuf::from(row.get::<_, String>(2)?),
-            ))
-        })?;
-        rows.collect()
+        // Build once on first storage pressure. Unbounded desktop archives
+        // never pay the migration or ongoing index maintenance cost.
+        self.connection.execute_batch(MEDIA_INDEX)?;
+        let mut statement = self.connection.prepare_cached(LOCAL_MEDIA)?;
+        let mut rows = statement.query([])?;
+        let mut protected = std::collections::HashSet::new();
+        let mut received = Vec::new();
+        while let Some(row) = rows.next()? {
+            let path = std::path::PathBuf::from(row.get::<_, String>(1)?);
+            if row.get::<_, bool>(0)? {
+                if let Some(name) = path.file_name() {
+                    protected.insert(name.to_owned());
+                }
+            } else {
+                received.push((row.get(2)?, row.get(3)?, path));
+            }
+        }
+        received.retain(|(_, _, path)| {
+            path.file_name()
+                .is_some_and(|name| !protected.contains(name))
+        });
+        Ok(received)
     }
 
     /// Returns all recorded attachment paths.
@@ -2965,6 +2983,32 @@ mod media_path_tests {
             forwarded: false,
             thumbnail: None,
         }
+    }
+
+    #[test]
+    fn media_budget_uses_a_partial_index_and_excludes_forwarded_files() {
+        let archive = Archive::in_memory().unwrap();
+        let mut original = picture("received");
+        original.content.media_mut().unwrap().path = Some("/now/media/p1.jpg".into());
+        archive.insert_message(&original, None).unwrap();
+        assert_eq!(archive.received_media_paths().unwrap().len(), 1);
+        let plan = super::tests::query_plan(&archive, LOCAL_MEDIA);
+        assert!(plan.contains("messages_local_media"), "{plan}");
+        let mut forward = original.clone();
+        forward.from_me = true;
+        forward.forwarded = true;
+        forward.chat = "other@g.us".into();
+        forward.id = "sent".into();
+        archive.insert_message(&forward, None).unwrap();
+        assert!(archive.received_media_paths().unwrap().is_empty());
+        archive
+            .set_media_path(&forward.chat, &forward.id, Path::new("/old/media/p1.jpg"))
+            .unwrap();
+        assert!(archive.received_media_paths().unwrap().is_empty());
+        archive
+            .clear_media_path(&forward.chat, &forward.id)
+            .unwrap();
+        assert_eq!(archive.received_media_paths().unwrap().len(), 1);
     }
 
     #[test]

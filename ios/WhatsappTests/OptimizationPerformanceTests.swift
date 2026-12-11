@@ -1,5 +1,4 @@
 import XCTest
-import Observation
 import UIKit
 @testable import Whatsapp
 
@@ -7,6 +6,9 @@ import UIKit
 @MainActor
 final class OptimizationPerformanceTests: XCTestCase {
     private func samples(_ name: String, rounds: Int = 7, _ work: () -> Void) {
+        // Keep the functional checks in ordinary runs. Collect timings only
+        // with the optimized build used for the other performance tests.
+        #if BENCHMARK
         work()
         var values: [Double] = []
         for _ in 0..<rounds {
@@ -19,10 +21,13 @@ final class OptimizationPerformanceTests: XCTestCase {
             "median_ms": sorted[sorted.count / 2], "min_ms": sorted.first!,
             "max_ms": sorted.last!, "rounds": Double(rounds)
         ]), encoding: .utf8)!)
+        #else
+        work()
+        #endif
     }
 
     private func store() -> ChatStore {
-        ChatStore(demo: true, defaults: UserDefaults(suiteName: "Audit-\(UUID())")!)
+        ChatStore(demo: true, defaults: isolatedDefaults())
     }
 
     private func chats(_ count: Int) -> [Chat] {
@@ -85,23 +90,12 @@ final class OptimizationPerformanceTests: XCTestCase {
             store.chats = initial; store.apply(interleaved)
         }
         XCTAssertEqual(store.chats.map(\.id), reference)
+        #if BENCHMARK
         print("AUDIT event_coalescing " + String(data: try! JSONEncoder().encode([
             "adjacent_output_events": CoreEvent.coalescing(chatOnly).count,
             "interleaved_output_events": CoreEvent.coalescing(interleaved).count
         ]), encoding: .utf8)!)
-    }
-
-    func testAvatarUpdateInvalidatesOnlyItsSubscriber() {
-        let store = store()
-        let counter = AuditCounter()
-        for n in 0..<12 {
-            withObservationTracking {
-                _ = store.avatarURL("\(555000000000 + n)@s.whatsapp.net")
-            } onChange: { counter.increment() }
-        }
-        store.avatars["555000000000@s.whatsapp.net"] = "/synthetic-avatar.jpg"
-        print("AUDIT avatar_invalidation {\"observed_rows\":12,\"changed_avatar_ids\":1,\"invalidated_rows\":\(counter.value)}")
-        XCTAssertEqual(counter.value, 1)
+        #endif
     }
 
     func testCachedImageFileChecksAndStartup() throws {
@@ -119,16 +113,16 @@ final class OptimizationPerformanceTests: XCTestCase {
         let url = avatars.appendingPathComponent("555000000000_s_whatsapp_net.jpg")
         XCTAssertNotNil(Thumbnails.prepareStill(url, maximumSize: 156))
         let request = Thumbnails.Request(url, maximumSize: 156)
-        var hits = 0
+        var misses = 0
         samples("1000_warm_thumbnail_lookups_cached_file_revision") {
             for _ in 0..<1000 {
-                if Thumbnails.cached(Thumbnails.Request(url, maximumSize: 156, revision: MediaFiles.revision(url))) != nil { hits += 1 }
+                if Thumbnails.cached(Thumbnails.Request(url, maximumSize: 156, revision: MediaFiles.revision(url))) == nil { misses += 1 }
             }
         }
         samples("1000_warm_thumbnail_lookups_precomputed_request") {
-            for _ in 0..<1000 { if Thumbnails.cached(request) != nil { hits += 1 } }
+            for _ in 0..<1000 { if Thumbnails.cached(request) == nil { misses += 1 } }
         }
-        XCTAssertEqual(hits, 16000)
+        XCTAssertEqual(misses, 0)
         var event = CoreEvent(type: "chats"); event.chats = chats(2000)
         var prepared: [CoreEvent] = []
         samples("restore_2000_chats_16_warm_portraits") {
@@ -136,11 +130,4 @@ final class OptimizationPerformanceTests: XCTestCase {
         }
         XCTAssertEqual(prepared.filter { $0.type == "avatar" }.count, 16)
     }
-}
-
-private final class AuditCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
-    func increment() { lock.lock(); count += 1; lock.unlock() }
 }

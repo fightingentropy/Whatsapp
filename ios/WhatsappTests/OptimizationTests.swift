@@ -23,13 +23,14 @@ final class OptimizationTests: XCTestCase {
 
     func testIdentityUpdatesOnlyInvalidateReadersOfThatIdentity() {
         let store = ChatStore(demo: true)
-        let changed = OptimizationChange(), unrelated = OptimizationChange()
-        withObservationTracking { _ = store.avatarURL("a@lid") } onChange: { changed.set() }
-        withObservationTracking { _ = store.avatarURL("b@lid") } onChange: { unrelated.set() }
-        store.avatars["a@lid"] = "/synthetic/portrait.jpg"
-        XCTAssertTrue(changed.value)
-        XCTAssertFalse(unrelated.value)
-        let otherName = OptimizationChange()
+        let readers = (0..<12).map { _ in ChangeFlag() }
+        for (index, reader) in readers.enumerated() {
+            withObservationTracking { _ = store.avatarURL("reader\(index)@lid") } onChange: { reader.set() }
+        }
+        store.avatars["reader0@lid"] = "/synthetic/portrait.jpg"
+        XCTAssertTrue(readers[0].value)
+        XCTAssertFalse(readers.dropFirst().contains(where: \.value))
+        let otherName = ChangeFlag()
         withObservationTracking { _ = store.displayName("b@lid") } onChange: { otherName.set() }
         store.contacts = [.init(id: "a@lid", name: "Alex", fullName: "Alex")]
         XCTAssertEqual(store.displayName("a@lid"), "Alex")
@@ -66,11 +67,4 @@ final class OptimizationTests: XCTestCase {
         XCTAssertEqual(batched.aliases, sequential.aliases)
         for chat in batched.chats { XCTAssertEqual(batched.chatByID(chat.id), sequential.chatByID(chat.id)) }
     }
-}
-
-private final class OptimizationChange: @unchecked Sendable {
-    private let lock = NSLock()
-    private var changed = false
-    var value: Bool { lock.lock(); defer { lock.unlock() }; return changed }
-    func set() { lock.lock(); changed = true; lock.unlock() }
 }

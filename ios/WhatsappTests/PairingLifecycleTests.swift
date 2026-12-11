@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class PairingLifecycleTests: XCTestCase {
     private func fixture() -> (ChatStore, FakeMessagingEngine, FakeBackgroundActivity, UserDefaults) {
-        let defaults = UserDefaults(suiteName: "PairingLifecycleTests-\(UUID().uuidString)")!
+        let defaults = isolatedDefaults()
         let engine = FakeMessagingEngine()
         let activity = FakeBackgroundActivity()
         let store = ChatStore(defaults: defaults, engine: engine, backgroundActivity: activity)
@@ -260,7 +260,7 @@ final class PairingLifecycleTests: XCTestCase {
     }
 
     private func linkedStore() -> (ChatStore, FakeMessagingEngine, FakeBackgroundActivity) {
-        let defaults = UserDefaults(suiteName: "PairingLifecycleTests-\(UUID().uuidString)")!
+        let defaults = isolatedDefaults()
         defaults.set(true, forKey: "hasLinkedSession")
         let engine = FakeMessagingEngine()
         let activity = FakeBackgroundActivity()

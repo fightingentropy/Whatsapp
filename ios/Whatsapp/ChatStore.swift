@@ -32,6 +32,7 @@ final class ChatStore {
     @ObservationIgnored var uploadingAttachment: String?
     @ObservationIgnored var draftSaveWork: DispatchWorkItem?
     @ObservationIgnored var draftStorage: DraftStorage?
+    @ObservationIgnored var draftRecoveryBlocked = false
     var reply: Message?
     var accountName = "Your account"
     var accountID: String?
@@ -76,6 +77,7 @@ final class ChatStore {
     @ObservationIgnored var pageReplies: [(id: UUID, live: Bool, prefetch: String?)] = []
     /// Chats whose latest page is being read into the cache ahead of opening.
     @ObservationIgnored var prefetching: Set<String> = []
+    @ObservationIgnored var prefetchRetryAfter: [String: Date] = [:]
     @ObservationIgnored var prefetchWork: DispatchWorkItem?
     /// The chat list and its first pages are ready; until then a cold launch
     /// shows the pulsing mark instead of an empty list and spinners.
@@ -87,9 +89,11 @@ final class ChatStore {
     @ObservationIgnored var pendingClipPlay: (chat: String, message: String, link: String)?
     /// Links waiting for one of the two fetch slots.
     @ObservationIgnored var clipQueue: [String] = []
-    /// Attachments downloading while the app is in the background, so a
-    /// refresh can wait for them before disconnecting.
-    @ObservationIgnored var backgroundDownloads: Set<String> = []
+    @ObservationIgnored var activeClips: Set<String> = []
+    @ObservationIgnored var backgroundQueue: [BackgroundFetch] = []
+    @ObservationIgnored var backgroundDownloads: Set<BackgroundFetch> = []
+    @ObservationIgnored var backgroundBytes: UInt64 = 0
+    @ObservationIgnored var backgroundRequests = 0
     @ObservationIgnored var recentConversations = ConversationCache()
     @ObservationIgnored var phoneHistory: [String: (complete: Bool, retryAfter: Date)] = [:]
     var gifQuery = ""
@@ -172,6 +176,10 @@ final class ChatStore {
         if engine is CoreEngine {
             root = try? CoreEngine.storageDirectory()
             self.draftStorage = draftStorage ?? root.map { DraftStorage(root: $0) }
+            if self.draftStorage == nil {
+                draftRecoveryBlocked = true
+                error = "Couldn’t open private storage. Draft saving and uploads are paused. Relaunch to retry."
+            }
         }
         restoreDrafts()
         notifications.onOpen = { [weak self] id in self?.navigate(to: id) }
@@ -194,6 +202,8 @@ final class ChatStore {
 
     func activate() {
         foreground = true
+        backgroundQueue.removeAll()
+        if engineStarted { pumpClipQueue() }
         backgroundGeneration += 1
         suspendWork?.cancel()
         suspendWork = nil
@@ -254,6 +264,7 @@ final class ChatStore {
     }
 
     func background() {
+        if foreground { backgroundBytes = 0; backgroundRequests = 0 }
         foreground = false
         audioRequest = UUID()
         audio.pauseForBackground()
@@ -584,6 +595,7 @@ final class ChatStore {
             if ["messages", "message", "deleted", "media", "older", "newer", "around"].contains(event.type),
                let id = (event.chat ?? event.message?.chat).map(canonical), id != selectedChat {
                 recentConversations.remove(id)
+                prefetchRetryAfter[id] = nil
             }
             // Every page reply takes its ticket, whichever chat it is for.
             if (event.type == "messages" && event.requested == true) || ["around", "newer", "load_failed"].contains(event.type) {
@@ -635,6 +647,7 @@ final class ChatStore {
                         accountID = nil; accountName = "Your account"; accountAbout = nil
                         gifs = []; gifQuery = ""; savedStickers = []; recentStickers = []; stickerPacks = []
                         clips = [:]; pendingClipPlay = nil
+                        forgetEngineWork()
                         if !isDemo, let root { engine.clearTransientMedia(root: root); notifications.clear() }
                     }
                 }
@@ -646,6 +659,7 @@ final class ChatStore {
                 // The worker re-emits unchanged rows (such as a read echo);
                 // skip them so the chat list is not rebuilt for nothing.
                 for chat in event.chats ?? [] where chatsByID[chat.id] != chat {
+                    if chatsByID[chat.id]?.timestamp != chat.timestamp { prefetchRetryAfter[chat.id] = nil }
                     chatUpdates[chat.id] = chat
                     chatsByID[chat.id] = chat
                     let state = identity(chat.id)
@@ -704,13 +718,20 @@ final class ChatStore {
                 }
             case "merged":
                 guard let from = event.from, let into = event.into else { continue }
+                // Each new worker replays every known alias. Only a new mapping
+                // or state still keyed by the alias needs to move.
+                if aliases[from] == into, chatsByID[from] == nil, selectedChat != from,
+                   drafts[from] == nil, draftReplies[from] == nil, attachments[from] == nil,
+                   !outgoingAttachments.contains(where: { $0.chat == from }),
+                   !navigation.contains(from), pendingJumpChat != from { continue }
                 recentConversations.remove(from); recentConversations.remove(into)
+                prefetchRetryAfter[from] = nil; prefetchRetryAfter[into] = nil
                 phoneHistory.removeValue(forKey: from); phoneHistory.removeValue(forKey: into)
                 mergeIdentity(from: from, into: into)
-                aliases[from] = into
+                if aliases[from] != into { aliases[from] = into }
                 if let quote = draftReplies.removeValue(forKey: from), draftReplies[into] == nil { draftReplies[into] = quote }
                 for index in outgoingAttachments.indices where outgoingAttachments[index].chat == from { outgoingAttachments[index].chat = into }
-                chats.removeAll { $0.id == from }
+                if chatsByID[from] != nil { chats.removeAll { $0.id == from } }
                 if let draft = drafts.removeValue(forKey: from), drafts[into, default: ""].isEmpty { drafts[into] = draft }
                 if let pending = attachments.removeValue(forKey: from) { attachments[into, default: []].append(contentsOf: pending) }
                 navigation = navigation.map { $0 == from ? into : $0 }
@@ -775,7 +796,7 @@ final class ChatStore {
                     notifications.show(message, name: chatByID(message.chat)?.name ?? displayName(message.sender))
                 }
             case "media":
-                if let id = event.id { backgroundDownloads.remove(id) }
+                if let chat = event.chat, let id = event.id { finishBackgroundDownload(chat: chat, id: id) }
                 if event.chat.map(canonical) == selectedChat, let index = messages.firstIndex(where: { $0.id == event.id }) {
                     messages[index].mediaPath = event.path
                     messages[index].mediaState = event.path == nil ? "failed" : "idle"

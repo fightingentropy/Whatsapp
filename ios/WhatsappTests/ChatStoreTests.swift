@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class ChatStoreTests: XCTestCase {
     private func store() -> ChatStore {
-        let defaults = UserDefaults(suiteName: "WhatsappTests-\(UUID().uuidString)")!
+        let defaults = isolatedDefaults()
         return ChatStore(demo: true, defaults: defaults)
     }
 

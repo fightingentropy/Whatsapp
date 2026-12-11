@@ -15,10 +15,16 @@ final class DraftStorage: @unchecked Sendable {
     private var file: URL { root.appendingPathComponent("state/native-drafts.json") }
     init(root: URL) { self.root = root }
 
-    func load() -> DraftSnapshot {
-        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 4 * 1024 * 1024,
-              let data = try? Data(contentsOf: file), let value = try? JSONDecoder().decode(DraftSnapshot.self, from: data),
-              value.version == 1 else { return DraftSnapshot() }
+    func load() throws -> DraftSnapshot {
+        let attributes: [FileAttributeKey: Any]
+        do { attributes = try FileManager.default.attributesOfItem(atPath: file.path) }
+        catch CocoaError.fileReadNoSuchFile { return DraftSnapshot() }
+        // Only a missing snapshot means there are no references to protect.
+        guard let size = attributes[.size] as? Int, size <= 4 * 1024 * 1024 else {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        let value = try JSONDecoder().decode(DraftSnapshot.self, from: Data(contentsOf: file))
+        guard value.version == 1 else { throw CocoaError(.fileReadUnknown) }
         return value
     }
 
@@ -44,7 +50,15 @@ final class DraftStorage: @unchecked Sendable {
 extension ChatStore {
     func restoreDrafts() {
         guard let draftStorage else { return }
-        let saved = draftStorage.load()
+        let saved: DraftSnapshot
+        do { saved = try draftStorage.load() }
+        catch {
+            draftRecoveryBlocked = true
+            draftSaveWork?.cancel(); draftSaveWork = nil
+            self.error = "Couldn’t open saved drafts. The app left your files untouched and paused draft saving and uploads. Relaunch to retry."
+            return
+        }
+        draftRecoveryBlocked = false
         drafts = saved.texts
         attachments = saved.attachments.mapValues { files in
             files.compactMap { file in
@@ -64,7 +78,7 @@ extension ChatStore {
     }
 
     func scheduleDraftSave() {
-        guard draftStorage != nil else { return }
+        guard draftStorage != nil, !draftRecoveryBlocked else { return }
         draftSaveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.flushDrafts() }
         draftSaveWork = work
@@ -84,6 +98,7 @@ extension ChatStore {
 
     func flushDrafts(completion: @escaping (Bool) -> Void = { _ in }) {
         draftSaveWork?.cancel(); draftSaveWork = nil
+        guard !draftRecoveryBlocked else { completion(false); return }
         guard let draftStorage else { completion(true); return }
         let value = DraftSnapshot(texts: drafts.filter { !$0.value.isEmpty },
             attachments: attachments.filter { !$0.value.isEmpty }, outgoing: outgoingAttachments, replies: draftReplies)

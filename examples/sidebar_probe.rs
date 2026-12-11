@@ -8,11 +8,13 @@ fn main() -> anyhow::Result<()> {
     let root = std::env::temp_dir().join(format!("whatsapp-sidebar-probe-{}", std::process::id()));
     std::fs::create_dir(&root)?;
     let mut results = Vec::new();
+    let search = std::env::args().nth(1).unwrap_or_default();
     for count in [1_000, 10_000] {
         for run in 0..5 {
             let (mut app, _events) = App::headless(AppDirs::under(&root), Settings::default());
             demo::populate(&mut app);
             demo::many_chats(&mut app, count);
+            app.search.clone_from(&search);
             let ctx = egui::Context::default();
             app.attach(&ctx);
             ctx.set_pixels_per_point(2.0);
@@ -56,6 +58,7 @@ fn main() -> anyhow::Result<()> {
         serde_json::to_string_pretty(&serde_json::json!({
             "workload": "1000/10000 synthetic chats; half of added chats are groups with 64 members; 1180x780 points, two pixels/point, eight warmup passes then 240 unchanged passes, five runs per size",
             "note": "headless whole-demo egui UI-pass CPU time, no native rendering, tessellation, GPU or energy measurement; the application does not continuously repaint while idle",
+            "search": search,
             "runs": results,
         }))?
     );

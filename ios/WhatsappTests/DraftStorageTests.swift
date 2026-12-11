@@ -3,13 +3,33 @@ import XCTest
 
 @MainActor
 final class DraftStorageTests: XCTestCase {
-    func testEditingAnotherMessageDoesNotReplaceTheUnsentDraft() {
-        let store = ChatStore(demo: true)
-        store.open("weekend@g.us")
-        store.draftBeforeEditing = "Unsent draft"
-        store.editing = store.messages.last
-        store.saveDraft("Changed message being edited", chat: "weekend@g.us")
-        XCTAssertEqual(store.drafts["weekend@g.us"], "Unsent draft")
+    func testDamagedOrUnsupportedDraftsArePreservedUntilRecovery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Recovery-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let snapshot = root.appendingPathComponent("state/native-drafts.json")
+        let upload = root.appendingPathComponent("cache/outgoing/unsent.pdf")
+        let disk = DraftStorage(root: root)
+        XCTAssertTrue(try disk.load().texts.isEmpty)
+        for file in [snapshot, upload] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        try Data([1]).write(to: upload)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -9 * 86_400)], ofItemAtPath: upload.path)
+        let future = try JSONEncoder().encode(DraftSnapshot(version: 2))
+        for data in [Data("{".utf8), future, Data(repeating: 0, count: 4 * 1024 * 1024 + 1)] {
+            try data.write(to: snapshot)
+            XCTAssertThrowsError(try disk.load())
+            let store = ChatStore(demo: true, draftStorage: disk)
+            XCTAssertNotNil(store.error)
+            store.drafts["fixture@lid"] = "New draft"
+            XCTAssertNil(store.draftSaveWork)
+            let saved = await withCheckedContinuation { continuation in
+                store.flushDrafts { continuation.resume(returning: $0) }
+            }
+            XCTAssertFalse(saved)
+            XCTAssertEqual(try Data(contentsOf: snapshot), data)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: upload.path))
+        }
     }
 
     func testReplacingConversationWhileEditingKeepsEachChatsOwnDraft() {

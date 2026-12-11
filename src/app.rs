@@ -158,6 +158,12 @@ pub struct MemberNames {
     pub subtitle: String,
 }
 
+pub(crate) struct SearchResults {
+    query: String,
+    pub chats: Vec<usize>,
+    pub contacts: Vec<ChatId>,
+}
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -216,6 +222,7 @@ pub struct App {
     pub focus_settings_search: bool,
     /// Message search results, newest first.
     pub search_hits: Vec<Message>,
+    search_results: Option<std::sync::Arc<SearchResults>>,
     search_due: Option<Instant>,
     /// Active typers and their latest event time by chat.
     pub typing: HashMap<ChatId, Vec<(String, Instant)>>,
@@ -443,6 +450,7 @@ impl App {
             settings_search: String::new(),
             focus_settings_search: false,
             search_hits: Vec::new(),
+            search_results: None,
             search_due: None,
             typing: HashMap::new(),
             presence: HashMap::new(),
@@ -908,6 +916,7 @@ impl App {
     /// must anything else that edits contacts, chats or `me` between frames.
     pub fn invalidate_names(&mut self) {
         self.names_revision = self.names_revision.wrapping_add(1);
+        self.search_results = None;
     }
 
     pub fn participant_names(&self, chat: &Chat) -> String {
@@ -936,6 +945,27 @@ impl App {
             names.push("You".to_owned());
         }
         names.join(", ")
+    }
+
+    /// Search runs once per query or state change. Message hits arrive
+    /// independently and are indexed directly by the sidebar.
+    pub(crate) fn sidebar_results(&mut self) -> std::sync::Arc<SearchResults> {
+        if let Some(results) = &self.search_results
+            && results.query == self.search
+        {
+            return results.clone();
+        }
+        let results = std::sync::Arc::new(SearchResults {
+            query: self.search.clone(),
+            chats: self.visible_chat_indices(),
+            contacts: self
+                .matching_contacts()
+                .iter()
+                .map(|c| c.id.clone())
+                .collect(),
+        });
+        self.search_results = Some(results.clone());
+        results
     }
 
     /// Visible chats filtered by search and archive state, with pinned first.
@@ -3094,7 +3124,11 @@ impl App {
         };
         self.tiktok
             .insert(link.clone(), crate::tiktok::Load::Fetching { video, known });
-        self.backend.send(Command::FetchTikTok { link, video });
+        self.backend.send(Command::FetchTikTok {
+            link,
+            video,
+            background: false,
+        });
     }
 
     fn play_tiktok(&mut self, chat: ChatId, message: String, link: String) {
@@ -4613,7 +4647,7 @@ mod tests {
             .take_demo_commands()
             .into_iter()
             .filter_map(|command| match command {
-                Command::FetchTikTok { link, video } => Some((link, video)),
+                Command::FetchTikTok { link, video, .. } => Some((link, video)),
                 _ => None,
             })
             .collect()

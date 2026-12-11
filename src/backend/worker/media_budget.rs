@@ -6,7 +6,7 @@
 //! attachments, files no message names, and anything used in the last few
 //! minutes are never touched.
 
-use std::fs::{self, File};
+use std::fs::{self, File, FileTimes};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -19,8 +19,9 @@ pub(super) const BUDGET: Option<u64> = if cfg!(target_os = "ios") {
 
 /// Files used this recently stay, even over budget: one may be on screen.
 const RECENT: Duration = Duration::from_secs(10 * 60);
-/// A file used again after this long is marked used, at most once a day.
-const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+// A file can be opened or forwarded while a prune is sorting candidates.
+// Serialize only the final file check/unlink with refreshing its access time.
+static ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What the worker knows of the attachment folder's size.
 #[derive(Debug)]
@@ -124,7 +125,7 @@ pub(super) fn choose(
         .filter_map(|(chat, id, path)| {
             // Only a regular file directly in the attachment folder.
             let meta = fs::symlink_metadata(&path).ok()?;
-            let used = meta.modified().ok()?;
+            let used = meta.modified().ok()?.max(meta.accessed().ok()?);
             let inside = path.parent()?.canonicalize().ok()? == dir;
             let old = now.duration_since(used).is_ok_and(|age| age >= RECENT);
             if !(inside && meta.is_file() && old) {
@@ -142,16 +143,17 @@ pub(super) fn choose(
             ))
         })
         .collect();
-    candidates.sort_by_key(|(used, victim)| (*used, victim.path.clone()));
+    candidates.sort_by(|(a, left), (b, right)| a.cmp(b).then_with(|| left.path.cmp(&right.path)));
     // Two messages can name one file; it is counted and deleted once.
     let mut seen = std::collections::HashSet::new();
     let mut left = total;
     let mut chosen = Vec::new();
     for (_, victim) in candidates {
-        if left <= target {
+        let first = seen.insert(victim.path.clone());
+        if first && left <= target {
             break;
         }
-        if seen.insert(victim.path.clone()) {
+        if first {
             left = left.saturating_sub(victim.bytes);
         }
         chosen.push(victim);
@@ -159,15 +161,30 @@ pub(super) fn choose(
     chosen
 }
 
-/// Marks an attachment as used, so pruning keeps it longer. Cheap: at most
-/// once a day per file, and only where attachments are bounded.
-pub(super) fn touch(path: &Path, now: SystemTime) {
-    let stale = fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|used| now.duration_since(used).is_ok_and(|age| age >= TOUCH_AFTER));
-    if stale && let Ok(file) = File::options().write(true).open(path) {
-        let _ = file.set_modified(now);
+/// Mark use without changing the modification time used by thumbnail keys.
+pub(super) fn touch(path: &Path, now: SystemTime) -> bool {
+    let _guard = ACCESS.lock().unwrap_or_else(|p| p.into_inner());
+    // Check existence inside the lock. A prune which got here first
+    // must also win over the path being filed for an outgoing forward.
+    if !path.is_file() {
+        return false;
     }
+    if let Ok(file) = File::options().write(true).open(path) {
+        let _ = file.set_times(FileTimes::new().set_accessed(now));
+    }
+    true
+}
+
+pub(super) fn remove_if_old(path: &Path, now: SystemTime) -> bool {
+    let _guard = ACCESS.lock().unwrap_or_else(|p| p.into_inner());
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return !path.try_exists().unwrap_or(true);
+    };
+    meta.is_file()
+        && [meta.modified(), meta.accessed()].into_iter().all(|stamp| {
+            stamp.is_ok_and(|time| now.duration_since(time).is_ok_and(|age| age >= RECENT))
+        })
+        && fs::remove_file(path).is_ok()
 }
 
 #[cfg(test)]
@@ -175,11 +192,12 @@ mod tests {
     use super::*;
 
     fn aged(path: &Path, age: Duration) {
+        let time = SystemTime::now() - age;
         File::options()
             .write(true)
             .open(path)
             .unwrap()
-            .set_modified(SystemTime::now() - age)
+            .set_times(FileTimes::new().set_modified(time).set_accessed(time))
             .unwrap();
     }
 
@@ -251,10 +269,21 @@ mod tests {
                 .any(|victim| victim.path == fresh || victim.path == outside)
         );
 
-        // Use marks a stale file as recent; a recent one is left as is.
-        touch(&oldest, SystemTime::now());
-        let used = fs::metadata(&oldest).unwrap().modified().unwrap();
+        // Use after the snapshot wins, including a file less than a day old.
+        aged(&oldest, Duration::from_secs(1800));
+        let revision = fs::metadata(&oldest).unwrap().modified().unwrap();
+        assert!(touch(&oldest, SystemTime::now()));
+        assert!(!touch(&dir.join("missing.jpg"), SystemTime::now()));
+        let used = fs::metadata(&oldest).unwrap().accessed().unwrap();
         assert!(SystemTime::now().duration_since(used).unwrap() < RECENT);
+        assert_eq!(fs::metadata(&oldest).unwrap().modified().unwrap(), revision);
+        assert!(!remove_if_old(&oldest, SystemTime::now()));
+        assert!(choose(&dir, total, 0, vec![received(&oldest)], SystemTime::now()).is_empty());
+        let shared = vec![received(&middle), received(&middle)];
+        assert_eq!(
+            choose(&dir, total, total - 400, shared, SystemTime::now()).len(),
+            2
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

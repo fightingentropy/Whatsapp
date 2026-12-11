@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::mem::size_of;
 use std::sync::Arc;
 
+use egui::epaint::text::Glyph;
 use egui::{Galley, Id, Pos2, Rect, Sense};
 
 /// Selection geometry is optional. Beyond this per-chat budget, use full layout.
@@ -42,7 +43,55 @@ pub struct Selection {
 struct Body {
     id: Id,
     rect: Rect,
-    galley: Arc<Galley>,
+    // Empty rows preserve line breaks, exact bounds and shared-column offsets.
+    galley: Galley,
+    lengths: Box<[usize]>,
+    advances: Box<[[f32; 2]]>,
+    runs: Box<[GlyphRun]>,
+}
+
+/// Baseline and font metrics are normally constant across a whole paragraph.
+/// The transcript already holds the glyph characters in layout order.
+struct GlyphRun {
+    template: Glyph,
+    count: usize,
+}
+
+impl GlyphRun {
+    fn matches(&self, g: &Glyph) -> bool {
+        let t = &self.template;
+        t.pos.y == g.pos.y
+            && t.line_height == g.line_height
+            && t.font_ascent == g.font_ascent
+            && t.font_height == g.font_height
+            && t.font_face_ascent == g.font_face_ascent
+            && t.font_face_height == g.font_face_height
+    }
+}
+
+impl Body {
+    fn replay(&self) -> Galley {
+        let mut galley = self.galley.clone();
+        let templates = self
+            .runs
+            .iter()
+            .flat_map(|run| std::iter::repeat_n(run.template, run.count));
+        let mut glyphs = templates
+            .zip(self.advances.iter())
+            .zip(self.galley.text().chars().filter(|&c| c != '\n'))
+            .map(|((mut glyph, &[x, width]), chr)| {
+                glyph.chr = chr;
+                glyph.pos.x = x;
+                glyph.advance_width = width;
+                glyph
+            });
+        for (placed, &count) in galley.rows.iter_mut().zip(self.lengths.iter()) {
+            let row = Arc::make_mut(&mut placed.row);
+            row.glyphs.reserve_exact(count);
+            row.glyphs.extend(glyphs.by_ref().take(count));
+        }
+        galley
+    }
 }
 
 impl Selection {
@@ -56,28 +105,57 @@ impl Selection {
     }
 
     pub fn with_body(mut self, id: Id, rect: Rect, mut galley: Galley) -> Self {
-        // Keep glyph metrics for hit testing and copy, but discard all paint
-        // meshes. These galleys are ONLY replayed outside the viewport, so font
-        // atlas resets cannot leave visible text using stale texture coordinates.
-        self.bytes += size_of::<Galley>()
-            + size_of::<egui::text::LayoutJob>()
-            + galley.job.text.capacity()
-            + galley.job.sections.capacity() * size_of::<egui::text::LayoutSection>()
-            + galley.rows.capacity() * size_of::<egui::epaint::text::PlacedRow>();
-        for placed in &mut galley.rows {
-            let mut row = (*placed.row).clone();
-            row.visuals = Default::default();
-            self.bytes += size_of::<egui::epaint::text::Row>()
-                + row.glyphs.capacity() * size_of::<egui::epaint::text::Glyph>();
-            placed.row = Arc::new(row);
+        // Layout elision or substitutions may have changed the characters.
+        // Fall back to normal layout whenever replay wouldn't be exact.
+        let chars = galley
+            .rows
+            .iter()
+            .flat_map(|row| row.glyphs.iter().map(|g| g.chr));
+        if galley.elided || !chars.eq(galley.text().chars().filter(|&c| c != '\n')) {
+            self.bytes = SELECTION_BYTES + 1;
+            return self;
         }
+        let mut runs: Vec<GlyphRun> = Vec::new();
+        let mut advances = Vec::new();
+        let mut lengths = Vec::with_capacity(galley.rows.len());
+        for placed in &mut galley.rows {
+            lengths.push(placed.glyphs.len());
+            for glyph in &placed.glyphs {
+                advances.push([glyph.pos.x, glyph.advance_width]);
+                if let Some(run) = runs.last_mut().filter(|run| run.matches(glyph)) {
+                    run.count += 1;
+                } else {
+                    let mut template = *glyph;
+                    template.uv_rect = Default::default();
+                    template.first_vertex = 0;
+                    runs.push(GlyphRun { template, count: 1 });
+                }
+            }
+            let row = Arc::make_mut(&mut placed.row);
+            row.visuals = Default::default();
+            row.glyphs = Vec::new();
+        }
+        galley.job = Arc::new(egui::text::LayoutJob {
+            text: galley.text().to_owned(),
+            ..Default::default()
+        });
         galley.mesh_bounds = Rect::NOTHING;
         galley.num_vertices = 0;
         galley.num_indices = 0;
+        self.bytes += size_of::<egui::text::LayoutJob>()
+            + galley.job.text.capacity()
+            + galley.rows.capacity() * size_of::<egui::epaint::text::PlacedRow>()
+            + galley.rows.len() * size_of::<egui::epaint::text::Row>()
+            + std::mem::size_of_val(lengths.as_slice())
+            + std::mem::size_of_val(advances.as_slice())
+            + std::mem::size_of_val(runs.as_slice());
         self.body = Some(Body {
             id,
             rect,
-            galley: Arc::new(galley),
+            galley,
+            lengths: lengths.into_boxed_slice(),
+            advances: advances.into_boxed_slice(),
+            runs: runs.into_boxed_slice(),
         });
         self
     }
@@ -95,14 +173,24 @@ impl Selection {
             let rect = body.rect.translate(origin.to_vec2());
             debug_assert!(!ui.is_rect_visible(rect));
             let response = ui.interact(rect, body.id, Sense::click_and_drag());
+            let layer = ui.layer_id();
+            let index = ui.graphics_mut(|layers| layers.entry(layer).next_idx());
             egui::text_selection::LabelSelectionState::label_text_selection(
                 ui,
                 &response,
                 Pos2::new(ui.clip_rect().left(), rect.top()),
-                Arc::clone(&body.galley),
+                Arc::new(body.replay()),
                 ui.visuals().text_color(),
                 egui::Stroke::NONE,
             );
+            // egui registers the selection synchronously and emits a text shape.
+            // Release the offscreen glyphs now, keeping shape indices stable.
+            ui.graphics_mut(|layers| {
+                let list = layers.entry(layer);
+                if list.next_idx().0 == index.0 + 1 {
+                    list.reset_shape(index);
+                }
+            });
         }
     }
 }
@@ -244,6 +332,48 @@ mod tests {
             body,
             ..Default::default()
         }))
+    }
+
+    #[test]
+    fn cached_selection_replays_wrapped_lines_and_cursor_positions() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let text = "a long line that should wrap\n\nsecond café\n";
+            let original = ui.painter().layout(
+                text.to_owned(),
+                egui::FontId::proportional(14.0),
+                egui::Color32::WHITE,
+                55.0,
+            );
+            let cached = snapshot(text.into()).with_body(
+                Id::new("body"),
+                original.rect,
+                (*original).clone(),
+            );
+            let replay = cached.body.unwrap().replay();
+            assert_eq!(original.text(), replay.text());
+            assert_eq!(original.rows.len(), replay.rows.len());
+            assert!(replay.rows.len() > 4);
+            for (a, b) in original.rows.iter().zip(&replay.rows) {
+                assert_eq!(a.rect(), b.rect());
+                assert_eq!(a.ends_with_newline, b.ends_with_newline);
+                assert!(b.visuals.mesh.vertices.is_empty());
+                assert_eq!(a.glyphs.len(), b.glyphs.len());
+                for (a, b) in a.glyphs.iter().zip(&b.glyphs) {
+                    assert_eq!(a.chr, b.chr);
+                    assert_eq!(a.pos, b.pos);
+                    assert_eq!(a.size(), b.size());
+                }
+            }
+            for i in 0..=text.chars().count() {
+                let cursor = egui::text::CCursor::new(i);
+                let rect = original.pos_from_cursor(cursor);
+                assert_eq!(rect, replay.pos_from_cursor(cursor));
+                let pos = rect.center().to_vec2();
+                assert_eq!(original.cursor_from_pos(pos), replay.cursor_from_pos(pos));
+            }
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

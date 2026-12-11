@@ -509,12 +509,8 @@ impl Worker {
                 );
                 let mut removed = Vec::with_capacity(chosen.len());
                 for victim in chosen {
-                    let gone = match std::fs::remove_file(&victim.path) {
-                        Ok(()) => true,
-                        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-                    };
-                    if gone {
-                        removed.push((victim.chat, victim.id));
+                    if media_budget::remove_if_old(&victim.path, std::time::SystemTime::now()) {
+                        removed.push((victim.chat, victim.id, victim.path));
                     }
                 }
                 let bytes = media_budget::folder_bytes(&dir);
@@ -679,16 +675,20 @@ impl Worker {
         let Some(path) = media.path.as_ref() else {
             return;
         };
-        if path.is_file() {
-            if self.media_budget.bounded() {
-                media_budget::touch(path, std::time::SystemTime::now());
+        let available = |path: &std::path::Path| {
+            if self.media_budget.bounded() && !message.from_me {
+                media_budget::touch(path, std::time::SystemTime::now())
+            } else {
+                path.is_file()
             }
+        };
+        if available(path) {
             return;
         }
-        let candidate = path
+        media.path = path
             .file_name()
-            .map(|name| self.dirs.media_cache_dir().join(name));
-        media.path = candidate.filter(|path| path.is_file());
+            .map(|name| self.dirs.media_cache_dir().join(name))
+            .filter(|candidate| available(candidate));
         let result = match &media.path {
             Some(path) => self
                 .archive
@@ -3040,13 +3040,21 @@ impl Worker {
                     }
                 });
             }
-            Command::FetchTikTok { link, video } => {
+            Command::FetchTikTok {
+                link,
+                video,
+                background,
+            } => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let site = crate::tiktok::Site::of(&link);
                 let dir = self.dirs.cache.join(site.folder());
                 tokio::task::spawn_blocking(move || {
-                    let result = crate::tiktok::fetch(&link, &dir, video);
+                    let result = if background {
+                        crate::tiktok::fetch_background(&link, &dir, video)
+                    } else {
+                        crate::tiktok::fetch(&link, &dir, video)
+                    };
                     if let Err(error) = &result {
                         log::debug!("{} fetch failed: {error}", site.name());
                     }
@@ -3081,11 +3089,24 @@ impl Worker {
                         removed.len()
                     );
                 }
-                for (chat, id) in removed {
+                for (chat, id, path) in removed {
                     // A merge may have moved the row meanwhile.
                     let chat = self.canonical_str(&chat);
-                    if let Ok(Some(_)) = self.archive.clear_media_path(&chat, &id) {
-                        self.emit_message(&chat, &id);
+                    // Never clear a replacement download or a merged own row.
+                    if let Ok(Some(mut row)) = self.archive.message(&chat, &id)
+                        && !row.from_me
+                        && let Some(media) = row.content.media_mut()
+                        && media.path.as_ref() == Some(&path)
+                        && matches!(path.try_exists(), Ok(false))
+                    {
+                        media.path = None;
+                        if let Ok(true) =
+                            self.archive
+                                .set_content(&chat, &id, &row.content, row.edited)
+                        {
+                            self.polish_mentions(&mut row);
+                            self.emit(Event::MessageUpdated(Box::new(row)));
+                        }
                     }
                 }
                 self.media_budget.pruned(bytes);
@@ -3540,7 +3561,7 @@ impl Worker {
             self.emit(Event::Error("Not connected to WhatsApp".to_owned()));
             return;
         };
-        let Ok(Some(source)) = self.archive.message(&from_chat, &message_id) else {
+        let Ok(Some(mut source)) = self.archive.message(&from_chat, &message_id) else {
             self.emit(Event::Error(
                 "This message is not stored on this computer".to_owned(),
             ));
@@ -3574,6 +3595,11 @@ impl Worker {
         let id = client.generate_message_id();
         let mentions = self.mentions_of(&mentioned_of(&message));
         let thumbnail = thumbnail_of(&message).or_else(|| source.thumbnail.clone());
+        // Protect the file from a concurrent prune before the outgoing
+        // reference becomes visible to future archive snapshots.
+        if self.media_budget.bounded() {
+            self.repair_media_path(&mut source);
+        }
         let row = forwarded_row(
             source,
             to_chat.clone(),
@@ -7450,7 +7476,11 @@ mod receipt_tests {
                 .write(true)
                 .open(&path)
                 .unwrap()
-                .set_modified(long_ago)
+                .set_times(
+                    std::fs::FileTimes::new()
+                        .set_modified(long_ago)
+                        .set_accessed(long_ago),
+                )
                 .unwrap();
             let mut message = own_message(id, 100);
             message.from_me = from_me;
@@ -7475,7 +7505,7 @@ mod receipt_tests {
             .unwrap()
             .unwrap();
         assert!(
-            matches!(&pruned, Command::MediaPruned { removed, bytes: 800 } if removed == &[(PEER.to_owned(), "received".to_owned())])
+            matches!(&pruned, Command::MediaPruned { removed, bytes: 800 } if removed == &[(PEER.to_owned(), "received".to_owned(), received.clone())])
         );
         worker.handle_command(pruned).await;
         assert!(
@@ -7491,6 +7521,31 @@ mod receipt_tests {
         )));
         // Under budget again, a new download does not prune.
         assert!(!worker.media_budget.added(100));
+        // A late completion must not erase a subsequently downloaded file.
+        std::fs::write(&received, b"again").unwrap();
+        worker
+            .archive
+            .set_media_path(PEER, "received", &received)
+            .unwrap();
+        worker
+            .handle_command(Command::MediaPruned {
+                removed: vec![(PEER.into(), "received".into(), received.clone())],
+                bytes: 805,
+            })
+            .await;
+        assert_eq!(
+            worker
+                .archive
+                .message(PEER, "received")
+                .unwrap()
+                .unwrap()
+                .content
+                .media()
+                .unwrap()
+                .path
+                .as_ref(),
+            Some(&received)
+        );
     }
 
     #[test]

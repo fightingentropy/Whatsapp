@@ -10,9 +10,9 @@ final class EfficiencyTests: XCTestCase {
     private func message(_ n: Int, chat: String = "a@lid") -> Message {
         ChatStore.sampleMessage(id: String(format: "%05d", n), chat: chat, text: "Fixture \(n)", fromMe: false, time: Double(n))
     }
-    private func fixture() -> (ChatStore, CacheEngine) {
-        let engine = CacheEngine()
-        let store = ChatStore(defaults: UserDefaults(suiteName: "Efficiency-\(UUID())")!, engine: engine)
+    private func fixture() -> (ChatStore, RecordingEngine) {
+        let engine = RecordingEngine()
+        let store = ChatStore(defaults: isolatedDefaults(), engine: engine)
         store.activate(); store.open("a@lid")
         var event = CoreEvent(type: "messages"); event.chat = "a@lid"; event.requested = true
         event.messages = (0..<60).map { message($0) }; event.complete = false
@@ -312,22 +312,4 @@ final class EfficiencyTests: XCTestCase {
         for index in 0..<5 { pool.release(urls[index], client: clients[index]) }
         pool.clearIdle(); XCTAssertEqual(pool.reservedBytes, 0)
     }
-}
-
-private final class ChangeFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var changed = false
-    var value: Bool { lock.withLock { changed } }
-    func set() { lock.withLock { changed = true } }
-}
-private final class CacheEngine: MessagingEngine {
-    var onEvents: (([CoreEvent]) -> Void)?
-    var onError: ((String) -> Void)?
-    var commands: [[String: Any]] = []
-    var accept = true
-    var loads: Int { commands.filter { $0["type"] as? String == "load" }.count }
-    func start(root: URL) {}
-    func drain() {}
-    func stop(completion: @escaping () -> Void) { completion() }
-    func send(_ command: [String: Any], completion: ((Bool) -> Void)?) { commands.append(command); completion?(accept) }
 }

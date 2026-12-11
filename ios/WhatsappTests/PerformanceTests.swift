@@ -46,7 +46,7 @@ final class PerformanceTests: XCTestCase {
     }
 
     func testChatEventBurst() {
-        let defaults = UserDefaults(suiteName: "PerformanceTests")!
+        let defaults = isolatedDefaults()
         let store = ChatStore(demo: true, defaults: defaults)
         let chats = (0..<2_000).map { Chat(id: "fixture-\($0)@lid", name: "Fixture", kind: "direct", timestamp: Double($0), unread: 0, archived: false, pinned: false, readOnly: false, preview: "Fixture") }
         let events = (0..<100).map { index in

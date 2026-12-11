@@ -4,17 +4,34 @@ import UIKit
 @testable import Whatsapp
 
 @MainActor final class RecoveryAndLoadingTests: XCTestCase {
+    func testReplayedAliasSkipsIndexRebuildsAndStillMovesPendingDrafts() {
+        let store = ChatStore(demo: true)
+        let from = "alias@lid", into = store.chats[0].id
+        let merge = CoreEvent(type: "merged", from: from, into: into)
+        store.apply([merge])
+        let changed = ChangeFlag()
+        withObservationTracking { _ = store.aliases; _ = store.chats } onChange: { changed.set() }
+        store.apply(Array(repeating: merge, count: 1000))
+        XCTAssertFalse(changed.value)
+        store.drafts[into] = nil
+        store.drafts[from] = "A draft"
+        store.apply([merge])
+        XCTAssertEqual(store.drafts[into], "A draft")
+        XCTAssertNil(store.drafts[from])
+        XCTAssertFalse(changed.value)
+    }
+
     func testChatObservationIgnoresOtherChatsButTracksChangesRemovalAndAliases() {
         let store = ChatStore(demo: true)
         var chat = store.chats[0], other = store.chats[1]
-        let unrelated = RecoveryFlag()
+        let unrelated = ChangeFlag()
         withObservationTracking { _ = store.chatByID(chat.id) } onChange: { unrelated.set() }
         other.unread += 1
         var event = CoreEvent(type: "chats"); event.chats = [other]; store.apply([event])
         XCTAssertFalse(unrelated.value)
         chat.unread += 1; event.chats = [chat]; store.apply([event])
         XCTAssertTrue(unrelated.value)
-        let removal = RecoveryFlag()
+        let removal = ChangeFlag()
         withObservationTracking { _ = store.chatByID(chat.id) } onChange: { removal.set() }
         store.chats.removeAll { $0.id == chat.id }
         XCTAssertTrue(removal.value); XCTAssertNil(store.chatByID(chat.id))
@@ -30,9 +47,9 @@ import UIKit
         let path = root.appendingPathComponent("cache/outgoing/voice.f32")
         try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(repeating: 0, count: 192_000).write(to: path)
-        let engine = RecoveryEngine()
+        let engine = RecordingEngine()
         let disk = DraftStorage(root: root)
-        let store = ChatStore(defaults: UserDefaults(suiteName: "Voice-\(UUID())")!, engine: engine, draftStorage: disk)
+        let store = ChatStore(defaults: isolatedDefaults(), engine: engine, draftStorage: disk)
         store.activate(); store.status = "connected"; store.hasSession = true
         let sent = expectation(description: "Voice command queued")
         engine.onSend = { command in if command["type"] as? String == "voice" { sent.fulfill() } }
@@ -50,8 +67,8 @@ import UIKit
         store.apply([failed])
         let saved = await withCheckedContinuation { continuation in store.flushDrafts { continuation.resume(returning: $0) } }
         XCTAssertTrue(saved)
-        let restartedEngine = RecoveryEngine()
-        let restarted = ChatStore(defaults: UserDefaults(suiteName: "Voice-\(UUID())")!, engine: restartedEngine, draftStorage: disk)
+        let restartedEngine = RecordingEngine()
+        let restarted = ChatStore(defaults: isolatedDefaults(), engine: restartedEngine, draftStorage: disk)
         defer { store.draftSaveWork?.cancel(); restarted.draftSaveWork?.cancel() }
         let restored = try XCTUnwrap(restarted.outgoingAttachments.first)
         XCTAssertEqual(restored.state, .failed); XCTAssertEqual(restored.voice, true)
@@ -75,15 +92,15 @@ import UIKit
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         // A file occupying state/ makes an atomic snapshot impossible.
         try Data([1]).write(to: root.appendingPathComponent("state"))
-        let engine = RecoveryEngine()
-        let store = ChatStore(defaults: UserDefaults(suiteName: "Voice-\(UUID())")!, engine: engine, draftStorage: DraftStorage(root: root))
+        let engine = RecordingEngine()
+        let store = ChatStore(defaults: isolatedDefaults(), engine: engine, draftStorage: DraftStorage(root: root))
         store.status = "connected"
         let path = root.appendingPathComponent("voice.f32"); try Data([0, 0, 0, 0]).write(to: path)
         let saved = await withCheckedContinuation { continuation in store.queueVoice(path, chat: "fixture@g.us", quoting: nil) { continuation.resume(returning: $0) } }
         XCTAssertFalse(saved); XCTAssertTrue(store.outgoingAttachments.isEmpty)
         XCTAssertTrue(engine.commands.isEmpty); XCTAssertTrue(FileManager.default.fileExists(atPath: path.path))
         store.draftSaveWork?.cancel()
-        let rejected = ChatStore(defaults: UserDefaults(suiteName: "Voice-\(UUID())")!, engine: engine)
+        let rejected = ChatStore(defaults: isolatedDefaults(), engine: engine)
         rejected.status = "connected"; engine.accept = false
         rejected.queueVoice(path, chat: "fixture@g.us", quoting: nil) { XCTAssertTrue($0) }
         XCTAssertEqual(rejected.outgoingAttachments.first?.state, .failed)
@@ -161,20 +178,4 @@ private actor ThumbnailDecodeFixture {
         return await withCheckedContinuation { waiting[request] = $0 }
     }
     func finish(_ request: Thumbnails.Request) { waiting.removeValue(forKey: request)?.resume(returning: UIImage()) }
-}
-private final class RecoveryFlag: @unchecked Sendable {
-    private let lock = NSLock(); private var changed = false
-    var value: Bool { lock.withLock { changed } }
-    func set() { lock.withLock { changed = true } }
-}
-private final class RecoveryEngine: MessagingEngine {
-    var onEvents: (([CoreEvent]) -> Void)?
-    var onError: ((String) -> Void)?
-    var commands: [[String: Any]] = []
-    var onSend: (([String: Any]) -> Void)?
-    var accept = true
-    func start(root: URL) {}
-    func drain() {}
-    func stop(completion: @escaping () -> Void) { completion() }
-    func send(_ command: [String: Any], completion: ((Bool) -> Void)?) { commands.append(command); onSend?(command); completion?(accept) }
 }

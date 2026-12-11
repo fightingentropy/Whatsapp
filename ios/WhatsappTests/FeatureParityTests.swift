@@ -5,7 +5,7 @@ import Observation
 @MainActor
 final class FeatureParityTests: XCTestCase {
     private func fixture() -> (ChatStore, RecordingEngine, UserDefaults) {
-        let defaults = UserDefaults(suiteName: "FeatureParity-\(UUID().uuidString)")!
+        let defaults = isolatedDefaults()
         let engine = RecordingEngine()
         let store = ChatStore(defaults: defaults, engine: engine)
         store.activate()
@@ -91,7 +91,7 @@ final class FeatureParityTests: XCTestCase {
         store.apply([messages("older", requested: true)])
         XCTAssertEqual(reads(), 1, "Unread messages are still read")
 
-        let unchanged = ReadChange(), changed = ReadChange()
+        let unchanged = ChangeFlag(), changed = ChangeFlag()
         withObservationTracking { _ = store.chats } onChange: { unchanged.set() }
         store.apply([chats(unread: 2)])
         XCTAssertFalse(unchanged.value)
@@ -275,24 +275,4 @@ final class FeatureParityTests: XCTestCase {
         XCTAssertEqual(voice.content?.waveform, [0, 64, 100]); XCTAssertEqual(voice.content?.seconds, 12)
         XCTAssertEqual(voice.reactionDetails?.first?.from_me, true); XCTAssertEqual(voice.readAt, 3)
     }
-}
-
-private final class ReadChange: @unchecked Sendable {
-    private let lock = NSLock()
-    private var changed = false
-    var value: Bool { lock.withLock { changed } }
-    func set() { lock.withLock { changed = true } }
-}
-
-private final class RecordingEngine: MessagingEngine {
-    var onEvents: (([CoreEvent]) -> Void)?
-    var onError: ((String) -> Void)?
-    var commands: [[String: Any]] = []
-    var accept = true
-    var audioCallbacks: [(URL?) -> Void] = []
-    func start(root: URL) {}
-    func drain() {}
-    func stop(completion: @escaping () -> Void) { completion() }
-    func send(_ command: [String: Any], completion: ((Bool) -> Void)?) { commands.append(command); completion?(accept) }
-    func prepareAudio(_ url: URL, completion: @escaping (URL?) -> Void) { audioCallbacks.append(completion) }
 }

@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn real_input_opens_menus_completes_text_and_sends_offline_media() {
-        let mut app = super::super::tests::app();
+        let (_dir, mut app) = super::super::tests::app();
         prepare(&mut app);
         let ctx = egui::Context::default();
         app.attach(&ctx);

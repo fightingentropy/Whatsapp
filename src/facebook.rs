@@ -111,7 +111,12 @@ pub(crate) fn canonical(token: &str) -> Option<String> {
 
 /// Returns the video for `link` from the cache in `dir` or from Facebook. With
 /// `video`, the MP4 is downloaded too; otherwise only the details and cover.
-pub(crate) fn fetch(link: &str, dir: &Path, video: bool) -> Result<Clip, String> {
+pub(crate) fn fetch(
+    link: &str,
+    dir: &Path,
+    video: bool,
+    remaining: &mut u64,
+) -> Result<Clip, String> {
     if find(link).as_deref() != Some(link) {
         return Err("Not a Facebook video link".into());
     }
@@ -134,12 +139,13 @@ pub(crate) fn fetch(link: &str, dir: &Path, video: bool) -> Result<Clip, String>
             &files.cover,
             tiktok::COVER_SIDE,
             tiktok::MAX_COVER,
+            remaining,
         )
     {
         log::debug!("Facebook cover unavailable: {error}");
     }
     if video {
-        tiktok::download_video(&FACEBOOK, &item.videos, "", &files.video)?;
+        tiktok::download_video(&FACEBOOK, &item.videos, "", &files.video, remaining)?;
     }
     let json = serde_json::to_vec(&item.clip).map_err(|_| store())?;
     tiktok::write_atomically(&files.meta, &json).map_err(|_| store())?;
@@ -594,8 +600,16 @@ mod tests {
     #[test]
     fn fetch_rejects_anything_but_a_canonical_link_before_touching_the_network() {
         let dir = std::env::temp_dir().join(format!("facebook-reject-{}", std::process::id()));
-        assert!(fetch("https://example.com/video.mp4", &dir, true).is_err());
-        assert!(fetch("https://m.facebook.com/reel/1816561869295855", &dir, true).is_err());
+        assert!(fetch("https://example.com/video.mp4", &dir, true, &mut 100).is_err());
+        assert!(
+            fetch(
+                "https://m.facebook.com/reel/1816561869295855",
+                &dir,
+                true,
+                &mut 100
+            )
+            .is_err()
+        );
         assert!(!dir.exists());
     }
 

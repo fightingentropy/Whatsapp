@@ -424,14 +424,42 @@ fn row_scroll_offset(
     }
 }
 
+/// Reserve skipped space within a section without constructing offscreen
+/// widgets. The three sections share one scrollbar and have separate headers.
+fn result_rows(
+    ui: &mut egui::Ui,
+    count: usize,
+    reveal: Option<usize>,
+    mut draw: impl FnMut(&mut egui::Ui, usize),
+) {
+    let stride = theme::ROW_HEIGHT + ui.spacing().item_spacing.y;
+    let origin = ui.cursor().min;
+    if let Some(index) = reveal {
+        ui.scroll_to_rect(
+            Rect::from_min_size(
+                origin + vec2(0.0, index as f32 * stride),
+                vec2(ui.available_width(), theme::ROW_HEIGHT),
+            ),
+            None,
+        );
+    }
+    let clip = ui.clip_rect();
+    let first = (((clip.top() - origin.y) / stride).floor() as usize).min(count);
+    let end = (((clip.bottom() - origin.y) / stride).ceil() as usize).clamp(first, count);
+    ui.add_space(first as f32 * stride);
+    for i in first..end {
+        draw(ui, i);
+    }
+    ui.add_space((count - end) as f32 * stride);
+}
+
 /// Search results grouped into chats, messages, and contacts.
 fn results(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    // Indices stay valid while drawing; actions apply afterwards.
-    let chats = app.visible_chat_indices();
-    let hits: Vec<Message> = app.search_hits.clone();
-    let contacts: Vec<Contact> = app.matching_contacts().into_iter().cloned().collect();
-    if chats.is_empty() && hits.is_empty() && contacts.is_empty() {
+    let results = app.sidebar_results();
+    let chats = &results.chats;
+    let contacts = &results.contacts;
+    if chats.is_empty() && app.search_hits.is_empty() && contacts.is_empty() {
         widgets::empty_state(
             ui,
             &palette,
@@ -447,39 +475,33 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             if !chats.is_empty() {
                 section(ui, &palette, "Chats");
-                for &index in &chats {
-                    let id = &app.chats[index].id;
-                    let reveal = app.scroll_chat_into_view.as_deref() == Some(id.as_str());
-                    let size = vec2(ui.available_width(), theme::ROW_HEIGHT);
-                    if !reveal && !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
-                        // Reserve an offscreen row's space, as `row` would,
-                        // without cloning or titling its chat.
-                        ui.push_id(("chat", id), |ui| {
-                            ui.allocate_exact_size(size, Sense::hover())
-                        });
-                        continue;
-                    }
-                    let chat = app.chats[index].clone();
-                    let response = ui
-                        .push_id(("chat", &chat.id), |ui| row(app, ui, &chat))
-                        .inner;
-                    if reveal {
-                        response.scroll_to_me(None);
-                        app.scroll_chat_into_view = None;
-                    }
+                let reveal = app
+                    .scroll_chat_into_view
+                    .as_ref()
+                    .and_then(|id| chats.iter().position(|&index| app.chats[index].id == *id));
+                if reveal.is_some() {
+                    app.scroll_chat_into_view = None;
                 }
+                result_rows(ui, chats.len(), reveal, |ui, i| {
+                    let chat = app.chats[chats[i]].clone();
+                    ui.push_id(("chat", &chat.id), |ui| row(app, ui, &chat));
+                });
             }
-            if !hits.is_empty() {
+            if !app.search_hits.is_empty() {
                 section(ui, &palette, "Messages");
-                for hit in &hits {
-                    ui.push_id(("hit", &hit.chat, &hit.id), |ui| hit_row(app, ui, hit));
-                }
+                result_rows(ui, app.search_hits.len(), None, |ui, i| {
+                    let hit = app.search_hits[i].clone();
+                    ui.push_id(("hit", &hit.chat, &hit.id), |ui| hit_row(app, ui, &hit));
+                });
             }
             if !contacts.is_empty() {
                 section(ui, &palette, "Contacts");
-                for contact in &contacts {
-                    ui.push_id(("contact", &contact.id), |ui| contact_row(app, ui, contact));
-                }
+                result_rows(ui, contacts.len(), None, |ui, i| {
+                    let contact = app.contacts[&contacts[i]].clone();
+                    ui.push_id(("contact", &contact.id), |ui| {
+                        contact_row(app, ui, &contact)
+                    });
+                });
             }
             ui.add_space(8.0);
         });
@@ -1616,6 +1638,21 @@ mod tests {
             assert_eq!(app.actions, vec![Action::OpenChat(id.into())]);
             app.actions.clear();
         }
+    }
+
+    #[test]
+    fn search_results_reuse_indices_until_query_or_state_changes() {
+        let (mut app, _) = archive_list(200);
+        app.search = "chat".into();
+        let results = app.sidebar_results();
+        assert_eq!(results.chats.len(), 201, "includes the archived chat");
+        assert!(std::sync::Arc::ptr_eq(&results, &app.sidebar_results()));
+        app.search = "chat 005".into();
+        let hits = app.sidebar_results();
+        assert_eq!(hits.chats.len(), 1);
+        app.chats.remove(hits.chats[0]);
+        app.invalidate_names();
+        assert!(app.sidebar_results().chats.is_empty());
     }
 
     #[test]

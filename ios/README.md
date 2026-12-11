@@ -52,7 +52,10 @@ Silicon Mac to build. This is a personal-device build, not an App Store release.
   checking the chat; they are never automatically resent after a process restart.
   Archived attachment acknowledgements release temporary originals. Unreferenced
   outgoing files older than seven days are pruned; draft/failed-upload files and
-  archived media are retained.
+  archived media are retained. If the snapshot cannot be read, is over 4 MiB
+  or uses an unsupported version, the app warns you and leaves it and the
+  temporary files untouched. Draft saving, uploads and cleanup of temporary
+  outgoing files pause until a relaunch can read the snapshot.
   Sending a voice recording uses this same durable queue, including its quoted
   reply. Failed recordings stay visible as Voice message with Retry/Remove and
   survive relaunch. PCM validation and encoding run on the bounded upload worker,
@@ -124,10 +127,11 @@ Silicon Mac to build. This is a personal-device build, not an App Store release.
   downloads remain in their message with a retry action. Attachment transfers
   share two active slots, coalesce duplicate pending requests and stream to
   private temporary files. Only verified, completed files replace saved media.
-  Downloaded attachments from others are kept to about 1 GB: beyond that, the
-  least recently used are deleted (down to 750 MB) and show as downloadable
-  again; WhatsApp keeps media for a few weeks, after which your phone is asked
-  to upload it again. Your own attachments are never deleted, and linked
+  When the attachment folder exceeds 1 GiB, the app removes the least recently
+  used received files toward a target of 768 MiB. Those messages show a download
+  option again. Files accessed in the last ten minutes and files used by your
+  outgoing messages, including forwards, stay on disk. A local index of messages
+  with attachment paths is built on the first cleanup. Linked
   TikTok/Facebook videos have their own 256 MB per-site caches.
 - Ordinary videos play inside their message with native playback and seeking
   controls. Only an explicit Play starts playback; one player is active, scrolling
@@ -163,19 +167,24 @@ Refresh: when iOS grants a slot (it decides how often, from your usage, battery
 and the Background App Refresh setting), the app connects without appearing
 online, takes the messages WhatsApp queued for it, archives them, shows the usual
 local notifications and disconnects within about 25 seconds. With automatic
-downloads on, pictures, voice messages, stickers, small videos (up to 16 MB) and
-linked TikTok/Facebook videos that arrive in that backlog download in the same
-allowance. Opening the app then shows them at once, with only newer messages left
-to fetch. The app also asks iOS for a longer catch-up while the iPhone is
-charging and idle (usually overnight; iOS runs these more reliably than
-refreshes): the same invisible connection, allowed up to a minute, so the first
-open afterwards has little left to sync. A cold launch keeps the launch screen's mark, pulsing, until the chat
-list and the latest pages of the top three chats are read from the archive (at
-most 2.5 seconds), so the first screen is complete and those chats open without a
-spinner; their pages are refreshed shortly after they change. Any other chat's
-first page shows a spinner only if it takes more than 0.4 seconds. The
-connection status row appears only when reconnecting takes more than two seconds. Optional local notifications work only
-while a connection is running; muted chats do not notify.
+downloads on, background prefetch shares two slots across attachments and linked
+TikTok/Facebook posts. Each background session admits up to 24 items within a
+64 MiB allowance. Pictures, voice messages and stickers count their declared
+size up to 8 MiB, and videos up to 16 MiB. Each linked post reserves 16 MiB
+for all its media, including covers, photos and retries. Page requests and
+protocol overhead are separate. Attachments of unknown size and items beyond
+the allowance wait until you open the app. The app also asks iOS for a longer
+catch-up of up to a minute while the iPhone is charging and idle.
+
+On a cold launch, the launch mark pulses while the app reads the chat list
+and the latest pages of the top three chats from the archive, up to 2.5 seconds.
+Reconnecting skips unchanged identity mappings. Empty pages and pages that
+cannot stay in the cache wait for a change before another automatic read.
+Failed automatic reads have a one-minute retry delay. You can always open a
+chat directly. A spinner appears only if the first page takes more than
+0.4 seconds to load. The connection status row appears only when reconnecting
+takes more than two seconds. Local notifications require a running connection
+and respect muted chats.
 **No push delivery or always-on background connection**: refreshes are
 opportunistic, so a message can still wait until the next refresh or launch. Desktop tray behavior,
 desktop window shortcuts and the Mac updater do not apply to iOS; install a new
@@ -300,6 +309,7 @@ xcodebuild -project ios/Whatsapp.xcodeproj -scheme Whatsapp \
   -derivedDataPath ios/build/BenchmarkDerivedData -allowProvisioningUpdates \
   -parallel-testing-enabled NO -collect-test-diagnostics never \
   -only-testing:WhatsappTests/PerformanceTests \
+  -only-testing:WhatsappTests/OptimizationPerformanceTests \
   -only-testing:WhatsappUITests/PerformanceUITests \
   -resultBundlePath ios/build/Performance.xcresult test
 ```
@@ -308,7 +318,9 @@ Use an unlocked, idle device, the same fixture and configuration before and
 after a change, and a new result-bundle path each run. A simulator destination
 also works, but its timings and memory do not represent an iPhone. Unit workloads
 cover fresh/repeated rich text, 100 live updates in 8,000 messages, and 100 chat
-updates across 2,000 chats. UI workloads cover first-frame responsiveness with
+updates across 2,000 chats. The contact, interleaved update and thumbnail checks
+run once in ordinary tests. The Benchmark configuration also times repeated
+passes after warmup. UI workloads cover first-frame responsiveness with
 1,000 chats and scrolling through a 3,000-message conversation, recording CPU,
 memory and Apple's scrolling metrics. Scroll duration measures the gesture and
 deceleration, not frame smoothness; use hitch metrics on hardware when available.

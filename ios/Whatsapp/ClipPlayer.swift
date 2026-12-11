@@ -5,6 +5,11 @@ import SwiftUI
 // done ahead of opening: the latest pages of the top chats and, while in the
 // background, the attachments that arrive with the backlog.
 
+enum BackgroundFetch: Hashable {
+    case attachment(chat: String, id: String)
+    case clip(link: String, site: String)
+}
+
 extension ChatStore {
     /// Top chats whose latest page is read into the conversation cache.
     static let prefetchCount = 3
@@ -12,15 +17,19 @@ extension ChatStore {
     static let launchPatience: Duration = .milliseconds(2500)
     /// Detail fetches in flight at once; a play tap may add one.
     static let clipSlots = 2
+    static let backgroundByteLimit: UInt64 = 64 * 1024 * 1024
+    // Also enforced while streaming in tiktok::BACKGROUND_BYTES.
+    static let backgroundClipBytes: UInt64 = 16 * 1024 * 1024
 
     /// A stopped worker never answers its page, download or link fetches.
     func forgetEngineWork() {
-        prefetching.removeAll(); prefetchWork?.cancel(); prefetchWork = nil
-        backgroundDownloads.removeAll()
+        prefetching.removeAll(); prefetchRetryAfter.removeAll()
+        prefetchWork?.cancel(); prefetchWork = nil
+        backgroundQueue.removeAll(); backgroundDownloads.removeAll()
+        backgroundBytes = 0; backgroundRequests = 0
         clipQueue.removeAll(); pendingClipPlay = nil
-        for (link, load) in clips {
-            if case .fetching(_, let known) = load { clips[link] = known.map(ClipLoad.ready) }
-        }
+        for link in activeClips { clips[link] = clips[link]?.info.map(ClipLoad.ready) }
+        activeClips.removeAll()
     }
 
     // MARK: Launch
@@ -61,7 +70,15 @@ extension ChatStore {
             guard targets.count < Self.prefetchCount else { break }
             targets.append(chat.id)
         }
-        return targets.filter { $0 != selectedChat && !recentConversations.contains($0) && !prefetching.contains($0) }
+        // Remember only the current top chats. Otherwise an empty or oversized
+        // page (or three pages which cannot fit together) schedules its own
+        // next load forever. Opening explicitly bypasses this bookkeeping.
+        prefetchRetryAfter = prefetchRetryAfter.filter { targets.contains($0.key) }
+        let now = Date()
+        return targets.filter {
+            $0 != selectedChat && !recentConversations.contains($0) && !prefetching.contains($0)
+                && (prefetchRetryAfter[$0] ?? .distantPast) <= now
+        }
     }
 
     func prefetchRecentChats() {
@@ -72,9 +89,10 @@ extension ChatStore {
             let ticket = UUID()
             pageReplies.append((ticket, false, chat))
             engine.send(["type": "load", "chat": chat]) { [weak self] accepted in
-                guard !accepted, let self else { return }
+                guard !accepted, let self, pageReplies.contains(where: { $0.id == ticket }) else { return }
                 pageReplies.removeAll { $0.id == ticket }
                 prefetching.remove(chat)
+                prefetchRetryAfter[chat] = Date().addingTimeInterval(60)
                 checkLaunchReady()
             }
         }
@@ -85,7 +103,12 @@ extension ChatStore {
     func finishPrefetch(_ chat: String, _ event: CoreEvent) {
         prefetching.remove(chat)
         let chat = canonical(chat)
-        guard event.type == "messages", event.chat.map(canonical) == chat, chat != selectedChat else { return }
+        guard chat != selectedChat else { return }
+        guard event.type == "messages", event.chat.map(canonical) == chat else {
+            prefetchRetryAfter[chat] = Date().addingTimeInterval(60)
+            return
+        }
+        prefetchRetryAfter[chat] = .distantFuture
         let messages = ConversationMessages.merge([], (event.messages ?? []).map { message in
             var message = message; message.chat = chat; return message
         })
@@ -99,25 +122,75 @@ extension ChatStore {
 
     /// Nothing the background refresh started is still downloading.
     var backgroundWorkDone: Bool {
-        backgroundDownloads.isEmpty && !clips.values.contains { if case .fetching = $0 { true } else { false } }
+        backgroundQueue.isEmpty && backgroundDownloads.isEmpty && activeClips.isEmpty
     }
 
     /// While the app is away, a new message's picture, voice message, sticker,
     /// small video or linked TikTok/Facebook video downloads right away, so it
     /// is there when the chat opens. Bounded in count and size.
     func prefetchInBackground(_ message: Message) {
-        guard !isDemo, !foreground, engineStarted, preferences.autoDownload else { return }
-        if let link = clipLink(message) {
-            if clips[link]?.info?.complete != true, !clipFetching(link) { requestClip(link, video: true) }
+        guard !isDemo, !foreground, engineStarted, preferences.autoDownload, backgroundRequests < 24 else { return }
+        let job: BackgroundFetch
+        let bytes: UInt64
+        if let link = clipLink(message), let site = message.clipSite {
+            guard clips[link]?.info?.complete != true, !activeClips.contains(link) else { return }
+            job = .clip(link: link, site: site)
+            bytes = Self.backgroundClipBytes
+        } else {
+            let limit: UInt64 = message.kind == "video" ? 16 * 1024 * 1024 : 8 * 1024 * 1024
+            guard message.hasMedia, message.mediaPath == nil, message.content?.gif != true,
+                  ["image", "audio", "sticker", "video"].contains(message.kind),
+                  let size = message.content?.media?.size, size > 0, size <= limit else { return }
+            job = .attachment(chat: canonical(message.chat), id: message.id)
+            bytes = size
+        }
+        guard bytes <= Self.backgroundByteLimit - backgroundBytes,
+              !backgroundDownloads.contains(job), !backgroundQueue.contains(job) else { return }
+        // This is a per-allowance budget. Finishing a job releases a slot,
+        // never the bytes, even on a failed download.
+        backgroundBytes += bytes
+        backgroundRequests += 1
+        backgroundQueue.append(job)
+        pumpClipQueue()
+    }
+
+    func finishBackgroundDownload(chat: String, id: String) {
+        let done = backgroundDownloads.filter {
+            if case let .attachment(peer, message) = $0 { return message == id && canonical(peer) == canonical(chat) }
+            return false
+        }
+        guard !done.isEmpty else { return }
+        backgroundDownloads.subtract(done)
+        pumpClipQueue()
+    }
+
+    func pumpClipQueue() {
+        guard engineStarted else { return }
+        if foreground {
+            while activeClips.count < Self.clipSlots, !clipQueue.isEmpty {
+                let next = clipQueue.removeFirst()
+                if clips[next] == nil { requestClip(next, video: preferences.autoDownload) }
+            }
             return
         }
-        let limit: UInt64 = message.kind == "video" ? 16 * 1024 * 1024 : 8 * 1024 * 1024
-        guard message.hasMedia, message.mediaPath == nil, message.content?.gif != true,
-              ["image", "audio", "sticker", "video"].contains(message.kind),
-              let size = message.content?.media?.size, size <= limit,
-              backgroundDownloads.count < 24, backgroundDownloads.insert(message.id).inserted else { return }
-        engine.send(["type": "download", "chat": message.chat, "message": message.id]) { [weak self] accepted in
-            if !accepted { self?.backgroundDownloads.remove(message.id) }
+        guard preferences.autoDownload else { backgroundQueue.removeAll(); return }
+        while !backgroundQueue.isEmpty, backgroundDownloads.count < Self.clipSlots {
+            // Count foreground clip fetches still finishing after an app switch.
+            let attachments = backgroundDownloads.filter { if case .attachment = $0 { true } else { false } }
+            guard attachments.count + activeClips.count < Self.clipSlots else { return }
+            let job = backgroundQueue.removeFirst()
+            switch job {
+            case let .clip(link, site):
+                guard (site == "tiktok" ? preferences.playsTikTok : preferences.playsFacebook),
+                      !activeClips.contains(link), clips[link]?.info?.complete != true else { continue }
+                backgroundDownloads.insert(job)
+                requestClip(link, video: true, background: true)
+            case let .attachment(chat, id):
+                backgroundDownloads.insert(job)
+                engine.send(["type": "download", "chat": canonical(chat), "message": id]) { [weak self] accepted in
+                    if !accepted { self?.finishBackgroundDownload(chat: chat, id: id) }
+                }
+            }
         }
     }
 
@@ -133,41 +206,61 @@ extension ChatStore {
         }
     }
 
-    private func clipFetching(_ link: String) -> Bool {
-        if case .fetching = clips[link] { true } else { false }
-    }
-
-    private var clipsInFlight: Int {
-        clips.values.reduce(0) { count, load in if case .fetching = load { count + 1 } else { count } }
-    }
-
     /// Asks for a link's cover and details once its bubble comes into view
     /// (with automatic downloads, its video too), a few at a time.
     func loadClip(_ link: String) {
         guard !isDemo, clips[link] == nil else { return }
-        guard clipsInFlight < Self.clipSlots else {
+        guard foreground, activeClips.count < Self.clipSlots else {
             if !clipQueue.contains(link) { clipQueue.append(link) }
             return
         }
         requestClip(link, video: preferences.autoDownload)
     }
 
-    func requestClip(_ link: String, video: Bool) {
+    func requestClip(_ link: String, video: Bool, background: Bool = false) {
         let known = clips[link]?.info
+        activeClips.insert(link)
         clips[link] = .fetching(video: video, known: known)
-        engine.send(["type": "clip", "link": link, "video": video]) { [weak self] accepted in
-            guard !accepted, let self, self.clipFetching(link) else { return }
+        engine.send(["type": "clip", "link": link, "video": video, "background": background]) { [weak self] accepted in
+            guard !accepted, let self, self.activeClips.contains(link) else { return }
+            if !video, case .fetching(true, _) = self.clips[link] { return }
             // Not running: show what was known; the next view or tap asks again.
             self.clips[link] = known.map(ClipLoad.ready)
             if self.pendingClipPlay?.link == link { self.pendingClipPlay = nil }
+            _ = self.releaseClipSlot(link)
+            self.pumpClipQueue()
         }
+    }
+
+    /// Returns whether the completed fetch had the background media limit.
+    private func releaseClipSlot(_ link: String) -> Bool {
+        activeClips.remove(link)
+        guard let job = backgroundDownloads.first(where: {
+            if case let .clip(active, _) = $0 { return active == link }
+            return false
+        }) else { return false }
+        backgroundDownloads.remove(job)
+        return true
     }
 
     func finishClip(_ event: CoreEvent) {
         guard let link = event.link else { return }
         // A details-only answer must not end a media download in flight.
         if event.video != true, case .fetching(true, _) = clips[link], event.clip?.complete != true { return }
-        clips[link] = event.clip.map(ClipLoad.ready) ?? .failed(event.detail ?? "Could not load this video")
+        // A background size limit shouldn't leave a permanent error in a bubble.
+        let backgroundFetch = releaseClipSlot(link)
+        if backgroundFetch, event.clip == nil {
+            clips[link] = clips[link]?.info.map(ClipLoad.ready)
+            // A tap while a limited fetch was in progress still gets a
+            // foreground attempt. Only a background answer can take this path.
+            if foreground, let pending = pendingClipPlay, pending.link == link,
+               selectedChat == pending.chat, messages.contains(where: { $0.id == pending.message }) {
+                requestClip(link, video: true)
+                return
+            }
+        } else {
+            clips[link] = event.clip.map(ClipLoad.ready) ?? .failed(event.detail ?? "Could not load this video")
+        }
         if let pending = pendingClipPlay, pending.link == link {
             pendingClipPlay = nil
             if case .ready(let info) = clips[link], info.video != nil, selectedChat == pending.chat,
@@ -175,10 +268,7 @@ extension ChatStore {
                 playClip(message, link: link)
             }
         }
-        while clipsInFlight < Self.clipSlots, !clipQueue.isEmpty {
-            let next = clipQueue.removeFirst()
-            if clips[next] == nil { requestClip(next, video: preferences.autoDownload) }
-        }
+        pumpClipQueue()
     }
 
     /// Plays a downloaded clip in the conversation's one native player, or
@@ -186,7 +276,7 @@ extension ChatStore {
     func playClip(_ message: Message, link: String) {
         guard !isDemo else { return }
         if let info = clips[link]?.info, info.isPhotos {
-            if !info.complete, !clipFetching(link) { requestClip(link, video: true) }
+            if !info.complete, !activeClips.contains(link) { requestClip(link, video: true) }
             return
         }
         if case .ready(let info) = clips[link], let url = localURL(info.video),

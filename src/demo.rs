@@ -1428,34 +1428,62 @@ mod tests {
     use crate::paths::AppDirs;
     use crate::settings::Settings;
 
-    pub(super) fn app() -> App {
-        let root = std::env::temp_dir().join(format!(
-            "whatsapp-demo-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let (mut app, _events) = App::headless(AppDirs::under(&root), Settings::default());
+    // Encode the identical demo portraits, photo and sticker once per test
+    // binary. Each app gets its own files and deletes them on drop.
+    fn fixture() -> (
+        tempfile::TempDir,
+        App,
+        std::sync::mpsc::Sender<crate::backend::Event>,
+    ) {
+        use std::fs;
+        use std::path::PathBuf;
+        use std::sync::OnceLock;
+
+        static FILES: OnceLock<Vec<(PathBuf, Vec<u8>)>> = OnceLock::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, events) = App::headless(AppDirs::under(dir.path()), Settings::default());
+        let files = FILES.get_or_init(|| {
+            let seed = tempfile::tempdir().unwrap();
+            let (mut sample, _) = App::headless(AppDirs::under(seed.path()), Settings::default());
+            populate(&mut sample);
+            let mut files = Vec::new();
+            for folder in [
+                sample.dirs.avatar_cache_dir(),
+                sample.dirs.media_cache_dir(),
+            ] {
+                for entry in fs::read_dir(folder).unwrap() {
+                    let path = entry.unwrap().path();
+                    let relative = path.strip_prefix(&sample.dirs.cache).unwrap().to_owned();
+                    files.push((relative, fs::read(path).unwrap()));
+                }
+            }
+            files
+        });
+        fs::create_dir_all(app.dirs.avatar_cache_dir()).unwrap();
+        fs::create_dir_all(app.dirs.media_cache_dir()).unwrap();
+        for (relative, bytes) in files {
+            fs::write(app.dirs.cache.join(relative), bytes).unwrap();
+        }
         populate(&mut app);
-        app
+        (dir, app, events)
     }
 
-    /// Lays out several frames without a display to catch view panics.
+    pub(super) fn app() -> (tempfile::TempDir, App) {
+        let (dir, app, _) = fixture();
+        (dir, app)
+    }
+
+    fn attached() -> (tempfile::TempDir, App, egui::Context) {
+        let (dir, mut app) = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        (dir, app, ctx)
+    }
+
+    /// Allow layout, scroll positions and hit targets to settle.
     pub(super) fn render(app: &mut App, ctx: &egui::Context) {
         for _ in 0..3 {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1180.0, 780.0),
-                )),
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
-                let ctx = ui.ctx().clone();
-                app.background_frame(&ctx);
-                app.frame_ui(ui);
-            });
-            // Headless tests must apply font-atlas updates themselves.
-            output.textures_delta.clear();
+            frame_with(app, ctx, Vec::new());
         }
     }
 
@@ -1470,7 +1498,7 @@ mod tests {
                 "long",
                 "settings",
             ] {
-                let mut app = app();
+                let (_dir, mut app) = app();
                 app.settings.zoom = zoom;
                 apply_flags(&mut app, Some(page));
                 let ctx = egui::Context::default();
@@ -1507,7 +1535,7 @@ mod tests {
 
     #[test]
     fn the_sample_has_every_kind_of_row() {
-        let app = app();
+        let (_dir, app) = app();
         assert!(app.chats.len() >= 5);
         assert!(app.chats.iter().any(|chat| chat.is_group()));
         assert!(app.chats.iter().any(|chat| chat.archived));
@@ -1533,7 +1561,7 @@ mod tests {
 
     #[test]
     fn demo_assets_stay_in_the_demo_directories() {
-        let mut app = app();
+        let (_dir, mut app) = app();
         let avatar = app.avatar(sample_ids()[0]).expect("sample avatar");
         assert!(avatar.starts_with(app.dirs.avatar_cache_dir()));
         assert!(avatar.is_file());
@@ -1552,9 +1580,7 @@ mod tests {
 
     #[test]
     fn every_surface_lays_out() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
         for id in sample_ids() {
             apply_flags(&mut app, Some(id));
@@ -1607,12 +1633,12 @@ mod tests {
             "gifs",
             "gifs-badkey",
         ] {
-            let mut app = self::app();
+            let (_dir, mut app) = self::app();
             apply_flags(&mut app, Some(page));
             render(&mut app, &ctx);
         }
         for page in ["login", "login-expired", "pair", "phone"] {
-            let mut app = self::app();
+            let (_dir, mut app) = self::app();
             apply_flags(&mut app, Some(page));
             render(&mut app, &ctx);
             assert!(!app.is_linked());
@@ -1632,7 +1658,7 @@ mod tests {
                 "offline",
                 "login",
             ] {
-                let mut app = self::app();
+                let (_dir, mut app) = self::app();
                 app.settings.zoom = zoom;
                 apply_flags(&mut app, Some(page));
                 let ctx = egui::Context::default();
@@ -1690,7 +1716,7 @@ mod tests {
 
     #[test]
     fn tiktok_photo_posts_page_open_in_the_viewer_and_the_badge_opens_tiktok() {
-        let mut app = app();
+        let (_dir, mut app) = app();
         apply_flags(&mut app, Some("tiktok-photos"));
         let chat = SAMPLES[0].id;
         let ctx = egui::Context::default();
@@ -1756,7 +1782,7 @@ mod tests {
     #[test]
     fn tiktok_links_play_in_place_unless_switched_off() {
         for (own, inline) in [(false, true), (true, true), (false, false)] {
-            let mut app = app();
+            let (_dir, mut app) = app();
             app.settings.tiktok_inline = inline;
             apply_flags(&mut app, Some("tiktok"));
             let chat = SAMPLES[0].id;
@@ -1835,7 +1861,7 @@ mod tests {
             ),
         ] {
             for inline in [true, false] {
-                let mut app = app();
+                let (_dir, mut app) = app();
                 app.settings.facebook_inline = inline;
                 apply_flags(&mut app, Some(page));
                 let chat = SAMPLES[0].id;
@@ -1903,7 +1929,7 @@ mod tests {
     #[test]
     fn video_click_plays_inline_and_double_click_expands_without_opening_another_app() {
         for (thumbnail, own) in [(true, false), (false, false), (true, true)] {
-            let mut app = app();
+            let (_dir, mut app) = app();
             apply_flags(&mut app, Some("inline-video"));
             let chat = SAMPLES[0].id;
             let row = app
@@ -1961,7 +1987,7 @@ mod tests {
 
     #[test]
     fn multiline_chat_previews_show_the_hidden_line_on_hover() {
-        let mut app = app();
+        let (_dir, mut app) = app();
         app.typing.clear();
         let ctx = egui::Context::default();
         app.attach(&ctx);
@@ -2036,7 +2062,7 @@ mod tests {
 
     #[test]
     fn preview_copy_is_one_image_command_and_leaves_the_draft_alone() {
-        let mut app = app();
+        let (_dir, mut app) = app();
         app.image_preview = Some(crate::image_preview::PreviewState::new(
             "fixture.png".into(),
         ));
@@ -2062,9 +2088,7 @@ mod tests {
 
     #[test]
     fn a_photo_preview_keeps_keyboard_input_out_of_the_draft() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         app.composer = "Keep this draft".into();
         render(&mut app, &ctx);
         app.actions
@@ -2094,7 +2118,7 @@ mod tests {
     fn expanded_video_fits_its_aspect_ratio_without_a_surrounding_panel() {
         for zoom in [1.0, 2.0] {
             for (width, height) in [(640, 360), (360, 640), (480, 480), (1920, 240)] {
-                let mut app = app();
+                let (_dir, mut app) = app();
                 apply_flags(&mut app, Some("inline-video"));
                 app.settings.zoom = zoom;
                 let chat = SAMPLES[0].id;
@@ -2153,7 +2177,7 @@ mod tests {
             image::RgbImage::from_pixel(width, height, image::Rgb([90, 140, 200]))
                 .save(&path)
                 .unwrap();
-            let mut app = app();
+            let (_dir, mut app) = app();
             let ctx = egui::Context::default();
             app.attach(&ctx);
             let image = egui::Image::new(crate::ui::conversation::file_uri(&path));
@@ -2229,7 +2253,7 @@ mod tests {
     #[test]
     fn expanded_video_keeps_keyboard_and_paste_out_of_the_draft() {
         use crate::model::{Action, MediaState};
-        let mut app = app();
+        let (_dir, mut app) = app();
         apply_flags(&mut app, Some("inline-video"));
         let chat = SAMPLES[0].id;
         let media = app
@@ -2283,9 +2307,7 @@ mod tests {
 
     #[test]
     fn find_shortcuts_keep_chat_and_settings_search_separate() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
         frame_with(
             &mut app,
@@ -2359,9 +2381,7 @@ mod tests {
 
     #[test]
     fn enter_sends_and_shift_enter_breaks_the_line() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         app.focus_composer = true;
         render(&mut app, &ctx);
         frame_with(&mut app, &ctx, vec![egui::Event::Text("hello".into())]);
@@ -2382,29 +2402,17 @@ mod tests {
     }
 
     #[test]
-    fn colon_starts_emoji_autocomplete_in_the_composer() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+    fn emoji_autocomplete_selects_with_the_keyboard() {
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
 
         frame_with(&mut app, &ctx, vec![egui::Event::Text(":".into())]);
         render(&mut app, &ctx);
-
         assert_eq!(app.composer, ":");
         assert_eq!(app.emoji_start, Some(0));
         assert_eq!(app.picker, None);
         assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new("composer-text"))));
-    }
 
-    #[test]
-    fn emoji_autocomplete_selects_with_the_keyboard() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        render(&mut app, &ctx);
-
-        frame_with(&mut app, &ctx, vec![egui::Event::Text(":".into())]);
         frame_with(&mut app, &ctx, vec![egui::Event::Text("gri".into())]);
         render(&mut app, &ctx);
         assert_eq!(app.composer, ":gri");
@@ -2431,9 +2439,7 @@ mod tests {
 
     #[test]
     fn enter_keeps_its_normal_behavior_when_no_emoji_matches() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
 
         frame_with(&mut app, &ctx, vec![egui::Event::Text(":".into())]);
@@ -2455,9 +2461,7 @@ mod tests {
 
     #[test]
     fn escape_dismisses_emoji_autocomplete_without_changing_text() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
 
         frame_with(&mut app, &ctx, vec![egui::Event::Text(":".into())]);
@@ -2477,9 +2481,7 @@ mod tests {
 
     #[test]
     fn space_ends_emoji_autocomplete_as_literal_text() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
 
         frame_with(&mut app, &ctx, vec![egui::Event::Text(":".into())]);
@@ -2492,7 +2494,7 @@ mod tests {
 
     #[test]
     fn configured_send_shortcut_bypasses_emoji_autocomplete() {
-        let mut app = app();
+        let (_dir, mut app) = app();
         let ctx = egui::Context::default();
         app.settings.enter_sends = false;
         app.attach(&ctx);
@@ -2513,9 +2515,7 @@ mod tests {
 
     #[test]
     fn escape_returns_from_search_to_the_composer() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
 
         frame_with(
@@ -2541,9 +2541,7 @@ mod tests {
 
     #[test]
     fn at_sign_selects_a_group_member_without_leaving_the_composer() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         app.actions
             .push(crate::model::Action::OpenChat(SAMPLES[1].id.into()));
         render(&mut app, &ctx);
@@ -2563,9 +2561,7 @@ mod tests {
 
     #[test]
     fn right_click_anywhere_on_a_message_opens_its_menu() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         for _ in 0..3 {
             render(&mut app, &ctx);
         }
@@ -2576,6 +2572,10 @@ mod tests {
             .read_response(id)
             .expect("the link message is on screen")
             .rect;
+        assert!(
+            rect.top() >= 0.0 && rect.bottom() <= 780.0,
+            "the hit rect follows the preview after scrolling: {rect:?}"
+        );
         let on_card = rect.left_top() + egui::vec2(rect.width() / 2.0, 40.0);
         let button = |pressed| egui::Event::PointerButton {
             pos: on_card,
@@ -2599,28 +2599,8 @@ mod tests {
     }
 
     #[test]
-    fn bubble_hit_rects_follow_the_layout() {
-        // Ensure the right-click rect follows messages after initial scrolling.
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        let chat = sample_ids()[0].to_owned();
-        let id = crate::ui::conversation::bubble_id(&chat, "ada-link");
-        for _ in 0..3 {
-            render(&mut app, &ctx);
-        }
-        let settled = ctx.read_response(id).expect("on screen").rect;
-        assert!(
-            settled.top() >= 0.0 && settled.bottom() <= 780.0,
-            "the last message's hit rect is where it is drawn: {settled:?}"
-        );
-    }
-
-    #[test]
     fn an_opened_chat_stays_at_its_end_until_the_reader_scrolls() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         for _ in 0..3 {
             render(&mut app, &ctx);
         }
@@ -2664,7 +2644,7 @@ mod tests {
 
     #[test]
     fn long_history_skips_offscreen_layout_and_preserves_search_and_prepend_anchors() {
-        let mut app = app();
+        let (_dir, mut app) = app();
         long_history(&mut app, 1000);
         let ctx = egui::Context::default();
         app.attach(&ctx);
@@ -2758,7 +2738,7 @@ mod tests {
     fn scrolling_away_during_a_phone_fetch_keeps_the_readers_place() {
         let chat = sample_ids()[0];
         let at_top_fetching = || {
-            let mut app = app();
+            let (_dir, mut app) = app();
             long_history(&mut app, 1000);
             let ctx = egui::Context::default();
             app.attach(&ctx);
@@ -2836,9 +2816,7 @@ mod tests {
 
     #[test]
     fn cached_rows_match_full_layout_geometry() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         // Compare settled layouts. The fixture's file loader is asynchronous;
         // under a parallel suite the photo could finish between the two reads,
         // legitimately changing the scroll position by a fraction of a point.
@@ -2881,10 +2859,7 @@ mod tests {
 
     #[test]
     fn cached_offscreen_transcripts_follow_edits_names_and_window_changes() {
-        let root =
-            std::env::temp_dir().join(format!("whatsapp-selection-refresh-{}", std::process::id()));
-        let (mut app, events) = App::headless(AppDirs::under(&root), Settings::default());
-        populate(&mut app);
+        let (_dir, mut app, events) = fixture();
         long_history(&mut app, 200);
         let chat = sample_ids()[0];
         let ctx = egui::Context::default();
@@ -3008,9 +2983,7 @@ mod tests {
 
     #[test]
     fn a_pasted_picture_waits_for_its_caption() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
         let chat = sample_ids()[0].to_owned();
         let before = app.conversations[&chat].messages.len();
@@ -3031,62 +3004,10 @@ mod tests {
         assert!(app.pending.is_empty(), "sent with the caption");
     }
 
-    #[test]
-    fn widths_probe() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        render(&mut app, &ctx);
-        render(&mut app, &ctx);
-        let chat = sample_ids()[0].to_owned();
-        for id in ["ada-doc", "you-voice", "ada-reply", "ada-link", "ada-photo"] {
-            let key = crate::ui::conversation::bubble_id(&chat, id).with("rect");
-            if let Some(rect) = ctx.data(|data| data.get_temp::<egui::Rect>(key)) {
-                eprintln!(
-                    "{id}: {:.0} wide, {:.0}..{:.0}",
-                    rect.width(),
-                    rect.left(),
-                    rect.right()
-                );
-            }
-            let card = crate::ui::conversation::bubble_id(&chat, id).with("card");
-            if let Some(rect) = ctx.data(|data| data.get_temp::<egui::Rect>(card)) {
-                eprintln!(
-                    "  card: {:.0} wide, {:.0}..{:.0}",
-                    rect.width(),
-                    rect.left(),
-                    rect.right()
-                );
-            }
-            for kind in ["quote", "preview"] {
-                let key = crate::ui::conversation::bubble_id(&chat, id).with(kind);
-                if let Some(rect) = ctx.data(|data| data.get_temp::<egui::Rect>(key)) {
-                    eprintln!(
-                        "  {kind}: {:.0} wide, {:.0}..{:.0}",
-                        rect.width(),
-                        rect.left(),
-                        rect.right()
-                    );
-                }
-            }
-            let body = crate::ui::conversation::bubble_id(&chat, id).with("body");
-            if let Some(rect) = ctx.data(|data| data.get_temp::<egui::Rect>(body)) {
-                eprintln!(
-                    "  body: {:.0} wide, {:.0}..{:.0}",
-                    rect.width(),
-                    rect.left(),
-                    rect.right()
-                );
-            }
-        }
-    }
-
     /// Message text can be selected and copied.
     #[test]
     fn message_text_can_be_swept_and_copied() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
         render(&mut app, &ctx);
         let chat = sample_ids()[0].to_owned();
@@ -3172,7 +3093,7 @@ mod tests {
 
     #[test]
     fn opening_a_photo_chat_decodes_only_photos_near_the_view() {
-        let mut app = app();
+        let (_dir, mut app) = app();
         let chat = sample_ids()[0].to_owned();
         let count = 40;
         app.conversations.get_mut(&chat).unwrap().messages = (0..count)
@@ -3256,7 +3177,7 @@ mod tests {
 
     #[test]
     fn sticker_tiles_load_stills_instead_of_every_frame() {
-        let mut app = app();
+        let (_dir, mut app) = app();
         apply_flags(&mut app, Some("stickers"));
         let ctx = egui::Context::default();
         app.attach(&ctx);
@@ -3275,7 +3196,7 @@ mod tests {
 
     #[test]
     fn a_drag_selects_short_messages_on_opposite_sides_of_the_chat() {
-        let mut app = app();
+        let (_dir, mut app) = app();
         let chat = sample_ids()[0].to_owned();
         app.conversations.get_mut(&chat).unwrap().messages = vec![
             message(&chat, "left", false, 100, Content::text("Left first")),
@@ -3351,11 +3272,6 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_out_of_a_long_cached_history_keeps_selecting() {
-        drag_out_of_window(true, false, 1.0);
-    }
-
-    #[test]
     fn cached_offscreen_selection_copies_the_same_transcript_as_full_layout() {
         for zoom in [1.0, 1.25] {
             assert_eq!(
@@ -3366,7 +3282,7 @@ mod tests {
     }
 
     fn drag_out_of_window(long: bool, full_layout: bool, zoom: f32) -> String {
-        let mut app = app();
+        let (_dir, mut app) = app();
         app.settings.zoom = zoom;
         if long {
             long_history(&mut app, 1000);
@@ -3499,9 +3415,7 @@ mod tests {
     /// Dragging near the top scrolls up from a bottom-pinned list.
     #[test]
     fn a_held_drag_at_the_top_edge_scrolls_the_list_up() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
         render(&mut app, &ctx);
         let chat = sample_ids()[0].to_owned();
@@ -3598,9 +3512,7 @@ mod tests {
     /// Multi-message copies include WhatsApp-style timestamps and senders.
     #[test]
     fn a_copy_across_messages_names_each_writer() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
         // Let asynchronous sample-image decoding finish before dragging.
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -3664,9 +3576,7 @@ mod tests {
     /// Voice controls keep their width and order in right-aligned bubbles.
     #[test]
     fn an_own_voice_message_keeps_its_bubble_narrow() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
         render(&mut app, &ctx);
         let chat = sample_ids()[0].to_owned();
@@ -3683,9 +3593,7 @@ mod tests {
 
     #[test]
     fn muting_a_chat_takes_effect_at_once() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
         let chat = sample_ids()[0].to_owned();
         let now = crate::util::now();
@@ -3702,9 +3610,7 @@ mod tests {
 
     #[test]
     fn editing_puts_the_text_back_and_escape_stops() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
         let chat = sample_ids()[0].to_owned();
         let own = app
@@ -3732,9 +3638,7 @@ mod tests {
 
     #[test]
     fn sidebar_can_be_hidden_and_the_composer_sends() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let (_dir, mut app, ctx) = attached();
         app.actions.push(crate::model::Action::ToggleSidebar);
         render(&mut app, &ctx);
         assert!(!app.sidebar_visible);
