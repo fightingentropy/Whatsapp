@@ -12,6 +12,7 @@ struct ConversationView: View {
     @Environment(ChatStore.self) private var store
     @Environment(\.scenePhase) private var phase
     @State private var nearBottom = true
+    @State private var viewportHeight: CGFloat = 0
     @State private var didInitialScroll = false
     @State private var historyAnchor: String?
     @State private var previewURL: URL?
@@ -75,19 +76,26 @@ struct ConversationView: View {
                             OutgoingAttachmentRow(item: item)
                         }
                         Color.clear.frame(height: 1).id("conversation-bottom")
-                    }.coordinateSpace(name: "conversation-content").padding(.horizontal, 12).padding(.bottom, 8)
+                    }
+                    .padding(.horizontal, 12).padding(.bottom, 8)
+                    // Align short chats inside the measured viewport. A scroll
+                    // alignment based on the lazy stack's initial height estimate
+                    // can leave a gap above the chat and clip its last rows.
+                    .frame(minHeight: viewportHeight, alignment: .bottom)
+                    .coordinateSpace(name: "conversation-content")
                 }
                 .background(ChatAppearance.canvas)
                 .accessibilityIdentifier("conversation-scroll")
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .alignment)
                 .defaultScrollAnchor(.bottom, for: .sizeChanges)
                 .onScrollGeometryChange(for: Viewport.self) { geometry in
-                    Viewport(height: geometry.containerSize.height, contentHeight: geometry.contentSize.height,
+                    Viewport(height: max(0, geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom),
+                             contentHeight: geometry.contentSize.height,
                              nearBottom: geometry.contentSize.height - geometry.visibleRect.maxY < 100, rect: geometry.visibleRect)
                 } action: { old, new in
                     let wasFollowingBottom = nearBottom && old.nearBottom
+                    if viewportHeight != new.height { viewportHeight = new.height }
                     if nearBottom != new.nearBottom { nearBottom = new.nearBottom }
                     store.trackViewport(new.rect, chat: chatID)
                     // Lazy rows can settle at their image height after the

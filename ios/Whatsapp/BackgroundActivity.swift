@@ -6,6 +6,8 @@ protocol BackgroundActivityManaging: AnyObject {
     var timeRemaining: TimeInterval { get }
     func begin(expiration: @escaping @Sendable () -> Void) -> UIBackgroundTaskIdentifier
     func end(_ task: UIBackgroundTaskIdentifier)
+    func scheduleRefresh()
+    func cancelRefresh()
 }
 
 @MainActor
@@ -17,6 +19,8 @@ final class BackgroundActivity: BackgroundActivityManaging {
     }
 
     func end(_ task: UIBackgroundTaskIdentifier) { UIApplication.shared.endBackgroundTask(task) }
+    func scheduleRefresh() { BackgroundRefresh.schedule() }
+    func cancelRefresh() { BackgroundRefresh.cancel() }
 
     /// Allowance kept back for stopping the worker and its completion callback.
     /// A stop normally takes tens of milliseconds; the bot's five-second and

@@ -274,7 +274,7 @@ final class ChatStore {
         // Fallback for a scene without a preceding inactive notification.
         // An unavailable assertion stops immediately rather than trusting a timer.
         if backgroundTask == .invalid { prepareForBackground() }
-        if hasSession { BackgroundRefresh.schedule() }
+        if hasSession { backgroundActivity.scheduleRefresh() }
         diagnostics.record(.background, remaining: backgroundActivity.timeRemaining)
         checkBackgroundBudget(generation: backgroundGeneration)
     }
@@ -344,7 +344,7 @@ final class ChatStore {
     /// connection. iOS decides when this runs; it is not push delivery.
     func refreshInBackground(limit: Duration = BackgroundRefresh.catchUpLimit) async {
         guard !isDemo, hasSession else { return }
-        BackgroundRefresh.schedule()
+        backgroundActivity.scheduleRefresh()
         // A worker still inside the UIKit grace period, or stopping, is not ours.
         guard !foreground, !engineStarted, backgroundTask == .invalid, stoppingBackgroundTasks.isEmpty else { return }
         if root == nil { root = try? CoreEngine.storageDirectory() }
@@ -629,7 +629,7 @@ final class ChatStore {
                     markRead()
                     pumpAttachments()
                 } else if status == "unlinked" || status == "logged_out" {
-                    if !isDemo { BackgroundRefresh.cancel() }
+                    if !isDemo { backgroundActivity.cancelRefresh() }
                     clearMemoryCaches()
                     phoneHistory.removeAll()
                     hasSession = false

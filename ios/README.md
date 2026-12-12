@@ -35,6 +35,8 @@ Silicon Mac to build. This is a personal-device build, not an App Store release.
   key. Memory warnings and unlinking clear it. Incoming updates preserve the
   existing order and merge interleaved chat snapshots once per batch;
   requested history pages, deletions and identity changes retain their ordering.
+  Short conversations align to the bottom of the available space so the latest
+  message stays above the composer when the keyboard or attachment panel opens.
   Long conversations keep one stable lazy row per message, including its day
   separator, so scrolling does not construct every off-screen bubble.
 - Photos, videos and files from the system pickers, plus explicit Paste photo,

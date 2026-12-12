@@ -99,9 +99,13 @@ final class WhatsappUITests: XCTestCase {
 
     private func assertLatestMessageIsAboveComposer(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let message = app.staticTexts["Sounds good"]
-        XCTAssertTrue(message.waitForExistence(timeout: 3), file: file, line: line)
-        XCTAssertLessThan(message.frame.maxY, composer(app).frame.minY, "The latest message must be above the composer, not covered by its panel", file: file, line: line)
-        XCTAssertGreaterThan(message.frame.minY, app.navigationBars.firstMatch.frame.maxY, file: file, line: line)
+        XCTAssertTrue(message.waitForExistence(timeout: 5), file: file, line: line)
+        XCTAssertTrue(message.isHittable, "The newest message must be reachable", file: file, line: line)
+        let frame = message.frame
+        XCTAssertFalse(frame.isEmpty, file: file, line: line)
+        XCTAssertTrue(app.frame.contains(frame), file: file, line: line)
+        XCTAssertLessThan(frame.maxY, composer(app).frame.minY, "The latest message must be above the composer, not covered by its panel", file: file, line: line)
+        XCTAssertGreaterThan(frame.minY, app.navigationBars.firstMatch.frame.maxY, file: file, line: line)
     }
 
     func testEditForwardAndMessageInformationUseNativeControls() {
@@ -162,7 +166,8 @@ final class WhatsappUITests: XCTestCase {
         app.buttons["Chat information"].tap()
         XCTAssertTrue(app.navigationBars["Group info"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["Pin chat"].exists)
-        XCTAssertTrue(app.staticTexts["Members"].exists)
+        let members = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Members'"))
+        XCTAssertTrue(members.firstMatch.exists)
         capture(app, "Native group information — offline fixture")
     }
 
@@ -181,18 +186,12 @@ final class WhatsappUITests: XCTestCase {
     }
 
     func testNativeChatAndOfflineComposer() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--demo"]
-        app.launch()
-        XCTAssertTrue(app.staticTexts["chats-title"].waitForExistence(timeout: 10))
+        let app = demo()
         capture(app, "Refined chat list — dark appearance")
         app.buttons["chat-weekend@g.us"].tap()
-        XCTAssertTrue(app.staticTexts["Sounds good"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Sounds good"].isHittable, "The newest message should be visible above the composer when a chat opens")
+        assertLatestMessageIsAboveComposer(app)
         capture(app, "Grouped messages — dark appearance")
-        let composer = app.textFields["message-composer"]
-        let multiline = app.textViews["message-composer"]
-        let input = composer.waitForExistence(timeout: 3) ? composer : multiline
+        let input = composer(app)
         XCTAssertTrue(input.waitForExistence(timeout: 3))
         input.tap()
         input.typeText("Offline test reply")
@@ -264,7 +263,6 @@ final class WhatsappUITests: XCTestCase {
         app.buttons["tab-chats"].tap()
         capture(app, "Refined chat list — light appearance")
         app.buttons["chat-weekend@g.us"].tap()
-        XCTAssertTrue(app.staticTexts["Sounds good"].waitForExistence(timeout: 5))
         assertLatestMessageIsAboveComposer(app)
         capture(app, "Grouped messages — light appearance and large text")
         app.buttons["composer-attachments"].tap()

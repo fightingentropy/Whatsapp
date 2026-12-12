@@ -27,6 +27,8 @@ final class PairingLifecycleTests: XCTestCase {
         XCTAssertEqual(engine.commands, ["pair"])
         store.apply([codeEvent()])
         store.background()
+        XCTAssertEqual(activity.refreshCancellations, 1)
+        XCTAssertEqual(activity.refreshRequests, 0, "An unlinked session cannot schedule a refresh")
         XCTAssertEqual(activity.begun.count, 1, "Reuse the assertion started in the foreground")
         XCTAssertEqual(engine.stops.count, 0, "Use the available budget, without a 20-second cutoff")
         XCTAssertNotNil(store.pairingCode)
@@ -276,6 +278,7 @@ final class PairingLifecycleTests: XCTestCase {
         XCTAssertTrue(engine.stops.isEmpty, "Waits for the queued messages")
         store.apply([CoreEvent(type: "caught_up")])
         await refresh.value
+        XCTAssertEqual(activity.refreshRequests, 1, "A refresh schedules its successor")
         XCTAssertEqual(engine.starts, 1)
         XCTAssertTrue(engine.stops.isEmpty, "Stopped once caught up")
         XCTAssertEqual(store.status, "suspended")
@@ -307,7 +310,9 @@ final class PairingLifecycleTests: XCTestCase {
         store.apply([{ var event = CoreEvent(type: "link"); event.status = "connected"; return event }()])
         store.prepareForBackground()
         store.background()
+        XCTAssertEqual(activity.refreshRequests, 1)
         await store.refreshInBackground()
+        XCTAssertEqual(activity.refreshRequests, 2, "Reschedule even when the current worker is still connected")
         XCTAssertEqual(engine.starts, 1)
         XCTAssertTrue(engine.presence.isEmpty)
         XCTAssertEqual(activity.begun.count, 1)
@@ -365,6 +370,10 @@ private final class FakeBackgroundActivity: BackgroundActivityManaging {
     var ended: [UIBackgroundTaskIdentifier] = []
     var expirations: [@Sendable () -> Void] = []
     var onEnd: (() -> Void)?
+    private(set) var refreshRequests = 0
+    private(set) var refreshCancellations = 0
+    func scheduleRefresh() { refreshRequests += 1 }
+    func cancelRefresh() { refreshCancellations += 1 }
     func begin(expiration: @escaping @Sendable () -> Void) -> UIBackgroundTaskIdentifier {
         guard available else { return .invalid }
         let task = UIBackgroundTaskIdentifier(rawValue: begun.count + 1)
