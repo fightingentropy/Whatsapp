@@ -1030,7 +1030,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.focus_composer = true;
             }
             "emoji-complete" => {
-                app.composer = "hello :gri".to_owned();
+                app.composer = "hello :P".to_owned();
                 app.emoji_start = Some(6);
                 app.emoji_selected = 0;
                 app.focus_composer = true;
@@ -2435,6 +2435,23 @@ mod tests {
         assert_eq!(app.picker, None);
         assert_eq!(app.settings.recent_emoji.first(), Some(&app.composer));
         assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new("composer-text"))));
+    }
+
+    #[test]
+    fn emoji_autocomplete_prefers_the_tongue_face_only_for_the_emoticon() {
+        for (query, expected) in [("P", "😛"), ("p", "😛"), ("pe", "😔")] {
+            let (_dir, mut app, ctx) = attached();
+            render(&mut app, &ctx);
+            for text in ["hello ", ":", query] {
+                frame_with(&mut app, &ctx, vec![egui::Event::Text(text.into())]);
+            }
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            );
+            assert_eq!(app.composer, format!("hello {expected}"), ":{query}");
+        }
     }
 
     #[test]

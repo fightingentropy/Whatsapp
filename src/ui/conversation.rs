@@ -383,7 +383,8 @@ struct EmojiSuggestion {
 fn emoji_match_score(emoji: &emojis::Emoji, query: &str) -> Option<u8> {
     let name = emoji.name();
     let shortcodes = emoji.shortcodes();
-    if shortcodes.clone().any(|code| code == query) {
+    // Treat :P as an exact match before considering shortcode prefixes like :pensive:.
+    if (query == "p" && emoji.as_str() == "😛") || shortcodes.clone().any(|code| code == query) {
         Some(0)
     } else if shortcodes.clone().any(|code| code.starts_with(query)) {
         Some(1)

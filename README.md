@@ -246,8 +246,9 @@ See [PERFORMANCE.md](PERFORMANCE.md) for measurements, remaining costs and valid
   its page at any time, so this may stop working until the app is updated.
 - **Emoji, GIF, and sticker picker.** Search emoji and GIFs, use recent emoji
   and stickers, and save stickers with a right-click. Emoji autocomplete and
-  picker search select their first match; use the arrow keys and Enter to
-  choose it. GIF search needs a free GIPHY API key unless the build includes
+  picker search select their first match. Use the arrow keys and Enter to
+  choose one. In the composer, `:P` and `:p` suggest 😛 first.
+  GIF search needs a free GIPHY API key unless the build includes
   one. Missing sticker history is paged past failed items so older stickers can
   still load. Recent/received sticker downloads share two slots and pause with
   increasing backoff when the server limits requests. Other failures retry when
