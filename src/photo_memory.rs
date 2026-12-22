@@ -4,7 +4,7 @@
 //! the file's bytes, its decoded pixels and the uploaded texture. A standard
 //! 1600x1200 photo is about 15 MiB that way, for every photo scrolled past, and
 //! drawing needs only the texture. The first two are released as soon as the
-//! texture exists, and textures beyond [`BUDGET`] are dropped least recently
+//! texture exists, and textures beyond `BUDGET` are dropped least recently
 //! drawn first. A dropped photo decodes again, off the interface thread, as it
 //! comes back within a viewport of the screen; its row keeps its height.
 
