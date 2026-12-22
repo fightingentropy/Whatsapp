@@ -2,6 +2,7 @@
 
 #[cfg(feature = "demo")]
 pub mod benchmark;
+pub mod photos;
 pub mod tour;
 
 use crate::app::{App, Conversation, Presence};
@@ -896,6 +897,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "chat" | "" => {}
             "long" => long_history(app, 10_000),
             "many-chats" => many_chats(app, 10_000),
+            "photos" => photos::photo_history(app, 60),
             "empty" => app.open_chat = None,
             "unsaved-contact" => {
                 if let Some(contact) = app.contacts.get_mut(SAMPLES[0].id) {
