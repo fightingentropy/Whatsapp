@@ -299,6 +299,18 @@ fn prune(entries: &mut HashMap<PathBuf, Playing>, now: Instant, budget: usize) -
     resident
 }
 
+/// Makes a timed repaint arrive when it was asked for. Call it in every pass
+/// before drawing.
+///
+/// egui wakes one predicted frame (1/60 s) early, expecting the display to hold
+/// the frame back. This window does not wait for the display, so the early frame
+/// found nothing due and was redrawn at once, again and again, until the moment
+/// came: about six frames per caret blink. Animations keep their speed: egui
+/// works out their step before this runs.
+pub fn wake_on_time(ctx: &egui::Context) {
+    ctx.input_mut(|input| input.predicted_dt = 0.0);
+}
+
 /// Drain bounded queues and retire invisible decoders, including while headless.
 pub fn maintain(ctx: &egui::Context) {
     let cache = cache(ctx);
@@ -1147,6 +1159,74 @@ mod tests {
         assert_eq!(webp_canvas(&header), Some((16384, 16)));
         assert!(!canvas_allowed(16384, 16));
         assert!(canvas_allowed(512, 512));
+    }
+
+    /// Runs `draw` whenever egui asks for a repaint, as the window does, for
+    /// `seconds` of simulated time. A frame takes 4 ms, and a timer fires 0.1 ms
+    /// late, never early. Returns the passes.
+    fn passes(seconds: f64, mut draw: impl FnMut(&mut egui::Ui)) -> usize {
+        let ctx = egui::Context::default();
+        let (mut time, mut passes) = (0.0, 0);
+        while time < seconds {
+            let input = egui::RawInput {
+                time: Some(time),
+                focused: true,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                wake_on_time(ui.ctx());
+                draw(ui);
+            });
+            output.textures_delta.clear();
+            passes += 1;
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            time += (delay.as_secs_f64() + 0.0001).max(0.004);
+        }
+        passes
+    }
+
+    #[test]
+    fn a_blinking_caret_draws_one_frame_per_blink() {
+        let mut text = String::from("hello");
+        let drawn = passes(10.0, |ui| {
+            ui.text_edit_singleline(&mut text).request_focus();
+        });
+        // Twenty blinks, plus the first frames that lay the window out.
+        assert!((20..=26).contains(&drawn), "{drawn} frames in 10 s");
+    }
+
+    /// The values an animation takes when it starts after a second in which
+    /// nothing else asks for a frame.
+    fn started_in_a_quiet_window(animate: fn(&egui::Ui, bool) -> f32) -> Vec<f32> {
+        let mut values = Vec::new();
+        passes(2.0, |ui| {
+            let time = ui.input(|input| input.time);
+            if time < 1.0 {
+                let wait = std::time::Duration::from_secs_f64(1.0 - time);
+                ui.ctx().request_repaint_after(wait);
+            }
+            values.push(animate(ui, time >= 1.0));
+        });
+        values
+    }
+
+    #[test]
+    fn animations_still_run_to_their_end() {
+        let panel =
+            |ui: &egui::Ui, on: bool| ui.ctx().animate_bool_with_time("panel".into(), on, 0.1);
+        let popup = |ui: &egui::Ui, on: bool| {
+            if !on {
+                return 0.0;
+            }
+            let area = egui::Area::new("popup".into()).fade_in(true);
+            area.show(ui.ctx(), |ui| ui.opacity()).inner
+        };
+        for animate in [panel, popup] {
+            let values = started_in_a_quiet_window(animate);
+            assert_eq!(values.last(), Some(&1.0), "{values:?}");
+            let moving = values.iter().filter(|v| **v > 0.0 && **v < 1.0).count();
+            assert!(moving > 10, "{values:?}");
+        }
     }
 
     #[test]

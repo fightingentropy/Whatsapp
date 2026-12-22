@@ -441,6 +441,7 @@ impl eframe::App for Shell {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        whatsapp::animation::wake_on_time(ctx);
         if let Some(app) = self.app.as_mut() {
             #[cfg(feature = "demo")]
             if let Some(tour) = self.tour.as_mut() {
