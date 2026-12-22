@@ -159,13 +159,15 @@ fn load() -> Vec<Fallback> {
 /// Fonts on macOS's sealed system volume are memory-mapped, so their pages stay
 /// clean and file-backed: the kernel can drop them under memory pressure and
 /// fault them back in. Other fonts can be replaced or truncated by the user,
-/// which would fault a mapping, so they are read into memory instead.
+/// which would fault a mapping, so they are read into memory instead. Links are
+/// followed first: macOS lists some of its own fonts, such as the 23 MB Arial
+/// Unicode, in `/Library/Fonts` as links to the system volume.
 ///
 /// Both are leaked deliberately: callers keep each result in a process-wide
 /// `OnceLock` and hand it to egui as `FontData::from_static`.
 pub(crate) fn static_font_bytes(path: &Path) -> std::io::Result<&'static [u8]> {
-    if cfg!(target_os = "macos") && path.starts_with("/System/Library/Fonts") {
-        let file = std::fs::File::open(path)?;
+    if let Some(target) = on_the_system_volume(path) {
+        let file = std::fs::File::open(target)?;
         // Safety: the read-only system volume cannot be modified or truncated
         // while the process runs, and the mapping is never unmapped.
         let map = unsafe { memmap2::Mmap::map(&file) }?;
@@ -173,6 +175,12 @@ pub(crate) fn static_font_bytes(path: &Path) -> std::io::Result<&'static [u8]> {
         return Ok(&map[..]);
     }
     Ok(Box::leak(std::fs::read(path)?.into_boxed_slice()))
+}
+
+/// Where `path` leads, if that is one of the fonts on the sealed system volume.
+fn on_the_system_volume(path: &Path) -> Option<PathBuf> {
+    let target = path.canonicalize().ok()?;
+    (cfg!(target_os = "macos") && target.starts_with("/System/Library/Fonts")).then_some(target)
 }
 
 /// Scans font files below `dir` and keeps the best face per script.
@@ -460,6 +468,19 @@ mod tests {
         // egui borrows the mapping rather than copying it.
         let data = egui::FontData::from_static(bytes);
         assert!(matches!(data.font, std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_link_to_a_system_font_counts_as_one() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let system = Path::new("/System/Library/Fonts/SFNS.ttf");
+        let link = dir.path().join("Linked.ttf");
+        std::os::unix::fs::symlink(system, &link).expect("link");
+        assert_eq!(on_the_system_volume(&link).as_deref(), Some(system));
+        let copy = dir.path().join("Copied.ttf");
+        std::fs::write(&copy, b"font").expect("copy");
+        assert_eq!(on_the_system_volume(&copy), None);
     }
 
     #[test]
