@@ -491,8 +491,10 @@ impl eframe::App for Shell {
 fn app_icon() -> egui::IconData {
     #[cfg(target_os = "macos")]
     {
-        // eframe replaces the bundle's Dock icon with this viewport icon.
-        let image = image::load_from_memory(include_bytes!("../packaging/macos/icon-1024.png"))
+        // eframe replaces the bundle's Dock icon with this viewport icon. AppKit
+        // keeps it at twice this size in 16 bits per channel (32 MB for 1024
+        // pixels), and nothing shows it larger than 256 pixels.
+        let image = image::load_from_memory(include_bytes!("../packaging/macos/icon-512.png"))
             .expect("bundled macOS icon")
             .into_rgba8();
         egui::IconData {
