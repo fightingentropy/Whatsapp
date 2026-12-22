@@ -1,4 +1,5 @@
-//! Rebuilds the committed macOS icon from the shared handset/chat mark.
+//! Rebuilds the committed macOS icons from the shared handset/chat mark: 1024
+//! pixels for the bundle, 512 for the Dock icon the running app sets.
 //! Run `cargo run --locked --example render_icon` after editing the artwork.
 
 fn main() -> anyhow::Result<()> {
@@ -27,16 +28,19 @@ fn main() -> anyhow::Result<()> {
 "##
     );
     let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default())?;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(1024, 1024)
-        .ok_or_else(|| anyhow::anyhow!("Could not allocate the icon"))?;
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::identity(),
-        &mut pixmap.as_mut(),
-    );
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    std::fs::write(root.join("packaging/macos/icon-1024.svg"), svg)?;
-    pixmap.save_png(root.join("packaging/macos/icon-1024.png"))?;
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/macos");
+    std::fs::write(folder.join("icon-1024.svg"), svg)?;
+    for side in [1024, 512] {
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side)
+            .ok_or_else(|| anyhow::anyhow!("Could not allocate the icon"))?;
+        let scale = side as f32 / 1024.0;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        pixmap.save_png(folder.join(format!("icon-{side}.png")))?;
+    }
     println!("Updated Whatsapp's macOS SVG and PNG icons");
     Ok(())
 }
