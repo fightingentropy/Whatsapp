@@ -311,6 +311,12 @@ pub fn wake_on_time(ctx: &egui::Context) {
     ctx.input_mut(|input| input.predicted_dt = 0.0);
 }
 
+/// Asks for the next frame of something that moves with the clock, such as a
+/// spinner, at about sixty frames a second.
+pub fn keep_moving(ctx: &egui::Context) {
+    ctx.request_repaint_after(Duration::from_millis(16));
+}
+
 /// Drain bounded queues and retire invisible decoders, including while headless.
 pub fn maintain(ctx: &egui::Context) {
     let cache = cache(ctx);
@@ -1193,6 +1199,14 @@ mod tests {
         });
         // Twenty blinks, plus the first frames that lay the window out.
         assert!((20..=26).contains(&drawn), "{drawn} frames in 10 s");
+    }
+
+    #[test]
+    fn a_spinner_turns_at_sixty_frames_a_second() {
+        let drawn = passes(2.0, |ui| {
+            crate::theme::spinner(ui, 20.0, egui::Color32::WHITE);
+        });
+        assert!((110..=130).contains(&drawn), "{drawn} frames in 2 s");
     }
 
     /// The values an animation takes when it starts after a second in which

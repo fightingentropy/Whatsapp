@@ -25,6 +25,29 @@ const MAX_SIDE: usize = 640;
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The slot a poll at `now` fills, or `None` while the next one is not due.
+/// Slots stay [`FRAME_INTERVAL`] apart, so that a timer that fires late holds
+/// back one picture and not every picture after it.
+fn poll_slot(last: Option<Instant>, now: Instant) -> Option<Instant> {
+    let Some(last) = last else {
+        return Some(now);
+    };
+    let since = now.saturating_duration_since(last);
+    if since < FRAME_INTERVAL {
+        None
+    } else if since < FRAME_INTERVAL * 2 {
+        Some(last + FRAME_INTERVAL)
+    } else {
+        Some(now)
+    }
+}
+
+fn until_next_slot(last: Option<Instant>) -> Duration {
+    last.map_or(Duration::ZERO, |last| {
+        (last + FRAME_INTERVAL).saturating_duration_since(Instant::now())
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Loading,
@@ -231,15 +254,13 @@ impl Player {
             return;
         }
         let now = Instant::now();
-        if let Some(last) = active.last_poll
-            && now.duration_since(last) < FRAME_INTERVAL
-        {
+        let Some(slot) = poll_slot(active.last_poll, now) else {
             if active.is_playing() || active.seeking || active.texture.is_none() {
-                ctx.request_repaint_after(FRAME_INTERVAL - now.duration_since(last));
+                ctx.request_repaint_after(until_next_slot(active.last_poll));
             }
             return;
-        }
-        active.last_poll = Some(now);
+        };
+        active.last_poll = Some(slot);
         // SAFETY: the retained native objects are used only on their main thread;
         // currentTime/status are nonblocking, and output retains each acquired buffer.
         unsafe {
@@ -293,7 +314,7 @@ impl Player {
             }
         }
         if active.is_playing() || active.seeking || active.texture.is_none() {
-            ctx.request_repaint_after(FRAME_INTERVAL);
+            ctx.request_repaint_after(until_next_slot(active.last_poll));
         }
     }
 }
@@ -467,6 +488,26 @@ fn pixels(buffer: &CVPixelBuffer) -> Option<ColorImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_timers_do_not_slow_the_polls_down() {
+        let start = Instant::now();
+        let (mut last, mut now, mut polls) = (None, start, 0);
+        while now - start < Duration::from_secs(3) {
+            let Some(slot) = poll_slot(last, now) else {
+                panic!("a timer that fires late always finds a slot due");
+            };
+            polls += 1;
+            last = Some(slot);
+            // Every timer is 6 ms late.
+            now = slot + FRAME_INTERVAL + Duration::from_millis(6);
+        }
+        assert!(polls >= 90, "{polls} polls in 3 s");
+        // Not early, and no burst to catch up after a long pause.
+        assert_eq!(poll_slot(Some(start), start + FRAME_INTERVAL / 2), None);
+        let later = start + Duration::from_secs(1);
+        assert_eq!(poll_slot(Some(start), later), Some(later));
+    }
 
     #[test]
     fn portrait_rotation_and_mirroring_keep_the_frame_inside_its_bubble() {

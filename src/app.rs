@@ -3021,7 +3021,7 @@ impl App {
             self.toast("Recording stopped. Send or discard it.");
         }
         if self.player.is_playing() || self.recording.as_ref().is_some_and(Recorder::is_live) {
-            self.waker.wake_after(Duration::from_millis(40));
+            self.waker.wake_after(Duration::from_millis(23));
         }
     }
 
@@ -3335,7 +3335,7 @@ impl App {
         crate::ui::show(self, ui);
         self.apply_actions(ctx);
         if !self.toasts.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(120));
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
