@@ -1,7 +1,8 @@
 # Apple Silicon performance work
 
 The project is now named **Whatsapp**. Historical runs below retain the name,
-commit and artifact paths used at measurement time.
+commit and artifact paths used at measurement time. The December 2026 pass, with
+the photo memory budget and the one-command benchmark, is in [PERF.md](PERF.md).
 
 ## Metal as the default renderer: 23 November 2026
 

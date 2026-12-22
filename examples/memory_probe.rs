@@ -63,7 +63,9 @@ fn photo_bytes(ctx: &egui::Context) -> [usize; 3] {
     [files, pixels, textures]
 }
 
-fn photos() -> anyhow::Result<()> {
+const FRAME: std::time::Duration = std::time::Duration::from_micros(8_333);
+
+fn photos(paced: bool) -> anyhow::Result<()> {
     let root = std::env::temp_dir().join(format!("whatsapp-photo-probe-{}", std::process::id()));
     std::fs::create_dir(&root)?;
     let (mut app, _events) = App::headless(AppDirs::under(&root), Settings::default());
@@ -71,7 +73,8 @@ fn photos() -> anyhow::Result<()> {
     whatsapp::demo::photos::photo_history(&mut app, 60);
     let ctx = egui::Context::default();
     app.attach(&ctx);
-    let mut pass = |wheel: f32| -> anyhow::Result<()> {
+    let mut pass = |wheel: f32| -> anyhow::Result<bool> {
+        let began = std::time::Instant::now();
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -100,6 +103,15 @@ fn photos() -> anyhow::Result<()> {
             app.frame_ui(ui);
         });
         output.textures_delta.clear();
+        // The placeholder of a loading photo asks for a repaint only when it is in view.
+        let loading = ctx
+            .repaint_causes()
+            .iter()
+            .any(|cause| cause.file.ends_with("theme.rs"));
+        if paced {
+            std::thread::sleep(FRAME.saturating_sub(began.elapsed()));
+            return Ok(loading);
+        }
         // Every photo asked for is decoded before the next pass, whatever else runs.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while ctx.has_pending_images() {
@@ -109,21 +121,23 @@ fn photos() -> anyhow::Result<()> {
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        Ok(())
+        Ok(loading)
     };
-    for _ in 0..12 {
+    for _ in 0..if paced { 120 } else { 12 } {
         pass(0.0)?;
     }
     let mut samples = vec![("opened", photo_bytes(&ctx))];
     let offset = || ctx.data(|data| data.get_temp::<f32>(egui::Id::new("message-scroll-offset")));
     let opened_at = offset().unwrap_or_default();
     let mut most = [0; 3];
+    let mut seen_loading = Vec::new();
     for (name, wheel) in [
         ("scrolled to the oldest", 80.0),
         ("back to the newest", -80.0),
     ] {
+        let mut loading = 0;
         for _ in 0..400 {
-            pass(wheel)?;
+            loading += usize::from(pass(wheel)?);
             for (most, now) in most.iter_mut().zip(photo_bytes(&ctx)) {
                 *most = (*most).max(now);
             }
@@ -138,6 +152,15 @@ fn photos() -> anyhow::Result<()> {
             );
         }
         samples.push((name, photo_bytes(&ctx)));
+        seen_loading.push((name, loading));
+    }
+    if paced {
+        println!(
+            "frames of 400 at 120 per second that showed a photo still loading: {seen_loading:?}"
+        );
+        drop(app);
+        std::fs::remove_dir_all(root)?;
+        return Ok(());
     }
     samples.push(("most at any time", most));
     println!(
@@ -158,7 +181,7 @@ fn photos() -> anyhow::Result<()> {
 
 fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("photos") {
-        return photos();
+        return photos(std::env::args().nth(2).as_deref() == Some("paced"));
     }
     let root = std::env::temp_dir().join(format!("whatsapp-memory-probe-{}", std::process::id()));
     std::fs::create_dir(&root)?;
