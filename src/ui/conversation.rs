@@ -3322,6 +3322,9 @@ fn picture(
             }
             Ok(egui::load::TexturePoll::Pending { .. }) => {
                 view.layout_pending.set(true);
+                if sticker.is_none() {
+                    crate::photo_memory::loading(ui.ctx(), path, &file_uri(path));
+                }
                 let size = predicted.unwrap_or_else(|| {
                     if sticker.is_some() {
                         Vec2::splat(STICKER_SIDE)
@@ -3337,6 +3340,9 @@ fn picture(
                 size.x
             }
             Err(_) => {
+                if sticker.is_none() {
+                    crate::photo_memory::forgotten(ui.ctx(), &file_uri(path));
+                }
                 let size = if sticker.is_some() {
                     Vec2::splat(STICKER_SIDE)
                 } else {

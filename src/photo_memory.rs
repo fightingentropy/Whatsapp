@@ -6,7 +6,9 @@
 //! drawing needs only the texture. The first two are released as soon as the
 //! texture exists, and textures beyond `BUDGET` are dropped least recently
 //! drawn first. A dropped photo decodes again, off the interface thread, as it
-//! comes back within a viewport of the screen; its row keeps its height.
+//! comes back within a viewport of the screen; its row keeps its height. A photo
+//! scrolled past while it still decodes is cancelled, so that a fast scroll does
+//! not leave decoded photos behind that nothing ever drew.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -19,8 +21,9 @@ use egui::Vec2;
 const BUDGET: usize = 128 * 1024 * 1024;
 
 struct Photo {
-    bytes: usize,
-    /// The pass that last drew it.
+    /// The size of its texture, or `None` while it decodes.
+    bytes: Option<usize>,
+    /// The pass that last drew it, or its placeholder.
     drawn: u64,
 }
 
@@ -51,30 +54,42 @@ fn is_still(path: &Path) -> bool {
         })
 }
 
+/// Notes that a placeholder is drawn in this pass for the photo at `path`,
+/// because `uri` still decodes.
+pub fn loading(ctx: &egui::Context, path: &Path, uri: &str) {
+    note(ctx, path, uri, None);
+}
+
 /// Notes that the photo at `path`, loaded as `uri`, is drawn in this pass from
 /// a texture of `size` pixels.
 pub fn drawn(ctx: &egui::Context, path: &Path, uri: &str, size: Vec2) {
+    note(ctx, path, uri, Some(size.x as usize * size.y as usize * 4));
+}
+
+fn note(ctx: &egui::Context, path: &Path, uri: &str, bytes: Option<usize>) {
     if !is_still(path) {
         return;
     }
     let pass = ctx.cumulative_pass_nr();
     let shared = shared(ctx);
-    let dropped = {
+    let (uploaded, dropped) = {
         let mut photos = shared.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(photo) = photos.known.get_mut(uri) {
-            photo.drawn = pass;
-            return;
+        let uploaded = photos.touch(uri, bytes, pass);
+        let mut dropped = photos.scrolled_past(pass);
+        if uploaded {
+            dropped.extend(photos.over_budget(BUDGET, pass));
         }
-        photos.add(uri, size.x as usize * size.y as usize * 4, pass);
-        photos.over_budget(BUDGET, pass)
+        (uploaded, dropped)
     };
-    release_copies(ctx, uri);
+    if uploaded {
+        release_copies(ctx, uri);
+    }
     for uri in dropped {
         ctx.forget_image(&uri);
     }
 }
 
-/// Stops counting a photo whose texture was released elsewhere.
+/// Stops counting a photo that cannot be shown or was released elsewhere.
 pub fn forgotten(ctx: &egui::Context, uri: &str) {
     shared(ctx)
         .lock()
@@ -94,15 +109,39 @@ fn release_copies(ctx: &egui::Context, uri: &str) {
 }
 
 impl Photos {
-    fn add(&mut self, uri: &str, bytes: usize, drawn: u64) {
-        self.bytes += bytes;
-        self.known.insert(uri.to_owned(), Photo { bytes, drawn });
+    /// Notes a photo drawn in this pass; true when its texture is new.
+    fn touch(&mut self, uri: &str, bytes: Option<usize>, pass: u64) -> bool {
+        if let Some(photo) = self.known.get_mut(uri)
+            && photo.bytes == bytes
+        {
+            photo.drawn = pass;
+            return false;
+        }
+        self.remove(uri);
+        self.bytes += bytes.unwrap_or(0);
+        let photo = Photo { bytes, drawn: pass };
+        self.known.insert(uri.to_owned(), photo);
+        bytes.is_some()
     }
 
     fn remove(&mut self, uri: &str) {
         if let Some(photo) = self.known.remove(uri) {
-            self.bytes -= photo.bytes;
+            self.bytes -= photo.bytes.unwrap_or(0);
         }
+    }
+
+    /// Takes out the photos that left the view before they were decoded.
+    fn scrolled_past(&mut self, pass: u64) -> Vec<String> {
+        let passed: Vec<String> = self
+            .known
+            .iter()
+            .filter(|(_, photo)| photo.bytes.is_none() && photo.drawn + 1 < pass)
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in &passed {
+            self.remove(uri);
+        }
+        passed
     }
 
     /// Takes out the photos to drop, least recently drawn first. One drawn in
@@ -141,11 +180,13 @@ mod tests {
             for path in paths {
                 let uri = crate::ui::conversation::file_uri(path);
                 let image = egui::Image::new(uri.clone());
-                if let Ok(egui::load::TexturePoll::Ready { texture }) =
-                    image.load_for_size(ui.ctx(), Vec2::splat(300.0))
-                {
-                    drawn(ui.ctx(), path, &uri, texture.size);
-                    ready += 1;
+                match image.load_for_size(ui.ctx(), Vec2::splat(300.0)) {
+                    Ok(egui::load::TexturePoll::Ready { texture }) => {
+                        drawn(ui.ctx(), path, &uri, texture.size);
+                        ready += 1;
+                    }
+                    Ok(_) => loading(ui.ctx(), path, &uri),
+                    Err(error) => panic!("{error}"),
                 }
             }
         });
@@ -237,5 +278,102 @@ mod tests {
         ctx.forget_image(&uri(3));
         forgotten(&ctx, &uri(3));
         assert_eq!(shared(&ctx).lock().unwrap().known.len(), 3);
+    }
+
+    #[test]
+    fn a_photo_scrolled_past_while_it_decodes_is_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["passed.png", "shown.png"].map(|name| dir.path().join(name));
+        for path in &paths {
+            image::GrayImage::new(64, 48).save(path).unwrap();
+        }
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        // One pass only starts reading the first file; then it is out of view.
+        assert_eq!(draw(&ctx, &paths[..1]), 0);
+        draw_ready(&ctx, &paths[1..]);
+        assert!(!ctx.has_pending_images());
+        assert_eq!(copies(&ctx), 0, "nothing is kept of the first photo");
+        assert_eq!(textures(&ctx).len(), 1);
+        // It loads as usual when it comes back.
+        draw_ready(&ctx, &paths[..1]);
+        assert_eq!(textures(&ctx).len(), 2);
+    }
+
+    /// A loader that never finishes, holding the photos it was asked for.
+    #[derive(Default)]
+    struct Endless(Mutex<std::collections::BTreeSet<String>>);
+
+    impl egui::load::TextureLoader for Endless {
+        fn id(&self) -> &str {
+            "photo_memory::Endless"
+        }
+
+        fn load(
+            &self,
+            _: &egui::Context,
+            uri: &str,
+            _: egui::TextureOptions,
+            _: egui::load::SizeHint,
+        ) -> egui::load::TextureLoadResult {
+            if !uri.contains("demo-photo-") {
+                return Err(egui::load::LoadError::NotSupported);
+            }
+            self.0.lock().unwrap().insert(uri.to_owned());
+            Ok(egui::load::TexturePoll::Pending { size: None })
+        }
+
+        fn forget(&self, uri: &str) {
+            self.0.lock().unwrap().remove(uri);
+        }
+
+        fn forget_all(&self) {}
+
+        fn byte_size(&self) -> usize {
+            0
+        }
+    }
+
+    #[test]
+    fn a_fast_scroll_through_a_chat_leaves_no_photos_decoding_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = crate::paths::AppDirs::under(dir.path());
+        let (mut app, _events) =
+            crate::app::App::headless(dirs, crate::settings::Settings::default());
+        crate::demo::populate(&mut app);
+        crate::demo::photos::photo_history(&mut app, 40);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let loader = Arc::new(Endless::default());
+        ctx.add_texture_loader(loader.clone());
+        let mut seen = std::collections::BTreeSet::new();
+        let mut most = 0;
+        for pass in 0..60 {
+            let mut events = Vec::new();
+            if pass > 5 {
+                events.push(egui::Event::PointerMoved(egui::pos2(760.0, 400.0)));
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 600.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+            let decoding = loader.0.lock().unwrap();
+            seen.extend(decoding.iter().cloned());
+            most = most.max(decoding.len());
+        }
+        assert_eq!(seen.len(), 40, "the scroll passes every photo");
+        assert!(most <= 16, "{most} photos decoding at once");
     }
 }
