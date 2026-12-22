@@ -1320,11 +1320,19 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
                         {
                             correction = Some(*y - top);
                         }
+                        // Lay a downloaded photo out a viewport ahead, so one
+                        // that `photo_memory` dropped is decoded before it shows.
+                        let margin = match &message.content {
+                            Content::Image { media, .. } if media.path.is_some() => {
+                                viewport.height().max(200.0)
+                            }
+                            _ => 100.0,
+                        };
                         let offscreen = !full_layout
                             && view.anchor != Some(message.id.as_str())
                             && cached.is_some_and(|height| {
-                                top + height < viewport.top() - 100.0
-                                    || top > viewport.bottom() + 100.0
+                                top + height < viewport.top() - margin
+                                    || top > viewport.bottom() + margin
                             });
                         let skip =
                             offscreen && (!selecting || heights.selection(&message.id).is_some());
@@ -3069,7 +3077,9 @@ pub(crate) fn forget_cached_messages(
             .and_then(|media| media.path.as_deref())
             && !retained_paths.contains(path)
         {
-            ctx.forget_image(&file_uri(path));
+            let uri = file_uri(path);
+            ctx.forget_image(&uri);
+            crate::photo_memory::forgotten(ctx, &uri);
             ctx.forget_image(&crate::video_poster::uri(path));
             ctx.forget_image(&crate::sticker_still::uri(path));
             ctx.data_mut(|data| data.remove::<Vec2>(decoded_size_id(path)));
@@ -3280,6 +3290,11 @@ fn picture(
                     ui.ctx().data_mut(|data| {
                         data.insert_temp(decoded_size_id(path), texture.size);
                     });
+                }
+                if sticker.is_none()
+                    && let Some(uri) = image.uri()
+                {
+                    crate::photo_memory::drawn(ui.ctx(), path, uri, texture.size);
                 }
                 let size = fit_texture(texture.size, sticker.is_some(), max_width, max_height);
                 let response = ui.add(

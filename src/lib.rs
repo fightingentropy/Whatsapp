@@ -24,6 +24,7 @@ pub mod model;
 pub mod notify;
 pub mod open_policy;
 pub mod paths;
+pub mod photo_memory;
 pub mod qr;
 pub mod renderer;
 pub mod settings;

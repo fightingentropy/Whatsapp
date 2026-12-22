@@ -45,6 +45,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // The conversation cache retains the open preview path.
     let image = egui::Image::new(super::conversation::file_uri(preview.path()));
     let poll = image.load_for_size(ctx, limit);
+    if let (Ok(egui::load::TexturePoll::Ready { texture }), Some(uri)) = (&poll, image.uri()) {
+        // The chat may scroll away behind the open preview.
+        crate::photo_memory::drawn(ctx, preview.path(), uri, texture.size);
+    }
     // The panel wraps the picture, so a fitted image has no empty bands
     // beside or below it; zooming grows the panel up to the limit.
     let canvas = match &poll {
