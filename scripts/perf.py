@@ -86,11 +86,15 @@ def start(binary, home, *arguments):
         )
 
 
-def in_front(pid):
-    """Whether macOS says this process owns the front window."""
+def front(detail):
+    """What macOS says about the app in front: its "name" or "pid"."""
     def ask(*arguments):
         return subprocess.run(["/usr/bin/lsappinfo", *arguments], capture_output=True, text=True).stdout
-    return f"pid = {pid} " in ask("info", "-only", "pid", ask("front").strip())
+    return ask("info", "-only", detail, ask("front").strip())
+
+
+def in_front(pid):
+    return f"pid = {pid} " in front("pid")
 
 
 def watch(process, home, settle, seconds):
@@ -99,11 +103,11 @@ def watch(process, home, settle, seconds):
         return (home / "log").read_bytes().count(b"request_redraw for")
     try:
         time.sleep(settle)
-        front = in_front(process.pid)
+        seen = in_front(process.pid)
         first, drawn, began = usage(process.pid), redraws(), time.monotonic()
         time.sleep(seconds)
         last, drawn, seconds = usage(process.pid), redraws() - drawn, time.monotonic() - began
-        front = front and in_front(process.pid)
+        seen = seen and in_front(process.pid)
     finally:
         process.send_signal(signal.SIGKILL)
         process.wait()
@@ -114,7 +118,7 @@ def watch(process, home, settle, seconds):
         "power mW": (after["energy mJ"] - before["energy mJ"]) / seconds,
         "footprint MiB": last.phys_footprint / MIB,
     }
-    return before, rates if front else dict.fromkeys(rates)
+    return before, rates if seen else dict.fromkeys(rates)
 
 
 def finished(process, limit):
@@ -151,13 +155,14 @@ def photos(binary, home):
                     "--demo-benchmark-scroll")
     result = totals(finished(process, 60))
     frames = json.loads(report.read_text())
-    if not frames["first_scroll_offset"] - frames["last_scroll_offset"] > 5000:
-        raise RuntimeError("the photo chat did not scroll")
-    return result | {
+    result |= {
         "start to first frame ms": frames["first_ui_frame_ms"],
         "frame CPU ms, median": frames["cpu_frame_ms"]["median"],
         "frame CPU ms, 95th percentile": frames["cpu_frame_ms"]["p95"],
     }
+    # A window that is covered draws too few frames to scroll the whole way.
+    scrolled = frames["first_scroll_offset"] - frames["last_scroll_offset"] > 5000
+    return result if scrolled else dict.fromkeys(result)
 
 
 def launch(binary, home):
@@ -191,6 +196,8 @@ def main():
     options = parser.parse_args()
     if sys.platform != "darwin" or options.runs < 1:
         parser.error("requires macOS and at least one run")
+    if "loginwindow" in front("name"):
+        parser.exit(1, "The screen is locked, so no window can be measured. Unlock it first.\n")
     binary = options.binary
     if binary is None:
         environment = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target")))
@@ -222,7 +229,7 @@ def main():
             cells = []
             for build in builds:
                 values = [row[metric] for row in samples[build] if row[metric] is not None]
-                cell = f"{statistics.median(values):.4g} ± {spread(values):.2g}" if values else "not in front"
+                cell = f"{statistics.median(values):.4g} ± {spread(values):.2g}" if values else "not in view"
                 cells.append(cell + (f" ({len(values)})" if 0 < len(values) < options.runs else ""))
             print(f"{metric:32}" + "".join(f"{cell:>22}" for cell in cells))
 

@@ -13,7 +13,7 @@ no account. "Before" is commit `ac618d8`, which adds only the photo demo page.
 
 To make OLD, check out `ac618d8` elsewhere and run
 `cargo build --release --locked --features demo --bin whatsapp`. Windows open on
-screen; leave them in front. A window behind another app has no blinking caret
+screen, which must be unlocked; leave them in front. A window behind another app has no blinking caret
 and does far less, so the script leaves those readings out and says so.
 
 Counted without a window:
