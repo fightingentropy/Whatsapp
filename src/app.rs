@@ -164,6 +164,36 @@ pub(crate) struct SearchResults {
     pub contacts: Vec<ChatId>,
 }
 
+/// A preview or pending play belongs to the exact post the user clicked.
+/// Editing a text message can replace the link without changing the row ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoTarget {
+    pub chat: ChatId,
+    pub message: String,
+    pub link: Option<String>,
+}
+
+impl VideoTarget {
+    fn row<'a>(&self, app: &'a App) -> Option<&'a Message> {
+        if app.open_chat.as_ref() != Some(&self.chat) {
+            return None;
+        }
+        let row = app.conversations.get(&self.chat)?.message(&self.message)?;
+        let valid = match &self.link {
+            Some(link) => {
+                app.tiktok_link(row).as_ref() == Some(link)
+                    && !app
+                        .tiktok
+                        .get(link)?
+                        .clip()
+                        .is_some_and(crate::tiktok::Clip::is_photos)
+            }
+            None => matches!(row.content, Content::Video { gif: false, .. }),
+        };
+        valid.then_some(row)
+    }
+}
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -249,12 +279,12 @@ pub struct App {
     pub player: Player,
     /// At most one native video, independent of the looping GIF cache.
     pub video: crate::video::Player,
-    /// A video or TikTok link to play once its download arrives.
-    video_to_play: Option<(ChatId, String)>,
+    /// An attachment or linked video to play once its download arrives.
+    video_to_play: Option<VideoTarget>,
     /// TikTok and Facebook links seen in chats, keyed by canonical link.
     pub tiktok: HashMap<String, crate::tiktok::Load>,
     /// Expanded presentation of the same in-chat player, including downloads.
-    pub video_preview: Option<(ChatId, String)>,
+    pub video_preview: Option<VideoTarget>,
     /// Active voice recorder.
     pub recording: Option<Recorder>,
     /// Downloaded image in the native preview.
@@ -2423,9 +2453,9 @@ impl App {
             }
             Action::ClearPending => self.pending.clear(),
             Action::PlayVoice { message, path } => self.play_voice(message, path),
-            Action::PlayVideo { chat, message } => self.play_video(chat, message, false),
+            Action::PlayVideo { chat, message } => self.play_video(chat, message, None, false),
             Action::PreviewVideo { chat, message } => {
-                self.play_video(chat, message, true);
+                self.play_video(chat, message, None, true);
                 if self.video_preview.is_some() {
                     // Protect the draft before egui first lays out the modal.
                     ctx.memory_mut(|memory| {
@@ -2478,7 +2508,7 @@ impl App {
                 chat,
                 message,
                 link,
-            } => self.play_tiktok(chat, message, link),
+            } => self.play_video(chat, message, Some(&link), false),
             Action::SeekVoice {
                 message,
                 path,
@@ -3059,26 +3089,68 @@ impl App {
         true
     }
 
-    fn play_video(&mut self, chat: ChatId, message: String, expand: bool) {
+    fn play_video(
+        &mut self,
+        chat: ChatId,
+        message: String,
+        expected_link: Option<&str>,
+        expand: bool,
+    ) {
+        use crate::tiktok::Load;
         if !self.may_play_video(&chat) {
             return;
         }
-        let Some(Content::Video {
-            media, gif: false, ..
-        }) = self
+        let Some(row) = self
             .conversations
             .get(&chat)
-            .and_then(|conversation| conversation.message(&message))
-            .map(|row| &row.content)
+            .and_then(|c| c.message(&message))
         else {
             return;
         };
+        let link = self.tiktok_link(row);
+        if expected_link.is_some() && link.as_deref() != expected_link {
+            return;
+        }
+        let (path, downloading) = if let Some(link) = &link {
+            let load = self.tiktok.get(link);
+            let downloading = matches!(load, Some(Load::Fetching { video: true, .. }));
+            // Photo posts keep their own paging and image viewer.
+            if let Some(clip) = load.and_then(Load::clip).filter(|clip| clip.is_photos()) {
+                if !expand
+                    && !downloading
+                    && (!clip.complete() || clip.photos.iter().any(|path| !path.is_file()))
+                {
+                    self.request_tiktok(link.clone(), true);
+                }
+                return;
+            }
+            let path = match load {
+                Some(Load::Ready(clip)) => clip.video.clone().filter(|path| path.is_file()),
+                _ => None,
+            };
+            (path, downloading)
+        } else if let Content::Video {
+            media, gif: false, ..
+        } = &row.content
+        {
+            (
+                media.path.clone(),
+                matches!(media.state, MediaState::Downloading),
+            )
+        } else {
+            return;
+        };
+        let target = VideoTarget {
+            chat,
+            message,
+            link,
+        };
         if expand {
-            self.video_preview = Some((chat.clone(), message.clone()));
+            self.video_preview = Some(target.clone());
             self.picker = None;
             self.focus_composer = false;
         }
-        if let Some(path) = media.path.clone() {
+        if let Some(path) = path {
             self.video_to_play = None;
             self.player.stop();
             // The first click may have paused this player. Resume it when
@@ -3086,21 +3158,27 @@ impl App {
             if expand
                 && self
                     .video
-                    .for_message(&chat, &message)
+                    .for_message(&target.chat, &target.message)
                     .is_some_and(|active| active.path == path && active.is_playing())
             {
                 return;
             }
-            if let Err(error) = self.video.toggle(&chat, &message, &path) {
+            if let Err(error) = self.video.toggle(&target.chat, &target.message, &path) {
                 self.toast_error(error);
             }
         } else {
-            let downloading = matches!(media.state, MediaState::Downloading);
             self.video.stop();
-            self.video_to_play = Some((chat.clone(), message.clone()));
             if !downloading {
-                self.actions.push(Action::Download { chat, message });
+                if let Some(link) = &target.link {
+                    self.request_tiktok(link.clone(), true);
+                } else {
+                    self.actions.push(Action::Download {
+                        chat: target.chat.clone(),
+                        message: target.message.clone(),
+                    });
+                }
             }
+            self.video_to_play = Some(target);
         }
     }
 
@@ -3117,11 +3195,11 @@ impl App {
 
     fn request_tiktok(&mut self, link: String, video: bool) {
         // Keep showing what an earlier fetch found while this one runs.
-        let known = match self.tiktok.get(&link) {
-            Some(crate::tiktok::Load::Ready(clip)) => Some(clip.clone()),
-            Some(crate::tiktok::Load::Fetching { known, .. }) => known.clone(),
-            _ => None,
-        };
+        let known = self
+            .tiktok
+            .get(&link)
+            .and_then(crate::tiktok::Load::clip)
+            .cloned();
         self.tiktok
             .insert(link.clone(), crate::tiktok::Load::Fetching { video, known });
         self.backend.send(Command::FetchTikTok {
@@ -3129,51 +3207,6 @@ impl App {
             video,
             background: false,
         });
-    }
-
-    fn play_tiktok(&mut self, chat: ChatId, message: String, link: String) {
-        if !self.may_play_video(&chat) {
-            return;
-        }
-        let row = self
-            .conversations
-            .get(&chat)
-            .and_then(|conversation| conversation.message(&message));
-        if row.and_then(|row| self.tiktok_link(row)).as_ref() != Some(&link) {
-            return;
-        }
-        // A photo post has nothing to play: a click fetches its pictures.
-        if let Some(crate::tiktok::Load::Ready(clip)) = self.tiktok.get(&link)
-            && clip.is_photos()
-        {
-            if !clip.complete() || clip.photos.iter().any(|path| !path.is_file()) {
-                self.request_tiktok(link, true);
-            }
-            return;
-        }
-        let downloaded = match self.tiktok.get(&link) {
-            Some(crate::tiktok::Load::Ready(clip)) => {
-                clip.video.clone().filter(|path| path.is_file())
-            }
-            _ => None,
-        };
-        if let Some(path) = downloaded {
-            self.video_to_play = None;
-            self.player.stop();
-            if let Err(error) = self.video.toggle(&chat, &message, &path) {
-                self.toast_error(error);
-            }
-            return;
-        }
-        let downloading = matches!(
-            self.tiktok.get(&link),
-            Some(crate::tiktok::Load::Fetching { video: true, .. })
-        );
-        self.video.stop();
-        self.video_to_play = Some((chat, message));
-        if !downloading {
-            self.request_tiktok(link, true);
-        }
     }
 
     fn tick_video(&mut self, ctx: &egui::Context) {
@@ -3189,46 +3222,42 @@ impl App {
             self.video_to_play = None;
             self.video_preview = None;
         }
-        if let Some((chat, message)) = &self.video_preview {
-            let valid = self.open_chat.as_ref() == Some(chat)
-                && self
-                    .conversations
-                    .get(chat)
-                    .and_then(|conversation| conversation.message(message))
-                    .is_some_and(|row| matches!(row.content, Content::Video { gif: false, .. }));
-            if !valid {
-                self.stop_video();
-                return;
-            }
+        if self
+            .video_preview
+            .as_ref()
+            .is_some_and(|target| target.row(self).is_none())
+        {
+            self.stop_video();
+            return;
         }
-        if let Some((chat, message)) = self.video_to_play.clone() {
-            let row = self
-                .conversations
-                .get(&chat)
-                .and_then(|conversation| conversation.message(&message));
-            let link = row.and_then(|row| self.tiktok_link(row));
-            let media = row.and_then(|row| row.content.media());
-            if let Some(link) = link {
-                match self.tiktok.get(&link) {
-                    Some(crate::tiktok::Load::Fetching { video: true, .. })
-                        if self.open_chat.as_ref() == Some(&chat) => {}
+        if let Some(target) = self.video_to_play.take()
+            && let Some(row) = target.row(self)
+        {
+            if let Some(link) = &target.link {
+                match self.tiktok.get(link) {
+                    Some(crate::tiktok::Load::Fetching { video: true, .. }) => {
+                        self.video_to_play = Some(target);
+                    }
                     Some(crate::tiktok::Load::Ready(clip)) if clip.video.is_some() => {
-                        self.video_to_play = None;
                         self.actions.push(Action::PlayTikTok {
-                            chat,
-                            message,
-                            link,
+                            chat: target.chat,
+                            message: target.message,
+                            link: link.clone(),
                         });
                     }
-                    _ => self.video_to_play = None,
+                    _ => {}
                 }
-            } else if self.open_chat.as_ref() != Some(&chat)
-                || media.is_none_or(|media| matches!(media.state, MediaState::Failed(_)))
+            } else if let Some(media) = row.content.media()
+                && !matches!(media.state, MediaState::Failed(_))
             {
-                self.video_to_play = None;
-            } else if media.is_some_and(|media| media.path.is_some()) {
-                self.video_to_play = None;
-                self.actions.push(Action::PlayVideo { chat, message });
+                if media.path.is_some() {
+                    self.actions.push(Action::PlayVideo {
+                        chat: target.chat,
+                        message: target.message,
+                    });
+                } else {
+                    self.video_to_play = Some(target);
+                }
             }
         }
         if let Some(active) = self.video.active() {
@@ -4766,6 +4795,66 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_preview_shares_the_download_and_stays_bound_to_the_clicked_post() {
+        let ctx = egui::Context::default();
+        let (mut app, _events) = app_with_tiktok();
+        let preview = Action::PreviewVideo {
+            chat: "fixture".into(),
+            message: "link".into(),
+        };
+        app.apply(
+            Action::PlayTikTok {
+                chat: "fixture".into(),
+                message: "link".into(),
+                link: TIKTOK.into(),
+            },
+            &ctx,
+        );
+        app.apply(preview.clone(), &ctx);
+        app.tick_video(&ctx);
+        assert_eq!(tiktok_fetches(&app), [(TIKTOK.to_owned(), true)]);
+        assert!(app.video_preview.is_some() && app.video_to_play.is_some());
+        app.apply(Action::CloseVideoPreview, &ctx);
+        assert!(app.video_preview.is_none() && app.video_to_play.is_none());
+
+        app.apply(preview.clone(), &ctx);
+        let other = "https://vm.tiktok.com/Other/";
+        app.conversations
+            .get_mut("fixture")
+            .unwrap()
+            .message_mut("link")
+            .unwrap()
+            .content = Content::Text {
+            text: other.into(),
+            preview: None,
+        };
+        app.tiktok.insert(
+            other.into(),
+            crate::tiktok::Load::Fetching {
+                video: true,
+                known: None,
+            },
+        );
+        app.tick_video(&ctx);
+        assert!(app.video_preview.is_none() && app.video_to_play.is_none());
+
+        // A short link can turn out to be a photo post after the double-click.
+        app.apply(preview.clone(), &ctx);
+        assert!(app.video_preview.is_some());
+        app.tiktok.insert(
+            other.into(),
+            crate::tiktok::Load::Ready(crate::tiktok::Clip {
+                photo_sizes: vec![[360, 640]],
+                ..Default::default()
+            }),
+        );
+        app.tick_video(&ctx);
+        app.apply(preview, &ctx);
+        assert!(app.video_preview.is_none() && app.video_to_play.is_none());
+        assert!(app.actions.is_empty() && tiktok_fetches(&app).is_empty());
+    }
+
+    #[test]
     fn a_failed_tiktok_or_switching_it_off_cancels_pending_playback() {
         for switch_off in [false, true] {
             let (mut app, events) = app_with_tiktok();
@@ -4931,7 +5020,14 @@ mod tests {
         );
         app.apply_actions(&ctx);
         assert!(commands.try_recv().is_err());
-        assert_eq!(app.video_preview, Some(("fixture".into(), "video".into())));
+        assert_eq!(
+            app.video_preview,
+            Some(VideoTarget {
+                chat: "fixture".into(),
+                message: "video".into(),
+                link: None
+            })
+        );
         app.apply(Action::CloseVideoPreview, &ctx);
         assert!(app.video_preview.is_none() && app.video_to_play.is_none());
         app.conversations

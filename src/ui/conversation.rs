@@ -3724,15 +3724,7 @@ fn tiktok_player(
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let id = bubble_id(&message.chat, &message.id);
     let load = view.tiktok.get(link);
-    let clip = match load {
-        Some(
-            Load::Ready(clip)
-            | Load::Fetching {
-                known: Some(clip), ..
-            },
-        ) => Some(clip),
-        _ => None,
-    };
+    let clip = load.and_then(Load::clip);
     let fetching_media = matches!(load, Some(Load::Fetching { video: true, .. }));
     let photos = clip.filter(|clip| clip.is_photos());
     let count = photos.map_or(0, |clip| clip.photo_sizes.len());
@@ -4111,14 +4103,20 @@ fn tiktok_player(
                 "Load photos"
             }
         } else if playing {
-            "Pause"
+            "Pause · double-click to enlarge"
         } else {
-            "Play here"
+            "Play here · double-click to enlarge"
         });
     if turn.is_none() && !handled && response.clicked() {
-        match full_photo {
-            Some(path) if failed.is_none() => actions.push(Action::PreviewImage(path.clone())),
-            _ => actions.push(play),
+        if photos.is_none() && response.double_clicked() {
+            actions.push(Action::PreviewVideo {
+                chat: message.chat.clone(),
+                message: message.id.clone(),
+            });
+        } else if let Some(path) = full_photo.filter(|_| failed.is_none()) {
+            actions.push(Action::PreviewImage(path.clone()));
+        } else {
+            actions.push(play);
         }
     }
     if let Some(step) = turn {

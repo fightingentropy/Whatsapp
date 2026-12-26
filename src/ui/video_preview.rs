@@ -6,12 +6,14 @@ use super::widgets;
 use crate::app::App;
 use crate::model::{Action, Content, MediaState, Message};
 use crate::theme::{self, Icon, Palette};
+use crate::tiktok::Load;
 use crate::video::{Playback, State};
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
-    let Some((chat, message)) = &app.video_preview else {
+    let Some(target) = &app.video_preview else {
         return;
     };
+    let (chat, message) = (&target.chat, &target.message);
     let Some(row) = app
         .conversations
         .get(chat)
@@ -19,29 +21,51 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     else {
         return;
     };
-    let Content::Video {
+    let palette = &app.palette;
+    let active = app.video.for_message(chat, message);
+    let playing = active.is_some_and(Playback::is_playing);
+    let mut loading = playing && active.is_some_and(|active| active.state == State::Loading);
+    let mut failed = active.is_some_and(|active| active.state == State::Failed);
+    // The bubble's shape is fixed by the URL. Prefer the clip's dimensions
+    // until the native player can report the rotated track size.
+    let (dimensions, seconds, cover) = if let Some(link) = &target.link {
+        let load = app.tiktok.get(link);
+        loading |= matches!(load, Some(Load::Fetching { .. }));
+        failed |= matches!(load, Some(Load::Failed(_)));
+        let clip = load.and_then(Load::clip);
+        let dimensions = match clip {
+            Some(clip) if clip.width > 0 && clip.height > 0 => {
+                vec2(clip.width as f32, clip.height as f32)
+            }
+            _ if crate::tiktok::portrait(link) => vec2(9.0, 16.0),
+            _ => vec2(16.0, 9.0),
+        };
+        (
+            dimensions,
+            clip.map(|clip| clip.seconds),
+            clip.and_then(|clip| clip.cover.as_deref()),
+        )
+    } else if let Content::Video {
         media,
         gif: false,
         seconds,
         ..
     } = &row.content
-    else {
-        return;
-    };
-    let palette = &app.palette;
-    let active = app.video.for_message(chat, message);
-    let playing = active.is_some_and(Playback::is_playing);
-    let loading = matches!(media.state, MediaState::Downloading)
-        || active.is_some_and(|active| active.state == State::Loading && active.is_playing());
-    let failed = matches!(media.state, MediaState::Failed(_))
-        || active.is_some_and(|active| active.state == State::Failed);
-    let mut actions = Vec::new();
-    let source = active.and_then(Playback::display_size).unwrap_or_else(|| {
-        vec2(
+    {
+        loading |= matches!(media.state, MediaState::Downloading);
+        failed |= matches!(media.state, MediaState::Failed(_));
+        let dimensions = vec2(
             media.width.filter(|width| *width > 0).unwrap_or(16) as f32,
             media.height.filter(|height| *height > 0).unwrap_or(9) as f32,
-        )
-    });
+        );
+        (dimensions, *seconds, None)
+    } else {
+        return;
+    };
+    let mut actions = Vec::new();
+    let source = active
+        .and_then(Playback::display_size)
+        .unwrap_or(dimensions);
     let available = (ctx.content_rect().size() - Vec2::splat(48.0)).max(Vec2::splat(1.0));
     let size = source * (available.x / source.x).min(available.y / source.y);
     let id = egui::Id::new("video-preview");
@@ -64,7 +88,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
             if let Some(active) = active.filter(|active| active.texture.is_some()) {
                 active.paint(ui.painter(), rect);
-            } else {
+            } else if let Some(path) = cover {
+                egui::Image::new(super::conversation::file_uri(path)).paint_at(ui, rect);
+            } else if target.link.is_none() {
                 super::conversation::paint_video_poster(ui, row, rect, 0.0);
             }
             if !playing || loading {
@@ -136,7 +162,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         &overlay_palette,
                         active,
                         row,
-                        *seconds,
+                        seconds,
                         Action::PlayVideo {
                             chat: chat.clone(),
                             message: message.clone(),

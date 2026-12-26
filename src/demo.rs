@@ -1232,11 +1232,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.open_chat = Some(chat.into());
                 app.scroll_to_bottom = true;
             }
-            "facebook" | "facebook-video" => {
+            "facebook" | "facebook-video" | "facebook-preview" | "facebook-video-preview" => {
                 // A Facebook reel (portrait) or video (landscape) already in the
                 // cache, playable offline from the fixtures.
                 let chat = SAMPLES[0].id;
-                let reel = part == "facebook";
+                let reel = !part.starts_with("facebook-video");
                 let (link, fixture, width, height, author, caption): (_, &[u8], _, _, _, _) =
                     if reel {
                         (
@@ -1291,6 +1291,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
                 app.open_chat = Some(chat.into());
                 app.scroll_to_bottom = true;
+                if part.ends_with("-preview") {
+                    app.actions.push(crate::model::Action::PreviewVideo {
+                        chat: chat.into(),
+                        message: "demo-facebook".into(),
+                    });
+                }
             }
             "voice" => {
                 // Use a valid clip for playback tests.
@@ -1631,6 +1637,8 @@ mod tests {
             "tiktok-photos",
             "facebook",
             "facebook-video",
+            "facebook-preview",
+            "facebook-video-preview",
             "recording",
             "gifs",
             "gifs-badkey",
@@ -1925,6 +1933,65 @@ mod tests {
                     "{page}: the Facebook badge opens the post"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn double_click_enlarges_linked_videos_while_they_download() {
+        for (page, message) in [
+            ("facebook-video", "demo-facebook"),
+            ("facebook", "demo-facebook"),
+            ("tiktok", "demo-tiktok"),
+        ] {
+            let (_dir, mut app, ctx) = attached();
+            apply_flags(&mut app, Some(page));
+            let chat = SAMPLES[0].id;
+            let link = app
+                .tiktok_link(app.conversations[chat].message(message).unwrap())
+                .unwrap();
+            let crate::tiktok::Load::Ready(clip) = app.tiktok.get_mut(&link).unwrap() else {
+                panic!("expected a cached post");
+            };
+            clip.video = None;
+            // Even landscape Facebook cards can contain a portrait video.
+            (clip.width, clip.height) = (360, 640);
+            render(&mut app, &ctx);
+            let rect = ctx
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(
+                        crate::ui::conversation::bubble_id(chat, message).with("tiktok"),
+                    )
+                })
+                .unwrap();
+            let pos = rect.center();
+            frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+            for double in [false, true] {
+                for pressed in [true, false] {
+                    frame_with(
+                        &mut app,
+                        &ctx,
+                        vec![egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                }
+                assert_eq!(app.video_preview.is_some(), double, "{page}");
+            }
+            render(&mut app, &ctx);
+            let canvas = ctx
+                .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("video-preview-canvas")))
+                .unwrap();
+            assert!(canvas.height() > rect.height());
+            assert!((canvas.aspect_ratio() - 9.0 / 16.0).abs() < 0.005);
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+            );
+            assert!(app.video_preview.is_none());
         }
     }
 

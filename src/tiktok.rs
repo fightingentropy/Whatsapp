@@ -174,6 +174,17 @@ pub enum Load {
     Failed(String),
 }
 
+impl Load {
+    /// Keep the cover and dimensions available while the full post downloads.
+    pub fn clip(&self) -> Option<&Clip> {
+        match self {
+            Self::Ready(clip) => Some(clip),
+            Self::Fetching { known, .. } => known.as_ref(),
+            Self::Failed(_) => None,
+        }
+    }
+}
+
 /// The first TikTok video or photo-post link in `text`, in a canonical form that
 /// is also its cache key. Only TikTok's own hosts and post/short-link paths are
 /// accepted. A photo post is named by its `/video/` address, the one TikTok's

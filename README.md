@@ -202,8 +202,9 @@ See [PERFORMANCE.md](PERFORMANCE.md) for measurements, remaining costs and valid
   runs off the UI thread and rejects images above 16 megapixels or an 8,192-pixel edge.
   Escape closes the preview; typing and paste cannot alter the draft behind it.
   Videos play inside their message bubble with play/pause, seeking and mute.
-  Double-click a video to enlarge it inside the app, keeping its playback position
-  and sound. The viewer fits the video's aspect ratio, with no surrounding panel;
+  Double-click the picture of a video, including a Facebook or TikTok clip, to
+  enlarge it inside the app without losing your place or changing the sound.
+  The viewer fits the video's aspect ratio, with no surrounding panel;
   controls sit over the picture and hide during playback until you move the pointer.
   Space plays or pauses; Escape, a click outside, or the close button returns to the chat.
   Clicking Play downloads the video if needed and starts it when ready; automatic
@@ -356,7 +357,8 @@ to try the same synthetic clips in the chat. `video-preview` and
 `--demo-page tiktok` shows a TikTok link with the portrait clip already cached,
 `tiktok-photos` a two-picture photo post; `tiktok-loading` and `tiktok-failed`
 show the other states. `facebook` shows a cached Facebook reel and
-`facebook-video` a landscape Facebook video. None use the network.
+`facebook-video` a landscape Facebook video. Use `facebook-preview` or
+`facebook-video-preview` to open either in the larger player. None use the network.
 
 For a local test DMG:
 

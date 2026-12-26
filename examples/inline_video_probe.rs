@@ -99,14 +99,15 @@ fn overlay_controls(app: &mut whatsapp::app::App, ctx: &egui::Context) {
     );
 }
 
-fn expanded_playback(ctx: &egui::Context) {
+fn expanded_playback(ctx: &egui::Context, page: &str, message: &str) {
     use whatsapp::{app::App, model::Action, paths::AppDirs, settings::Settings};
     let root = tempfile::tempdir().unwrap();
     let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
     whatsapp::demo::populate(&mut app);
-    whatsapp::demo::apply_flags(&mut app, Some("inline-video"));
+    whatsapp::demo::apply_flags(&mut app, Some(page));
     let chat = app.open_chat.clone().unwrap();
-    let message = "demo-inline-video".to_owned();
+    let message = message.to_owned();
+    let link = app.tiktok_link(app.conversations[&chat].message(&message).unwrap());
     apply(
         &mut app,
         ctx,
@@ -146,7 +147,10 @@ fn expanded_playback(ctx: &egui::Context) {
     // texture, audio and mute state. Expanding an already playing clip is idempotent.
     for _ in 0..2 {
         apply(&mut app, ctx, preview.clone());
-        assert_eq!(app.video_preview, Some((chat.clone(), message.clone())));
+        let target = app.video_preview.as_ref().unwrap();
+        assert_eq!(target.chat, chat);
+        assert_eq!(target.message, message);
+        assert_eq!(target.link, link);
         let active = app.video.active().unwrap();
         assert!(active.is_playing() && active.has_audio && active.muted);
         assert!((active.position - 3.0).abs() < 0.2);
@@ -401,7 +405,8 @@ fn main() {
         player.active().unwrap().state == State::Failed
     });
     player.stop();
-    expanded_playback(&ctx);
+    expanded_playback(&ctx, "inline-video", "demo-inline-video");
+    expanded_playback(&egui::Context::default(), "facebook-video", "demo-facebook");
     local_posters();
     println!(
         "PASS: decoded color frames, enabled audio track, pause, forward/backward seek, mute, end/replay, portrait rotation, clip switching, cancelled loads, bounded textures, expanded playback continuity, sharp posters painted before playback and invalid-media failure"
