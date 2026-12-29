@@ -142,10 +142,15 @@ def main():
         binary = home/"whatsapp"
         shutil.copy2(source,binary)
         fixture = "libwhatsapp_fixture_release.dylib" if args.optimized else "libwhatsapp_fixture.dylib"
-        shutil.copy2(ROOT/"dist"/fixture,home/"libwhatsapp_fixture.dylib")
+        copies = [binary]
+        # A headless regression must fail if a query tries to load either
+        # Rust library. Both are deliberately absent for --agent-only.
+        if not args.agent_only:
+            copies.append(home/"libwhatsapp_fixture.dylib")
+            shutil.copy2(ROOT/"dist"/fixture,copies[-1])
         # Only the throwaway copies are ad hoc signed. The installed or
         # packaged binary keeps its signature and library validation policy.
-        for copy in [home/"libwhatsapp_fixture.dylib", binary]:
+        for copy in copies:
             subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", copy],
                            check=True, capture_output=True, env=env, cwd=home)
         archive_test(binary,home,env)

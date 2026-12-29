@@ -1,0 +1,120 @@
+namespace whatsapp
+
+// Parse the headless arguments after the outer executable and desktop flags.
+// Only argument indices cross back. Store the data directory exactly as given,
+// including --data-dir=PATH and the more specific subcommand override.
+// A zero result delegates invalid syntax, help and suggestions to Clap.
+@export("desk_agent_command")
+pub fn archive_command(src:[u8],mut chosen:[u64])->u64{
+    if chosen.len!=4{return 0}
+    let .Ok(words)=try std.json.decode_bytes<Vec<str>>(src) else{return 0}
+    let n=words.len()
+    let at=0u64
+    let positional=false
+    let scoped=false
+    let cmd=""
+    while at<n{
+        let .Ok(word)=try words.get(at) else{return 0}
+        at+=1
+        if !positional&&word=="--"&&cmd!=""{
+            positional=true
+            continue
+        }
+        if !positional&&(word=="--data-dir"||std.text.starts_with(word,"--data-dir=")){
+            if scoped{return 0}
+            scoped=true
+            if word=="--data-dir"{
+                if at==n{return 0}
+                let .Ok(value)=try words.get(at) else{return 0}
+                if value==""||(value!="-"&&std.text.starts_with(value,"-")){return 0}
+                at+=1
+                chosen[1]=0
+            }else{
+                if word.len==11{return 0}
+                chosen[1]=11
+            }
+            chosen[0]=at
+            continue
+        }
+        if !positional&&word!="-"&&std.text.starts_with(word,"-"){return 0}
+        if cmd==""{
+            if word!="status"&&word!="tools"&&word!="mcp"&&word!="call"{return 0}
+            cmd=word
+            scoped=false
+        }else if cmd!="call"{return 0}
+        else if chosen[2]==0{chosen[2]=at}
+        else if chosen[3]==0{chosen[3]=at}
+        else{return 0}
+    }
+    if cmd=="status"||(cmd=="call"&&chosen[2]!=0){return 2}
+    if cmd=="tools"{return 3}
+    if cmd=="mcp"{return 4}
+    0
+}
+
+// The following operations run on the snapshot thread or the synchronous
+// command path. They touch only call-owned slices and allocate no storage.
+@export("desk_agent_cursor")
+pub fn archive_cursor(decode:u64,src:[u8],mut dst:[u8])->u64{
+    let alphabet=std.enc.Base64.UrlNoPad
+    if decode==1{
+        if src.len>4096{return 0}
+        let count:Option<u64> = try std.enc.base64_decode_into(src,alphabet,mut dst)
+        return count ?? 0
+    }
+    if decode!=0||std.enc.base64_encoded_len(src.len,alphabet)>dst.len{return 0}
+    std.enc.base64_encode_into(src,alphabet,mut dst)
+}
+
+// A valid UTF-8 text offset counts Unicode scalar values, not UTF-16 units,
+// bytes or graphemes. Return the byte interval, scalar count and next offset.
+@export("desk_agent_chunk")
+pub fn archive_chunk(src:[u8],offset:u64,limit:u64,mut out:[u64])->u64{
+    if out.len!=4||src.len>8388608||offset>8388608||limit==0||limit>32000{return 0}
+    if !std.bytes.is_valid_utf8(src){return 2}
+    let count=0u64
+    out[0]=src.len
+    out[1]=src.len
+    for i in 0..src.len{
+        if (src[i]&192)==128{continue}
+        if count==offset{out[0]=i}
+        if count==offset+limit{out[1]=i}
+        count+=1
+    }
+    if offset>count{return 0}
+    out[2]=count
+    out[3]=if offset+limit<count{offset+limit}else{0u64}
+    1
+}
+
+fn same_bytes(raw:[u8],word:[u8])->bool{
+    raw.len==word.len&&std.bytes.starts_with(raw,word)
+}
+
+fn snapshot_text(mime:[u8],ext:[u8])->bool{
+    if std.bytes.starts_with(mime,"text/")||same_bytes(mime,"application/json")
+        ||same_bytes(mime,"application/xml")||same_bytes(mime,"application/yaml"){return true}
+    same_bytes(ext,"txt")||same_bytes(ext,"md")||same_bytes(ext,"csv")||same_bytes(ext,"tsv")
+        ||same_bytes(ext,"json")||same_bytes(ext,"xml")||same_bytes(ext,"yaml")||same_bytes(ext,"yml")
+        ||same_bytes(ext,"ics")||same_bytes(ext,"vcf")
+}
+
+// Only the checked descriptor's header, MIME, suffix and length are needed.
+// 0 = local file, 1 = text, 2 = PDF, 3 = oversized PDF, 4..7 = image,
+// 8 = recognized image for which the previous CLI did not ship a decoder.
+@export("desk_agent_kind")
+pub fn archive_kind(size:u64,raw:[u8],mime:[u8],ext:[u8])->u64{
+    if std.bytes.starts_with(raw,"%PDF-")||same_bytes(mime,"application/pdf"){
+        return if size<=33554432{2u64}else{3u64}
+    }
+    if size<=4194304{
+        if raw.len>=8&&raw[0]==137&&std.bytes.starts_with(raw[1..raw.len],"PNG\r\n\x1a\n"){return 4}
+        if raw.len>=3&&raw[0]==255&&raw[1]==216&&raw[2]==255{return 5}
+        if std.bytes.starts_with(raw,"GIF87a")||std.bytes.starts_with(raw,"GIF89a"){return 6}
+        if raw.len>=12&&std.bytes.starts_with(raw,"RIFF")&&same_bytes(raw[8..12],"WEBP"){return 7}
+        if std.bytes.starts_with(raw,"BM")||std.bytes.starts_with(raw,"II*\x00")
+            ||std.bytes.starts_with(raw,"MM\x00*")||std.bytes.starts_with(raw,"\x00\x00\x01\x00"){return 8}
+    }
+    if size<=8388608&&snapshot_text(mime,ext){return 1}
+    0
+}

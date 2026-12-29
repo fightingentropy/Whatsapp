@@ -117,16 +117,6 @@ void desk_project(const uint64_t *words,uintptr_t count){
     @autoreleasepool {core.project(words,count);}
 }
 
-uint64_t desk_receive(uint64_t wait){return core.receive(wait);}
-uint64_t desk_request(uint64_t field,uint8_t *out,uintptr_t cap){
-    return core.request(field,out,cap);
-}
-uint64_t desk_answer(uint64_t operation,const uint8_t *name,uintptr_t n,const uint8_t *args,uintptr_t m,
-                     const uint8_t *pattern,uintptr_t p,const uint8_t *phrase,uintptr_t q){
-    return core.answer(operation,name,n,args,m,pattern,p,phrase,q);
-}
-uint64_t desk_write(const uint8_t *line,uintptr_t n){return core.write(line,n);}
-
 // Dune owns the top-level layout. Place the rich Metal widget beneath its
 // title and beside its search rail. A host-rendered page covers the widget.
 void desk_surface(uint64_t mode,uint64_t header,uint64_t rail){

@@ -3,7 +3,6 @@
 //! one state object and one worker for the entire lifetime of the process.
 //! No protocol types or pairing strings cross the ABI. Text processing uses
 //! borrowed scratch buffers for a single layout or copy operation.
-mod agent;
 mod catalog;
 mod conversation;
 mod events;
@@ -95,7 +94,7 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 132 } else { 131 }
+    if cfg!(feature = "fixture") { 134 } else { 133 }
 }
 
 // Invoked before the host starts AppKit. The read-only archive agent and
@@ -133,8 +132,10 @@ pub extern "C" fn wa_prepare(text: whatsapp::desktop_text::Engine) -> u32 {
         return u32::from(whatsapp::recovery::run().is_err());
     }
     let options = Options::parse();
-    if let Some(command) = options.command {
-        return agent::prepare(command);
+    // Headless reads bypass this library. Clap remains authoritative for
+    // diagnostics. Never turn an unrecognized headless invocation into a GUI.
+    if options.command.is_some() {
+        return 64;
     }
     if demo != cfg!(feature = "fixture") {
         return 64;

@@ -106,6 +106,18 @@ def exercise(binary, home, env, db):
         assert result["resultType"] == "complete" and not result["isError"]
         text, image = result["content"]
         assert json.loads(text["text"]) == result["structuredContent"]
+        assert text["text"] == json.dumps(result["structuredContent"], ensure_ascii=False,
+                                           separators=(",", ":"), sort_keys=True)
+        # Keep the human-readable JSON stable as well as the typed response.
+        for number, (name, args) in enumerate((
+            ("list_chats", {}), ("read_messages", {"chat_id": "old"}),
+            ("get_message", {"chat_id": "old", "message_id": "a"}),
+            ("search_messages", {"query": "pencil"}),
+        ), 20):
+            record = ask(number, "tools/call", name=name, _meta=META, arguments=args)["result"]
+            assert not record["isError"]
+            assert record["content"][0]["text"] == json.dumps(
+                record["structuredContent"], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         assert image["type"] == "image" and image["mimeType"] == "image/png"
         assert base64.b64decode(image["data"], validate=True) == pixel
 
@@ -164,7 +176,8 @@ def exercise(binary, home, env, db):
         for r in replies:
             result = r["result"]
             assert not result["isError"] and result["structuredContent"]["untrusted_content"] is True
-            assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+            assert result["content"][0]["text"] == json.dumps(
+                result["structuredContent"], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     assert db.read_bytes() == before and list(db.parent.iterdir()) == [db]
     assert not list(home.rglob("session.db"))
     print("MCP discovery, inline metadata, schemas, errors, image, cancellation and 70 queued calls passed.",

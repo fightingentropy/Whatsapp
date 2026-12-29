@@ -1,0 +1,98 @@
+namespace whatsapp
+
+// All readers, including live MCP requests and one-shot CLI calls, return the
+// same projection. No filenames, SQL diagnostics or raw SQL fields can be used
+// as the text of an error.
+fn archive_problem(code:str)->str{
+    let description=match code {
+        "invalid_arguments"=>"Check the tool schema, bounds and cursor. Keep filters unchanged when paging.",
+        "unknown_tool"=>"Use agent tools or MCP tools/list to discover the available read-only tools.",
+        "archive_unavailable"=>"No local archive exists. Open Whatsapp and link/sync the account first.",
+        "archive_query_failed"=>"Could not read this archive, or the query exceeded its time budget. Open the current Whatsapp app and retry; narrow broad searches by chat or date.",
+        "chat_not_found"=>"Chat not found in the local archive. Use list_chats to find its ID.",
+        "message_not_found"=>"This message is not in the local archive. A quoted message may not have synced.",
+        "no_attachment"=>"This message has no readable attachment.",
+        "attachment_unavailable"=>"This attachment is not downloaded in this profile. Download it in Whatsapp, then retry. Agent reads never request media or send receipts.",
+        "attachment_unreadable"=>"Could not read this downloaded attachment. It may have been removed or be damaged.",
+        "attachment_too_large"=>"This file exceeds the inline read limit. Use its local path with a document/media tool.",
+        "unsupported_encoding"=>"This file is not UTF-8 text. Use the local file with a document tool.",
+        "pdf_locked"=>"This PDF requires a password; text was not extracted.",
+        "pdf_page_too_large"=>"This PDF page exceeds the 8 MiB text limit. Use the local file with a PDF tool.",
+        _=>return "{\"error\":{\"code\":\"archive_query_failed\",\"message\":\"Could not read this archive.\"}}"
+    }
+    let message=quoted(description)
+    "{\"error\":{\"code\":\"${code}\",\"message\":${message}}}"
+}
+
+// Keep the byte order of the legacy MCP text projection as well as the
+// structured result. Native row keys are sorted. Only the single-object
+// replies need a merge, pages and their attachment metadata stay encoded.
+fn single_result(body:str,observed:str)->str{
+    let .Ok(doc)=try std.json.Doc.parse_bytes(body) else {return archive_problem("archive_query_failed")}
+    let row=doc.root()
+    if !row.is_object()||row.len()==0{return archive_problem("archive_query_failed")}
+    let fields=row.fields()
+    let keys:[str;3]=["observed_at","scope","untrusted_content"]
+    let values:[str;3]=[observed.clone(),"\"local_archive_only\"","true"]
+    let pos=0u64
+    let out=std.text.with_capacity(body.len+128)
+    out.push("{")
+    while fields.next(row) is .Some(field){
+        let key=field.key_str()
+        while pos<3&&keys[pos]<key{
+            if out.len>1{out.push(",")}
+            out.push(quoted(keys[pos]))
+            out.push(":")
+            out.push(values[pos])
+            pos+=1
+        }
+        if pos<3&&keys[pos]==key{return archive_problem("archive_query_failed")}
+        if out.len>1{out.push(",")}
+        out.push(quoted(key))
+        out.push(":")
+        out.push(std.text.from_utf8_lossy(field.value.raw_bytes()))
+    }
+    while pos<3{
+        out.push(",")
+        out.push(quoted(keys[pos]))
+        out.push(":")
+        out.push(values[pos])
+        pos+=1
+    }
+    out.push("}")
+    out
+}
+
+fn archive_result(name:str,failed:bool)->str needs{Archive}{
+    if failed{return archive_problem(archive_field(8))}
+    let observed=quoted(archive_field(9))
+    let end="\"scope\":\"local_archive_only\",\"untrusted_content\":true"
+    let value=archive_field(3)
+    if name=="status"{
+        if value=="null"{return "{\"archive_available\":false,\"hint\":\"Open Whatsapp and link/sync your account first.\",\"observed_at\":${observed},${end}}"}
+        let newest=archive_field(10)
+        let hint="Open Whatsapp for new messages to sync. Only locally archived messages and downloaded attachments are available. Agent reads do not mark chats as read."
+        return "{\"archive_available\":true,\"chat_count\":${value},\"hint\":\"${hint}\",\"history_completeness\":\"unknown\",\"live_connection_status\":\"unknown\",\"newest_message_timestamp\":${newest},\"observed_at\":${observed},${end}}"
+    }
+    if name=="list_chats"{
+        let next=archive_field(10)
+        return "{\"chats\":${value},\"next_cursor\":${next},\"observed_at\":${observed},\"order\":\"newest_activity_first\",${end}}"
+    }
+    if name=="search_messages"||name=="read_messages"{
+        let next=archive_field(10)
+        let chat=archive_field(11)
+        let order=if name=="search_messages"{"newest_first"}else{"chronological_within_page"}
+        return "{\"chat_id\":${chat},\"messages\":${value},\"next_cursor\":${next},\"observed_at\":${observed},\"order\":\"${order}\",\"pagination\":\"next_cursor reads older matching messages in the local archive\",${end}}"
+    }
+    single_result(value,observed)
+}
+
+fn single_read()->u8 needs{Archive}{
+    let name=archive_field(0)
+    if archive_call(name,archive_field(1))!=0{return 1u8}
+    let event=Archive.receive(2)
+    if event!=6&&event!=7{return 1u8}
+    let response=archive_result(name,event==7)
+    if Archive.write(response)!=0||event==7{return 1u8}
+    0u8
+}

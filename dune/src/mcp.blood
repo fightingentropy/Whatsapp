@@ -76,7 +76,7 @@ fn cancel_read(mut state:Mcp,id:str){
     }
 }
 fn tool_result(call:McpCall,failed:bool)->bool needs{Archive}{
-    let value=archive_field(3)
+    let value=archive_result(call.name,failed)
     let text=quoted(value)
     let image=""
     let mime=archive_field(5)
@@ -299,7 +299,7 @@ fn read_frames(mut state:Mcp)->bool needs{Archive}{
 fn serve_mcp()->u8 needs{Archive}{
     let version=quoted(archive_field(6))
     let server="{\"name\":\"whatsapp\",\"version\":${version}}"
-    let state=Mcp{tools:tool_catalog(),server:move server,instructions:quoted(archive_field(7))}
+    let state=Mcp{tools:tool_catalog(),server:move server,instructions:quoted(ARCHIVE_INSTRUCTIONS)}
     if read_frames(mut state){return 0u8}
     let _=Archive.write("")
     1u8

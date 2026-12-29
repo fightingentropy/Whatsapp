@@ -81,7 +81,13 @@ if [[ -n $changed ]]; then
     mv "$stamp.next" "$stamp"
 fi
 # Compare file contents even for edits made in the same second.
-rsync -rtc --delete "$project"/{package.blood,src,native} "$work/whatsapp/"
+rsync -rtc --delete --exclude=/native/AgentVersion.h "$project"/{package.blood,src,native} "$work/whatsapp/"
+version=$(awk -F'"' '/^version = / {print $2; exit}' "$project/core/Cargo.toml")
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Invalid release version."
+header="$work/whatsapp/native/AgentVersion.h"
+[[ ! -L $header ]] || fail "Unexpected version header symlink."
+printf '#define WA_AGENT_VERSION "%s"\n' "$version" | cmp -s - "$header" ||
+    printf '#define WA_AGENT_VERSION "%s"\n' "$version" > "$header"
 if [[ $mode == stage ]]; then printf '%s\n' "$work"; exit 0; fi
 
 export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:$PATH"

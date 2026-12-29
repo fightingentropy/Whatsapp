@@ -119,7 +119,7 @@ def exercise(binary,home,env,db):
                        dict(query="💬"*129),dict(cursor="x"*4097),dict(cursor="!")]),
         ("read_messages",[{},dict(chat_id="old",query="X"),dict(chat_id="old",since=7,before=7)]),
         ("get_message",[dict(chat_id="old",message_id="bad\nid"),dict(chat_id="x"*257,message_id="b")]),
-        ("search_messages",[{},dict(query=" \t"),dict(query="💬"*129),dict(query="a",since="123")]),
+        ("search_messages",[{},dict(query=" \t"),dict(query="\u00a0"),dict(query="\u3000"),dict(query="💬"*129),dict(query="a",since="123")]),
         ("read_attachment",[dict(**doc,page=0),dict(**doc,max_chars=32001),
                             dict(**doc,offset=8388609),dict(**doc,path="other")])
     ]:
