@@ -1,0 +1,100 @@
+namespace whatsapp
+
+// A picker cursor is a Unicode scalar index. Completion ranges are byte
+// offsets into an earlier draft and may be stale by the end of the frame.
+// Only replace a valid range whose trigger and group membership still agree.
+fn draft_boundary(text:[u8],at:u64)->bool{
+    at==text.len||(at<text.len&&(text[at]&192)!=128)
+}
+fn draft_chars(text:[u8])->u64{
+    let count=0u64
+    for byte in text{if (byte&192)!=128{count+=1}}
+    count
+}
+@export("desk_draft")
+pub fn draft(text:[u8],value:[u8],request:[u64],mut result:[u8],mut cursor:[u64])->u64{
+    if request.len!=4||cursor.len!=1{return NONE}
+    let mode=request[0]
+    let start=request[1]
+    let end=request[2]
+    let before=0u64
+    if mode==0{
+        start=0
+        while start<text.len&&before<request[1]{
+            start+=1
+            while start<text.len&&!draft_boundary(text,start){start+=1}
+            before+=1
+        }
+        end=start
+    }else{
+        if start>end||start>=text.len||!draft_boundary(text,start)||!draft_boundary(text,end){return NONE}
+        if mode==1{
+            if text[start]!=58{return NONE}
+        }else if mode==2{
+            if request[3]==0||text[start]!=64{return NONE}
+        }else{return NONE}
+        before=draft_chars(text[0..start])
+    }
+    let extra=if mode==2{2u64}else{0u64}
+    let needed=text.len-(end-start)+value.len+extra
+    if needed>result.len{return NONE}
+    let at=emit_range(text,mut result,0,0,start)
+    if mode==2{result[at]=64;at+=1}
+    at=emit_range(value,mut result,at,0,value.len)
+    if mode==2{result[at]=32;at+=1}
+    cursor[0]=before+draft_chars(value)+extra
+    emit_range(text,mut result,at,end,text.len)
+}
+// Each scalar begins with one class byte. Trailing zeroes keep the same
+// offsets as UTF-8: 1 other, 2 Unicode letter/digit, 3 shortcode symbol,
+// 4 colon, 5 mention, 6 newline. egui supplies a scalar cursor while drafts
+// and the completion actions retain byte positions.
+fn active_query(classes:[u8],start:u64,end:u64,emoji:bool)->bool{
+    if start>=end{return false}
+    if emoji&&classes[start]!=4{return false}
+    let after=start+1
+    if after<end&&classes[after]==0{return false}
+    for i in after..end{
+        let kind=classes[i]
+        if kind==5||kind==6{return false}
+        if emoji&&kind!=0&&kind!=2&&kind!=3{return false}
+    }
+    true
+}
+// state holds the two active trigger positions and their selected rows.
+// An unrelated change resets only the emoji row. Moving the cursor alone
+// can invalidate the range but never opens a new panel.
+@export("desk_completion")
+pub fn completion(classes:[u8],cursor:u64,flags:u32,mut state:[u64])->u32{
+    if state.len!=4{return 0u32}
+    let result=if (flags&48)==16{2u32}else{0u32}
+    let changed=(flags&1)!=0
+    let typed=(flags&6)!=0
+    if state[0]==NONE&&state[1]==NONE&&(!changed||!typed){return result}
+    let remaining=cursor
+    let at=NONE
+    let previous=0u8
+    let end=classes.len
+    for i in 0..classes.len{
+        if classes[i]==0{continue}
+        if remaining==0{end=i;break}
+        if at!=NONE{previous=classes[at]}
+        at=i
+        remaining-=1
+    }
+    if changed{
+        if at!=NONE&&previous!=2&&classes[at]==4&&(flags&2)!=0{
+            state[0]=at
+            state[1]=NONE
+            state[2]=0
+            result=result|1
+        }else if at!=NONE&&previous!=2&&classes[at]==5&&(flags&12)==12{
+            state[0]=NONE
+            state[1]=at
+            state[3]=0
+        }else if state[0]!=NONE{state[2]=0}
+    }
+    if !active_query(classes,state[0],end,true){state[0]=NONE}
+    if !active_query(classes,state[1],end,false){state[1]=NONE}
+    result
+}

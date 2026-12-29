@@ -9,11 +9,39 @@ pub type CopyText =
     extern "C" fn(*const u8, usize, *const u64, usize, *const u8, usize, *mut u8, usize) -> u64;
 pub type Selection = extern "C" fn(u32, *const f32, usize, *mut f32, usize) -> u32;
 
+pub type Suggestions = extern "C" fn(
+    u32,
+    *const u8,
+    usize,
+    *const u64,
+    usize,
+    *const u8,
+    usize,
+    *const u64,
+    usize,
+    *mut u64,
+    usize,
+) -> u64;
+pub type Draft = extern "C" fn(
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *const u64,
+    usize,
+    *mut u8,
+    usize,
+    *mut u64,
+    usize,
+) -> u64;
+
 #[repr(C)]
 pub struct Engine {
     pub markup: Markup,
     pub copy: CopyText,
     pub selection: Selection,
+    pub suggestions: Suggestions,
+    pub draft: Draft,
     pub layout: crate::ui::conversation::host::ConversationLayout,
 }
 static TEXT: OnceLock<Engine> = OnceLock::new();

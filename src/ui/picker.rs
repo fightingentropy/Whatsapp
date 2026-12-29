@@ -17,14 +17,7 @@ const HEIGHT: f32 = 400.0;
 /// Minimum emoji cell width. Columns expand to fill the grid.
 const CELL: f32 = 40.0;
 
-/// An emoji-grid heading or row.
-enum Row {
-    Header(&'static str),
-    Emoji {
-        first: usize,
-        values: Vec<&'static str>,
-    },
-}
+use crate::composer::GridRow as Row;
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(tab) = app.picker else {
@@ -132,7 +125,7 @@ fn search_box(
 
 // --- emoji ---------------------------------------------------------------
 
-fn group_name(group: emojis::Group) -> &'static str {
+pub(crate) fn group_name(group: emojis::Group) -> &'static str {
     match group {
         emojis::Group::SmileysAndEmotion => "Smileys & Emotion",
         emojis::Group::PeopleAndBody => "People & Body",
@@ -148,6 +141,7 @@ fn group_name(group: emojis::Group) -> &'static str {
 
 /// Every emoji with its lowercase name and shortcodes, built once so a
 /// search does not lowercase the whole table on every frame.
+#[cfg(any(not(dune_text), feature = "demo", test))]
 fn search_index() -> &'static [(&'static str, Vec<String>)] {
     static INDEX: std::sync::OnceLock<Vec<(&'static str, Vec<String>)>> =
         std::sync::OnceLock::new();
@@ -165,6 +159,7 @@ fn search_index() -> &'static [(&'static str, Vec<String>)] {
 }
 
 /// Emojis whose name or a shortcode contains the lowercase `query`.
+#[cfg(any(not(dune_text), feature = "demo", test))]
 fn search_emoji(query: &str) -> Vec<&'static str> {
     search_index()
         .iter()
@@ -173,8 +168,9 @@ fn search_emoji(query: &str) -> Vec<&'static str> {
         .collect()
 }
 
-fn rows_for(app: &App, columns: usize) -> Vec<Row> {
-    let query = app.picker_search.trim().to_lowercase();
+#[cfg(any(not(dune_text), feature = "demo", test))]
+fn standalone_rows(recent: &[String], query: &str, columns: usize) -> Vec<Row> {
+    let query = query.trim().to_lowercase();
     let mut rows = Vec::new();
     let mut next = 0;
     let mut chunk = |rows: &mut Vec<Row>, list: Vec<&'static str>| {
@@ -196,11 +192,9 @@ fn rows_for(app: &App, columns: usize) -> Vec<Row> {
         }
         return rows;
     }
-    if !app.settings.recent_emoji.is_empty() {
+    if !recent.is_empty() {
         rows.push(Row::Header("Recent"));
-        let recent: Vec<&'static str> = app
-            .settings
-            .recent_emoji
+        let recent: Vec<&'static str> = recent
             .iter()
             .filter_map(|emoji| emojis::get(emoji).map(|emoji| emoji.as_str()))
             .collect();
@@ -214,6 +208,22 @@ fn rows_for(app: &App, columns: usize) -> Vec<Row> {
         );
     }
     rows
+}
+
+pub(crate) fn rows_for(recent: &[String], query: &str, columns: usize) -> Vec<Row> {
+    if let Some(engine) = crate::desktop_text::current() {
+        let result = crate::composer::grid(engine, recent, &query.trim().to_lowercase(), columns);
+        #[cfg(feature = "demo")]
+        assert!(
+            result == standalone_rows(recent, query, columns),
+            "emoji grid differed"
+        );
+        return result;
+    }
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    return standalone_rows(recent, query, columns);
+    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    unreachable!("desktop text engine not installed")
 }
 
 fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
@@ -290,7 +300,7 @@ fn emoji_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let width = ui.available_width() - 6.0;
     let columns = ((width / CELL).floor() as usize).max(1);
     let cell = width / columns as f32;
-    let rows = rows_for(app, columns);
+    let rows = rows_for(&app.settings.recent_emoji, &app.picker_search, columns);
     let emoji_count = rows
         .iter()
         .map(|row| match row {

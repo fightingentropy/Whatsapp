@@ -11,6 +11,7 @@ pub mod audio;
 pub mod backend;
 #[cfg(target_os = "macos")]
 pub mod background;
+pub mod composer;
 #[cfg(any(test, feature = "demo"))]
 pub mod demo;
 pub mod desktop_text;

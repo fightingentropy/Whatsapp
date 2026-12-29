@@ -95,7 +95,7 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 118 } else { 117 }
+    if cfg!(feature = "fixture") { 122 } else { 121 }
 }
 
 // Invoked before the host starts AppKit. The read-only archive agent and
@@ -186,6 +186,7 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
                 let sample = app.chat_search.hits.first().unwrap().clone();
                 app.chat_search.hits = vec![sample; 24];
             }
+            Some("dune-suggestions") => replay::verify_picker(layout, &dir),
             Some("dune-copy") => replay::verify_copy(layout, &dir),
             Some("dune-drops") => replay::verify_drops(hooks.drop_policy, &dir),
             Some("dune-controls") => {

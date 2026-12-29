@@ -339,6 +339,7 @@ fn subtitle(app: &mut App, chat: &Chat) -> (String, Color32) {
 /// Byte position of a freshly typed standalone trigger immediately before
 /// the text cursor. Colons inside times and URLs, and `@` inside addresses,
 /// remain ordinary text.
+#[cfg(any(not(dune_text), feature = "demo", test))]
 fn standalone_trigger(text: &str, cursor: usize, trigger: char) -> Option<usize> {
     let cursor = text
         .char_indices()
@@ -395,7 +396,8 @@ struct EmojiSuggestion {
     name: &'static str,
 }
 
-fn emoji_match_score(emoji: &emojis::Emoji, query: &str) -> Option<u8> {
+#[cfg(any(not(dune_text), feature = "demo", test))]
+pub(crate) fn emoji_match_score(emoji: &emojis::Emoji, query: &str) -> Option<u8> {
     let name = emoji.name();
     let shortcodes = emoji.shortcodes();
     // Treat :P as an exact match before considering shortcode prefixes like :pensive:.
@@ -431,14 +433,13 @@ fn emoji_suggestion(emoji: &'static emojis::Emoji) -> EmojiSuggestion {
     }
 }
 
-fn emoji_candidates(app: &App, query: &str, layout: host::Layout) -> Vec<EmojiSuggestion> {
+#[cfg(any(not(dune_text), feature = "demo", test))]
+fn standalone_candidates(recent: &[String], query: &str) -> Vec<EmojiSuggestion> {
     const LIMIT: usize = 6;
     let query = query.to_lowercase();
     let mut seen = HashSet::new();
     if query.is_empty() {
-        let recent = app
-            .settings
-            .recent_emoji
+        let recent = recent
             .iter()
             .filter_map(|emoji| emojis::get(emoji))
             .chain(emojis::iter().filter(|emoji| emoji.skin_tone().is_none()))
@@ -453,9 +454,7 @@ fn emoji_candidates(app: &App, query: &str, layout: host::Layout) -> Vec<EmojiSu
         .enumerate()
         .filter(|(_, emoji)| emoji.skin_tone().is_none())
         .filter_map(|(order, emoji)| {
-            layout
-                .emoji(emoji, &query)
-                .map(|score| (score, order, emoji))
+            emoji_match_score(emoji, &query).map(|score| (score, order, emoji))
         })
         .collect();
     found.sort_by_key(|(score, order, _)| (*score, *order));
@@ -465,6 +464,30 @@ fn emoji_candidates(app: &App, query: &str, layout: host::Layout) -> Vec<EmojiSu
         .take(LIMIT)
         .map(|(_, _, emoji)| emoji_suggestion(emoji))
         .collect()
+}
+
+fn emoji_candidates(recent: &[String], query: &str) -> Vec<EmojiSuggestion> {
+    if let Some(engine) = crate::desktop_text::current() {
+        let result = crate::composer::suggestions(engine, recent, &query.to_lowercase())
+            .into_iter()
+            .map(emoji_suggestion)
+            .collect::<Vec<_>>();
+        #[cfg(feature = "demo")]
+        assert!(
+            result == standalone_candidates(recent, query),
+            "emoji completions differed"
+        );
+        return result;
+    }
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    return standalone_candidates(recent, query);
+    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    unreachable!("desktop text engine not installed")
+}
+
+#[cfg(feature = "demo")]
+pub(crate) fn verify_suggestions(recent: &[String], query: &str) {
+    let _ = emoji_candidates(recent, query);
 }
 
 fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
@@ -502,7 +525,7 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id, layout: 
         return;
     };
     let start = app.emoji_start.expect("checked above");
-    let candidates = emoji_candidates(app, query, layout);
+    let candidates = emoji_candidates(&app.settings.recent_emoji, query);
     if candidates.is_empty() {
         return;
     }
@@ -962,67 +985,18 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                                             chat: chat.id.clone(),
                                             composing: true,
                                         });
-                                        let cursor = output
-                                            .cursor_range
-                                            .map(|range| range.primary.index.0)
-                                            .unwrap_or_else(|| app.composer.chars().count());
-                                        match layout.trigger(
-                                            &app.composer,
-                                            cursor,
-                                            typed_colon,
-                                            typed_at,
-                                            chat.is_group() && !chat.participants.is_empty(),
-                                        ) {
-                                            Some((at, true)) => {
-                                                app.picker = None;
-                                                app.emoji_start = Some(at);
-                                                app.emoji_selected = 0;
-                                                app.mention_start = None;
-                                            }
-                                            Some((at, false)) => {
-                                                app.emoji_start = None;
-                                                app.mention_start = Some(at);
-                                                app.mention_selected = 0;
-                                            }
-                                            None if app.emoji_start.is_some() => {
-                                                app.emoji_selected = 0
-                                            }
-                                            None => {}
-                                        }
                                     }
                                     let cursor = output
                                         .cursor_range
                                         .map(|range| range.primary.index.0)
                                         .unwrap_or_else(|| app.composer.chars().count());
-                                    if app.emoji_start.is_some()
-                                        && layout
-                                            .completion(
-                                                &app.composer,
-                                                app.emoji_start,
-                                                cursor,
-                                                true,
-                                            )
-                                            .is_none()
-                                    {
-                                        app.emoji_start = None;
-                                    }
-                                    if app.mention_start.is_some()
-                                        && layout
-                                            .completion(
-                                                &app.composer,
-                                                app.mention_start,
-                                                cursor,
-                                                false,
-                                            )
-                                            .is_none()
-                                    {
-                                        app.mention_start = None;
-                                    }
-                                    if app.focus_composer
-                                        && app.image_preview.is_none()
-                                        && app.video_preview.is_none()
-                                    {
-                                        app.focus_composer = false;
+                                    if layout.edited(
+                                        app,
+                                        chat,
+                                        cursor,
+                                        response.changed(),
+                                        (typed_colon, typed_at),
+                                    ) {
                                         response.request_focus();
                                     }
                                 });

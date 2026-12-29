@@ -1,0 +1,96 @@
+namespace whatsapp
+
+// Build the member list, chat header and mention picker from one snapshot.
+// The host supplies Unicode case mappings, display names, first names and
+// local user parts. No contacts are fetched or retained by these functions.
+const MEMBER_WORDS:u64=7
+fn number_label(data:[u8],words:[u64],i:u64)->bool{
+    let base=i*MEMBER_WORDS
+    let name=data[words[base]..words[base+1]]
+    (name.len>0&&name[0]==43)||(name.len==7&&prefix_at(name,"Unknown",0))
+}
+fn same_label(data:[u8],words:[u64],a:u64,b:u64,kind:u64)->bool{
+    let i=a*MEMBER_WORDS+kind
+    let j=b*MEMBER_WORDS+kind
+    let first=data[words[i]..words[i+1]]
+    let other=data[words[j]..words[j+1]]
+    first.len==other.len&&prefix_at(first,other,0)
+}
+// Display and subtitle order differ. The subtitle uses the first word,
+// then removes adjacent exact duplicates after sorting by lowercase name.
+fn member_order(data:[u8],words:[u64],mut out:[u64])->u64{
+    let names:Vec<Person> = []
+    let header:Vec<Person> = []
+    let phones:Vec<Person> = []
+    let own=NONE
+    for i in 0..(words.len/MEMBER_WORDS){
+        let k=i*MEMBER_WORDS
+        if words[k+6]!=0{own=i;continue}
+        if number_label(data,words,i){
+            phones.push(Person{index:i,name:std.text.from_utf8_lossy(data[words[k]..words[k+1]])})
+        }else{
+            names.push(Person{index:i,name:std.text.from_utf8_lossy(data[words[k+1]..words[k+2]])})
+            header.push(Person{index:i,name:std.text.from_utf8_lossy(data[words[k+3]..words[k+4]])})
+        }
+    }
+    names.sort_by_key(|p:Person|->str{p.name.clone()})
+    phones.sort_by_key(|p:Person|->str{p.name.clone()})
+    header.sort_by_key(|p:Person|->str{p.name.clone()})
+    let n=1u64
+    for i in 0..names.len(){out[n]=names[i].index;n+=1}
+    for i in 0..phones.len(){out[n]=phones[i].index;n+=1}
+    if own!=NONE{out[n]=own;n+=1}
+    out[0]=n-1
+    for i in 0..header.len(){
+        let index=header[i].index
+        if i>0&&same_label(data,words,index,header[i-1].index,2){continue}
+        out[n]=2*index
+        n+=1
+    }
+    for i in 0..phones.len(){
+        let index=phones[i].index
+        if i>0&&same_label(data,words,index,phones[i-1].index,0){continue}
+        out[n]=2*index+1
+        n+=1
+    }
+    if own!=NONE{out[n]=2*own+1;n+=1}
+    n
+}
+fn members(mode:u32,data:[u8],words:[u64],q:[u8],order:[u64],mut out:[u64])->u64{
+    let count=words.len/MEMBER_WORDS
+    if words.len%MEMBER_WORDS!=0{return NONE}
+    if mode==3{
+        if out.len<1+count*2{return NONE}
+        for i in 0..count{
+            let k=i*MEMBER_WORDS
+            for j in k..(k+5){if words[j]>words[j+1]{return NONE}}
+            if words[k+5]>data.len{return NONE}
+        }
+        return member_order(data,words,mut out)
+    }
+    if out.len<order.len{return NONE}
+    let n=0u64
+    provide{std.mem.Arena}{
+        let digits=std.slice.new<u8>(q.len,0u8)
+        let end=0u64
+        for c in q{
+            if c>=48&&c<=57{digits[end]=c;end+=1}
+        }
+        for index in 0..order.len{
+            let i=order[index]
+            if i>=count{return NONE}
+            let k=i*MEMBER_WORDS
+            if words[k+6]!=0{continue}
+            let name=words[k+1]
+            let stop=words[k+2]
+            let user=words[k+4]
+            let last=words[k+5]
+            if name>stop||stop>data.len||user>last||last>data.len{return NONE}
+            if term_contains(data[name..stop],q)||(end>0&&term_contains(data[user..last],digits[0..end])){
+                out[n]=index
+                n+=1
+            }
+        }
+    }
+    n
+}

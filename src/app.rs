@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::{Player, Recorder};
 use crate::backend::{Backend, Command, Event, LinkStatus, Waker};
+use crate::composer::Insertion;
 use crate::model::{
     Action, Chat, ChatId, Contact, Content, Delivery, Dialog, Gif, GifError, MediaState, Message,
     Page, PickerTab, StickerPack, Toast, ToastKind,
@@ -22,6 +23,7 @@ use crate::tray::{TrayCommand, TrayService};
 mod cache;
 pub mod chat_search;
 mod identities;
+mod members;
 
 /// Initial and incremental message-page size.
 pub use crate::backend::PAGE;
@@ -156,6 +158,7 @@ pub struct MemberNames {
     pub list: Vec<(String, String)>,
     /// `App::participant_names`: the chat header's comma-separated names.
     pub subtitle: String,
+    index: Option<members::Index>,
 }
 
 pub(crate) struct SearchResults {
@@ -857,65 +860,6 @@ impl App {
         })
     }
 
-    /// Group members sorted by name, then phone number, with our id last.
-    pub fn participant_list(&self, chat: &Chat) -> Vec<(String, String)> {
-        let me = self.me.as_deref();
-        let mut named = Vec::new();
-        let mut numbers = Vec::new();
-        for id in chat
-            .participants
-            .iter()
-            .filter(|id| Some(id.as_str()) != me)
-        {
-            let name = self.display_name(id);
-            if name.starts_with('+') || name == "Unknown" {
-                numbers.push((id.clone(), name));
-            } else {
-                named.push((id.clone(), name));
-            }
-        }
-        named.sort_by_cached_key(|(_, name)| name.trim_start_matches('~').to_lowercase());
-        numbers.sort_by(|a, b| a.1.cmp(&b.1));
-        named.extend(numbers);
-        if let Some(me) = me
-            && chat.participants.iter().any(|id| id == me)
-        {
-            named.push((me.to_owned(), "You".to_owned()));
-        }
-        named
-    }
-
-    /// Group members matching the active composer mention query.
-    pub fn mention_candidates(&mut self, chat: &Chat, query: &str) -> Vec<(String, String)> {
-        if !chat.is_group() {
-            return Vec::new();
-        }
-        let needle = query.trim().to_lowercase();
-        let digits: String = query.chars().filter(char::is_ascii_digit).collect();
-        let members = self.member_names(chat);
-        members
-            .list
-            .iter()
-            .filter(|(id, name)| {
-                if self.me.as_deref() == Some(id) {
-                    return false;
-                }
-                if needle.is_empty() {
-                    return true;
-                }
-                name.trim_start_matches('~')
-                    .to_lowercase()
-                    .contains(&needle)
-                    || (!digits.is_empty()
-                        && id
-                            .split('@')
-                            .next()
-                            .is_some_and(|user| user.contains(&digits)))
-            })
-            .cloned()
-            .collect()
-    }
-
     /// Cached `participant_list` and `participant_names` for a group. Entries
     /// last until the next event or applied action, so frames that only
     /// scroll or hover reuse them instead of resolving every member again.
@@ -933,10 +877,7 @@ impl App {
         {
             self.member_names.clear();
         }
-        let names = std::sync::Arc::new(MemberNames {
-            list: self.participant_list(chat),
-            subtitle: self.participant_names(chat),
-        });
+        let names = std::sync::Arc::new(self.resolve_members(chat));
         self.member_names
             .insert(chat.id.clone(), (key.0, key.1, names.clone()));
         names
@@ -947,34 +888,6 @@ impl App {
     pub fn invalidate_names(&mut self) {
         self.names_revision = self.names_revision.wrapping_add(1);
         self.search_results = None;
-    }
-
-    pub fn participant_names(&self, chat: &Chat) -> String {
-        let me = self.me.as_deref();
-        let mut names = Vec::new();
-        let mut numbers = Vec::new();
-        for id in chat
-            .participants
-            .iter()
-            .filter(|id| Some(id.as_str()) != me)
-        {
-            let name = self.display_name(id);
-            if name.starts_with('+') || name == "Unknown" {
-                numbers.push(name);
-            } else {
-                let name = name.trim_start_matches('~');
-                names.push(name.split_whitespace().next().unwrap_or(name).to_owned());
-            }
-        }
-        names.sort_by_cached_key(|name| name.to_lowercase());
-        names.dedup();
-        numbers.sort();
-        numbers.dedup();
-        names.extend(numbers);
-        if chat.participants.iter().any(|id| Some(id.as_str()) == me) {
-            names.push("You".to_owned());
-        }
-        names.join(", ")
     }
 
     /// Search runs once per query or state change. Message hits arrive
@@ -2573,16 +2486,8 @@ impl App {
                 self.focus_composer = true;
             }
             Action::InsertEmojiCompletion { emoji, start, end } => {
-                let starts_with_colon = start
-                    .checked_add(1)
-                    .is_some_and(|after| self.composer.get(start..after) == Some(":"));
-                if starts_with_colon
-                    && start <= end
-                    && self.composer.is_char_boundary(start)
-                    && self.composer.is_char_boundary(end)
+                if let Some(cursor) = Insertion::Emoji(start, end).apply(&mut self.composer, &emoji)
                 {
-                    self.composer.replace_range(start..end, &emoji);
-                    let cursor = self.composer[..start].chars().count() + emoji.chars().count();
                     self.set_composer_cursor(ctx, cursor);
                     self.remember_emoji(&emoji);
                     self.focus_composer = true;
@@ -2602,20 +2507,10 @@ impl App {
                 let member = self.current_chat().is_some_and(|chat| {
                     chat.is_group() && chat.participants.iter().any(|known| known == &id)
                 });
-                let mention_at = start
-                    .checked_add(1)
-                    .is_some_and(|after| self.composer.get(start..after) == Some("@"));
-                if member
-                    && start <= end
-                    && self.composer.is_char_boundary(start)
-                    && self.composer.is_char_boundary(end)
-                    && mention_at
+                if let Some(cursor) =
+                    Insertion::Mention(start, end, member).apply(&mut self.composer, &name)
                 {
-                    let mention = format!("@{name}");
-                    let inserted = format!("{mention} ");
-                    self.composer.replace_range(start..end, &inserted);
                     self.composer_mentions.push(ComposerMention { id, name });
-                    let cursor = self.composer[..start + inserted.len()].chars().count();
                     self.set_composer_cursor(ctx, cursor);
                     self.focus_composer = true;
                 }
@@ -3375,14 +3270,9 @@ impl App {
             .and_then(|state| state.cursor.char_range())
             .map(|range| range.primary.index.0)
             .unwrap_or_else(|| self.composer.chars().count());
-        let at = at.min(self.composer.chars().count());
-        let byte = self
-            .composer
-            .char_indices()
-            .nth(at)
-            .map_or(self.composer.len(), |(byte, _)| byte);
-        self.composer.insert_str(byte, text);
-        self.set_composer_cursor(ctx, at + text.chars().count());
+        if let Some(cursor) = Insertion::Picker(at).apply(&mut self.composer, text) {
+            self.set_composer_cursor(ctx, cursor);
+        }
     }
 
     fn set_composer_cursor(&self, ctx: &egui::Context, at: usize) {
@@ -3398,9 +3288,7 @@ impl App {
     }
 
     fn remember_emoji(&mut self, emoji: &str) {
-        self.settings.recent_emoji.retain(|known| known != emoji);
-        self.settings.recent_emoji.insert(0, emoji.to_owned());
-        self.settings.recent_emoji.truncate(36);
+        crate::composer::remember(&mut self.settings.recent_emoji, emoji);
         self.mark_settings_dirty();
     }
 

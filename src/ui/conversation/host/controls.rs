@@ -250,49 +250,6 @@ impl Layout {
             },
         )
     }
-    pub(in crate::ui) fn trigger(
-        self,
-        text: &str,
-        cursor: usize,
-        colon: bool,
-        at: bool,
-        group: bool,
-    ) -> Option<(usize, bool)> {
-        if !colon && !at {
-            return None;
-        }
-        self.choose(
-            |h| {
-                let mut chars = text.char_indices().take(cursor);
-                let (first, found) = chars.by_ref().last()?;
-                let word = text[..first]
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_alphanumeric);
-                let flags = u32::from(word)
-                    | (u32::from(colon && found == ':') << 1)
-                    | (u32::from(at && found == '@') << 2)
-                    | (u32::from(group) << 3);
-                match (h.compose_event)(2, flags) {
-                    1 => Some((first, true)),
-                    2 => Some((first, false)),
-                    _ => None,
-                }
-            },
-            || {
-                if colon && let Some(i) = standalone_trigger(text, cursor, ':') {
-                    return Some((i, true));
-                }
-                if at
-                    && group
-                    && let Some(i) = standalone_trigger(text, cursor, '@')
-                {
-                    return Some((i, false));
-                }
-                None
-            },
-        )
-    }
     pub(in crate::ui) fn choice(
         self,
         selected: usize,
@@ -378,13 +335,6 @@ pub(super) fn verify(layout: Layout) {
             mac_cmd: f & 32 != 0,
         };
         layout.send_key(f & 1 != 0, m);
-        for text in [
-            "", ":", "@", "12:", "https:", "🙂:", "@É@", "é:", "@x", "abc @",
-        ] {
-            for cursor in 0..=text.chars().count() + 1 {
-                layout.trigger(text, cursor, f & 1 != 0, f & 2 != 0, f & 4 != 0);
-            }
-        }
     }
     for f in 0..=u16::MAX {
         layout.menu(f.into());

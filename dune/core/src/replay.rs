@@ -255,3 +255,43 @@ pub fn verify_copy(layout: ConversationLayout, dir: &std::path::Path) {
         assert!(cached == full, "selection changed with cached glyphs");
     }
 }
+/// Exercise picker focus, keyboard navigation and a local edit without
+/// pressing a submit key, touching a clipboard or crossing the worker API.
+pub fn verify_picker(layout: ConversationLayout, dir: &std::path::Path) {
+    use whatsapp::model::PickerTab;
+    let dirs = AppDirs::under(&dir.join("picker"));
+    dirs.ensure().expect("isolated picker directory");
+    let (mut app, _events) = App::headless(dirs, Settings::default());
+    whatsapp::demo::populate(&mut app);
+    let ctx = Context::default();
+    app.attach(&ctx);
+    ui::host_regions(&ctx, ui::Hosted::Conversation(layout));
+    for _ in 0..5 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    app.actions.push(Action::TogglePicker(PickerTab::Emoji));
+    for _ in 0..4 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    assert!(app.picker == Some(PickerTab::Emoji));
+    frame(&mut app, &ctx, vec![Event::Text("heart".into())]);
+    assert!(app.picker_search == "heart");
+    frame(&mut app, &ctx, vec![key(Key::ArrowRight, Modifiers::NONE)]);
+    assert_eq!(app.emoji_selected, 1);
+    frame(&mut app, &ctx, vec![key(Key::ArrowLeft, Modifiers::NONE)]);
+    assert_eq!(app.emoji_selected, 0);
+    app.actions.push(Action::InsertEmoji("🧑🏽‍💻".into()));
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.composer.contains("🧑🏽‍💻"));
+    assert!(
+        app.settings
+            .recent_emoji
+            .first()
+            .is_some_and(|item| item == "🧑🏽‍💻")
+    );
+    app.actions.push(Action::ClosePicker);
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.picker.is_none());
+    whatsapp::composer::verify::run(&mut app);
+    app.shutdown();
+}

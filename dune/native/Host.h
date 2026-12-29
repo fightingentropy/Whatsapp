@@ -18,8 +18,9 @@ extern uint32_t desk_bubble_parts(uint32_t);
 extern float desk_bubble_width(float,uint32_t);
 extern float desk_card_width(float,float);
 extern float desk_edge_scroll(float,float,float,float);
-extern uint32_t desk_emoji_rank(const uint8_t *,size_t,const uint8_t *,size_t,uint32_t);
-extern uint32_t desk_completion(const uint8_t *,size_t,uint32_t);
+extern uint64_t desk_suggestions(uint32_t,const uint8_t *,size_t,const uint64_t *,size_t,const uint8_t *,size_t,const uint64_t *,size_t,uint64_t *,size_t);
+extern uint64_t desk_draft(const uint8_t *,size_t,const uint8_t *,size_t,const uint64_t *,size_t,uint8_t *,size_t,uint64_t *,size_t);
+extern uint32_t desk_completion(const uint8_t *,size_t,uint64_t,uint32_t,uint64_t *,size_t);
 extern uint64_t desk_media_size(float,float,float,float,uint32_t,float *,size_t);
 extern uint64_t desk_markup(const uint32_t *,size_t,const uint32_t *,size_t,uint32_t *,size_t);
 extern uint64_t desk_copy(const uint8_t *,size_t,const uint64_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t);
@@ -40,8 +41,7 @@ typedef struct {
     float (*card)(float,float);
     float (*edge)(float,float,float,float);
     uint32_t (*history)(float,float,float,uint32_t);
-    uint32_t (*rank)(const uint8_t *,size_t,const uint8_t *,size_t,uint32_t);
-    uint32_t (*completion)(const uint8_t *,size_t,uint32_t);
+    uint32_t (*completion)(const uint8_t *,size_t,uint64_t,uint32_t,uint64_t *,size_t);
     uint64_t (*media)(float,float,float,float,uint32_t,float *,size_t);
     uint64_t (*controls)(uint32_t,uint32_t,uint8_t *,size_t);
     uint32_t (*compose_event)(uint32_t,uint32_t);
@@ -55,6 +55,8 @@ typedef struct {
     uint64_t (*markup)(const uint32_t *,size_t,const uint32_t *,size_t,uint32_t *,size_t);
     uint64_t (*copy)(const uint8_t *,size_t,const uint64_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t);
     uint32_t (*selection)(uint32_t,const float *,size_t,float *,size_t);
+    uint64_t (*suggestions)(uint32_t,const uint8_t *,size_t,const uint64_t *,size_t,const uint8_t *,size_t,const uint64_t *,size_t,uint64_t *,size_t);
+    uint64_t (*draft)(const uint8_t *,size_t,const uint8_t *,size_t,const uint64_t *,size_t,uint8_t *,size_t,uint64_t *,size_t);
     ConversationLayout layout;
 } WAEngine;
 typedef struct {

@@ -7,8 +7,7 @@ fn prefix_at(candidate:[u8],query:[u8],at:u64)->bool{
     for i in 0..query.len{if candidate[at+i]!=query[i]{return false}}
     true
 }
-@export("desk_emoji_rank")
-pub fn emoji_rank(query:[u8],candidate:[u8],kind:u32)->u32{
+fn emoji_rank(query:[u8],candidate:[u8],kind:u32)->u32{
     // Shortcodes outrank display names. :P is an exact tongue-face match.
     if kind==2&&query.len==1&&query[0]==112{return 0u32}
     if query.len==0||query.len>candidate.len{return 6u32}
@@ -21,25 +20,19 @@ pub fn emoji_rank(query:[u8],candidate:[u8],kind:u32)->u32{
         if candidate[i]!=query[0]||!prefix_at(candidate,query,i){continue}
         if kind==0{return 4u32}
         let before=candidate[i-1]
-        if before==32||before==45||before==95{return 3u32}
+        if before==32||before==45||before==95{
+            // A word prefix may not span multiple words. A full-name
+            // prefix above can span them, as may a plain substring here.
+            for c in query{if c==32||c==45||c==95{return 5u32}}
+            return 3u32
+        }
         result=5u32
     }
     result
 }
 
-// Character classes for autocomplete. A mention may contain spaces while an
-// emoji query accepts only letters, digits and the three shortcode symbols.
-@export("desk_completion")
-pub fn completion(classes:[u8],emoji:u32)->u32{
-    for c in classes{
-        if c==2||(emoji!=0&&c!=1){return 0u32}
-    }
-    1u32
-}
-
 // Mode zero chooses whether a focused Enter key belongs to the editor or
-// submits. Mode one routes an explicit submission. Mode two resolves a
-// standalone trigger. The host supplies Unicode character properties.
+// submits. Mode one routes an explicit submission. Mode three handles Escape.
 @export("desk_compose_event")
 pub fn compose_event(mode:u32,flags:u32)->u32{
     if mode==0{
@@ -59,11 +52,6 @@ pub fn compose_event(mode:u32,flags:u32)->u32{
         if !submit||(!text&&!files){return 0u32}
         if files&&!edit{return 2u32}
         return 1u32
-    }
-    if mode==2{
-        if (flags&1)!=0{return 0u32} // within a word, email address or time
-        if (flags&2)!=0{return 1u32}
-        if (flags&12)==12{return 2u32} // @ in a group with participants
     }
     if mode==3{
         // Escape dismisses exactly one layer, from the innermost out.

@@ -3,6 +3,7 @@
 //! Demo builds evaluate both decisions independently on every drawn frame.
 use super::*;
 
+mod completion;
 pub(in crate::ui) mod controls;
 
 #[derive(Clone, Copy)]
@@ -14,8 +15,7 @@ pub struct ConversationLayout {
     pub card: extern "C" fn(f32, f32) -> f32,
     pub edge: extern "C" fn(f32, f32, f32, f32) -> f32,
     pub history: extern "C" fn(f32, f32, f32, u32) -> u32,
-    pub rank: extern "C" fn(*const u8, usize, *const u8, usize, u32) -> u32,
-    pub completion: extern "C" fn(*const u8, usize, u32) -> u32,
+    pub completion: extern "C" fn(*const u8, usize, u64, u32, *mut u64, usize) -> u32,
     pub media: extern "C" fn(f32, f32, f32, f32, u32, *mut f32, usize) -> u64,
     pub controls: extern "C" fn(u32, u32, *mut u8, usize) -> u64,
     pub compose_event: extern "C" fn(u32, u32) -> u32,
@@ -200,78 +200,6 @@ impl Layout {
 }
 
 impl Layout {
-    pub(super) fn emoji(self, emoji: &emojis::Emoji, query: &str) -> Option<u8> {
-        self.choose(
-            |host| {
-                let rank = |candidate: &str, kind: u32| {
-                    (host.rank)(
-                        query.as_ptr(),
-                        query.len(),
-                        candidate.as_ptr(),
-                        candidate.len(),
-                        kind,
-                    )
-                };
-                let mut best = rank(emoji.name(), if emoji.as_str() == "😛" { 2 } else { 1 });
-                for code in emoji.shortcodes() {
-                    best = best.min(rank(code, 0));
-                    if best == 0 {
-                        break;
-                    }
-                }
-                (best < 6).then_some(best as u8)
-            },
-            || emoji_match_score(emoji, query),
-        )
-    }
-    pub(super) fn completion(
-        self,
-        text: &str,
-        start: Option<usize>,
-        cursor: usize,
-        emoji: bool,
-    ) -> Option<(usize, &str)> {
-        let Some(host) = self.delegate() else {
-            #[cfg(all(dune_text, not(any(feature = "demo", test))))]
-            unreachable!("desktop completion engine not installed");
-            #[cfg(any(not(dune_text), feature = "demo", test))]
-            return if emoji {
-                active_emoji(text, start, cursor)
-            } else {
-                active_mention(text, start, cursor)
-            };
-        };
-        let first = start?;
-        let after = first.checked_add(1)?;
-        if emoji && text.get(first..after) != Some(":") {
-            return None;
-        }
-        let end = text
-            .char_indices()
-            .nth(cursor)
-            .map_or(text.len(), |(at, _)| at);
-        let query = text.get(after..end)?;
-        let classes: Vec<u8> = query
-            .chars()
-            .map(|c| match c {
-                '@' | '\n' => 2,
-                '_' | '-' | '+' => 1,
-                _ if c.is_alphanumeric() => 1,
-                _ => 0,
-            })
-            .collect();
-        let enabled = (host.completion)(classes.as_ptr(), classes.len(), u32::from(emoji)) != 0;
-        #[cfg(feature = "demo")]
-        assert_eq!(
-            enabled,
-            if emoji {
-                active_emoji(text, start, cursor).is_some()
-            } else {
-                active_mention(text, start, cursor).is_some()
-            }
-        );
-        enabled.then_some((end, query))
-    }
     pub(super) fn texture(self, size: Vec2, sticker: bool, width: f32, height: f32) -> Vec2 {
         self.choose(
             |host| {
@@ -465,23 +393,8 @@ pub fn verify(delegate: ConversationLayout) {
     ] {
         let _ = layout.completion(text, Some(0), text.chars().count(), text.starts_with(':'));
     }
-    for query in [
-        "p",
-        "smil",
-        "fire",
-        "-1",
-        "heart",
-        "light",
-        "face",
-        "us",
-        "cat",
-        "ü",
-        "missing-emoji",
-    ] {
-        for emoji in emojis::iter() {
-            let _ = layout.emoji(emoji, query);
-        }
-    }
+    completion::verify(layout);
+    crate::composer::verify_catalog();
     for size in [
         vec2(1., 1.),
         vec2(900., 1600.),

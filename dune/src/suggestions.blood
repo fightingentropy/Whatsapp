@@ -1,0 +1,154 @@
+namespace whatsapp
+
+// The static CLDR index is borrowed once per projection. Each item has
+// (group and flags, first term, terms end). Terms point to the verbatim and
+// lowercase forms of a name or shortcode within a shared UTF-8 buffer.
+fn term_contains(value:[u8],q:[u8])->bool{
+    if q.len==0{return true}
+    if value.len<q.len{return false}
+    for i in 0..(value.len-q.len+1){
+        if value[i]==q[0]&&prefix_at(value,q,i){return true}
+    }
+    false
+}
+fn catalog_score(data:[u8],words:[u64],q:[u8],item:u64,search:bool)->u64{
+    let base=1+3*item
+    let first=words[base+1]
+    let end=words[base+2]
+    if first>end||end>words.len||(end-first)%3!=0{return NONE}
+    let best=6u64
+    let i=first
+    while i<end{
+        let start=words[i]
+        let lower=words[i+1]
+        let stop=words[i+2]
+        if start>lower||lower>stop||stop>data.len{return NONE}
+        if search{
+            if term_contains(data[lower..stop],q){return 0}
+        }else{
+            let kind=if i!=first{0u32}else if (words[base]&32)!=0{2u32}else{1u32}
+            let score=emoji_rank(q,data[start..lower],kind).to_u64()
+            if score<best{best=score}
+            if best==0{return 0}
+        }
+        i+=3
+    }
+    best
+}
+fn add_unique(mut out:[u64],count:u64,item:u64)->u64{
+    for j in 0..count{if out[j]==item{return count}}
+    out[count]=item
+    count+1
+}
+// Keep at most six ordered rows. Equal scores retain CLDR order. The
+// picker and inline suggestions intentionally have different tone rules.
+fn suggestions(data:[u8],words:[u64],q:[u8],recent:[u64],mut out:[u64])->u64{
+    if out.len<6{return NONE}
+    let count=0u64
+    if q.len==0{
+        for item in recent{
+            count=add_unique(mut out,count,item)
+            if count==6{return count}
+        }
+        for i in 0..words[0]{
+            if (words[1+3*i]&16)==0{count=add_unique(mut out,count,i)}
+            if count==6{break}
+        }
+        return count
+    }
+    provide{std.mem.Arena}{
+        let scores=std.slice.new<u64>(6,6u64)
+        for item in 0..words[0]{
+            if (words[1+3*item]&16)!=0{continue}
+            let score=catalog_score(data,words,q,item,false)
+            if score==NONE{return NONE}
+            if score>=scores[5]{continue}
+            let insert=std.num.min(count,5u64)
+            while insert>0&&score<scores[insert-1]{
+                out[insert]=out[insert-1]
+                scores[insert]=scores[insert-1]
+                insert-=1
+            }
+            scores[insert]=score
+            out[insert]=item
+            if count<6{count+=1}
+            if scores[5]==0{break}
+        }
+    }
+    count
+}
+
+// Grid stream: header IDs 0..10, then rows encoded as 11 + the cell
+// count and that many indexes. Short rows end at every group boundary.
+fn grid_cell(mut out:[u64],at:u64,filled:u64,item:u64)->u64{
+    let p=at
+    if filled==0{out[p]=11;p+=1}
+    out[p-filled-1]+=1
+    out[p]=item
+    p+1
+}
+fn picker_rows(data:[u8],words:[u64],q:[u8],params:[u64],mut out:[u64])->u64{
+    if params.len<2||params[0]==0{return NONE}
+    let cols=params[0]
+    let n=words[0]
+    if out.len<11+2*(n+params.len-2){return NONE}
+    let p=0u64
+    let filled=0u64
+    if q.len>0{
+        for item in 0..n{
+            let score=catalog_score(data,words,q,item,true)
+            if score==NONE{return NONE}
+            if score!=0{continue}
+            p=grid_cell(mut out,p,filled,item)
+            filled=(filled+1)%cols
+        }
+        if p==0{out[0]=10;return 1}
+        return p
+    }
+    if params[1]!=0{
+        out[p]=9
+        p+=1
+        for i in 2..params.len{
+            p=grid_cell(mut out,p,filled,params[i])
+            filled=(filled+1)%cols
+        }
+    }
+    let item=0u64
+    for group in 0..9{
+        out[p]=group
+        p+=1
+        filled=0
+        while item<n&&(words[1+3*item]&15)==group{
+            p=grid_cell(mut out,p,filled,item)
+            filled=(filled+1)%cols
+            item+=1
+        }
+    }
+    if item==n{p}else{NONE}
+}
+
+@export("desk_suggestions")
+pub fn project_suggestions(mode:u32,data:[u8],words:[u64],q:[u8],params:[u64],mut out:[u64])->u64{
+    if mode==3||mode==4{return members(mode,data,words,q,params,mut out)}
+    if mode==5{
+        // Recents retain the prior relative order and exclude every old
+        // occurrence of the selected emoji. Keep 35 plus the new choice.
+        let n=0u64
+        for i in 0..words.len{
+            if words[i]!=0{continue}
+            if n==35{break}
+            if n==out.len{return NONE}
+            out[n]=i
+            n+=1
+        }
+        return n
+    }
+    if words.len<1||words[0]>(words.len-1)/3{return NONE}
+    if mode==0{return suggestions(data,words,q,params,mut out)}
+    if mode==1{return picker_rows(data,words,q,params,mut out)}
+    if mode==2&&out.len>=words[0]{
+        for i in 0..words[0]{out[i]=catalog_score(data,words,q,i,false)}
+        return words[0]
+    }
+    NONE
+}
