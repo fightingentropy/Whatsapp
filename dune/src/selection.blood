@@ -1,0 +1,28 @@
+namespace whatsapp
+
+// Pointer events from the text selection plugin. Only a drag that began
+// inside the transcript, away from its scrollbar, can capture the pointer.
+// bit 0 holds the drag, bit 1 suppresses a transient pointer departure.
+@export("desk_selection")
+pub fn selection(kind:u32,view:[f32],mut point:[f32])->u32{
+    if view.len!=4||point.len!=2{return 0u32}
+    if kind==8{
+        // Expand visible and cached layouts to the same horizontal bounds.
+        // Preserve the actual text position relative to the new origin.
+        point[0]-=view[0]
+        point[1]=view[2]-view[0]
+        return 0u32
+    }
+    let held=(kind&4)!=0
+    let event=kind&3
+    if event==3{return if held{3u32}else{0u32}}
+    let x=point[0]
+    let y=point[1]
+    let inside=x>=view[0]&&x<=view[2]&&y>=view[1]&&y<=view[3]
+    if event==1{return if inside&&x<view[2]-16.0{1u32}else{0u32}}
+    if held&&!inside&&view[2]-view[0]>=20.0&&view[3]-view[1]>=4.0{
+        point[0]=std.num.max(view[0]+2.0,std.num.min(view[2]-18.0,x))
+        point[1]=std.num.max(view[1]+2.0,std.num.min(view[3]-2.0,y))
+    }
+    if held&&event!=2{1u32}else{0u32}
+}

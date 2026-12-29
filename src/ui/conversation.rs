@@ -357,6 +357,7 @@ fn standalone_trigger(text: &str, cursor: usize, trigger: char) -> Option<usize>
 }
 
 /// Active mention query from its `@` through the current text cursor.
+#[cfg(any(not(dune_text), feature = "demo", test))]
 fn active_mention(text: &str, start: Option<usize>, cursor: usize) -> Option<(usize, &str)> {
     let start = start?;
     let end = text
@@ -369,6 +370,7 @@ fn active_mention(text: &str, start: Option<usize>, cursor: usize) -> Option<(us
 
 /// Active emoji query from its `:` through the current text cursor. Spaces
 /// and punctuation end autocomplete without changing what the user typed.
+#[cfg(any(not(dune_text), feature = "demo", test))]
 fn active_emoji(text: &str, start: Option<usize>, cursor: usize) -> Option<(usize, &str)> {
     let start = start?;
     let after = start.checked_add(1)?;
@@ -1335,7 +1337,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
             let held_inside = ui.input(|input| {
                 input.pointer.primary_down()
                     && input.pointer.press_origin().is_some_and(|origin| {
-                        viewport.contains(origin) && origin.x < viewport.right() - 16.0
+                        let mut point=origin;
+                        crate::desktop_text::selection(viewport,1,&mut point)&1!=0
                     })
             });
             let selecting = selecting || held_inside;
@@ -1853,44 +1856,25 @@ impl egui::plugin::Plugin for SelectionLeash {
             self.holding = false;
             return;
         };
-        let inside = |pos: &egui::Pos2| view.contains(*pos) && pos.x < view.right() - 16.0;
-        let mut gone = Vec::new();
-        for (index, event) in input.events.iter_mut().enumerate() {
-            match event {
+        input.events.retain_mut(|event| {
+            let mut gone = egui::Pos2::ZERO;
+            let (kind, pos) = match event {
+                egui::Event::PointerMoved(pos) => (0, pos),
                 egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
                     pressed,
                     ..
-                } => {
-                    if *pressed {
-                        self.holding = inside(pos);
-                    } else {
-                        if self.holding && !view.contains(*pos) {
-                            *pos = clamp_into(*pos, view);
-                        }
-                        self.holding = false;
-                    }
-                }
-                egui::Event::PointerMoved(pos) if self.holding && !view.contains(*pos) => {
-                    *pos = clamp_into(*pos, view);
-                }
-                // Ignore PointerGone during a drag so selection continues.
-                egui::Event::PointerGone if self.holding => gone.push(index),
-                _ => {}
-            }
-        }
-        for index in gone.into_iter().rev() {
-            input.events.remove(index);
-        }
+                } => (if *pressed { 1 } else { 2 }, pos),
+                egui::Event::PointerGone => (3, &mut gone),
+                _ => return true,
+            };
+            let plan =
+                crate::desktop_text::selection(view, kind | (u32::from(self.holding) << 2), pos);
+            self.holding = plan & 1 != 0;
+            plan & 2 == 0
+        });
     }
-}
-
-fn clamp_into(pos: egui::Pos2, view: Rect) -> egui::Pos2 {
-    egui::pos2(
-        pos.x.clamp(view.left() + 2.0, view.right() - 18.0),
-        pos.y.clamp(view.top() + 2.0, view.bottom() - 2.0),
-    )
 }
 
 /// Builds the transcript row used when copying across messages.

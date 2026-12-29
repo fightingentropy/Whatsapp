@@ -21,7 +21,9 @@ extern float desk_edge_scroll(float,float,float,float);
 extern uint32_t desk_emoji_rank(const uint8_t *,size_t,const uint8_t *,size_t,uint32_t);
 extern uint32_t desk_completion(const uint8_t *,size_t,uint32_t);
 extern uint64_t desk_media_size(float,float,float,float,uint32_t,float *,size_t);
-extern uint64_t desk_inline(const uint8_t *,size_t,uint8_t *,size_t);
+extern uint64_t desk_markup(const uint32_t *,size_t,const uint32_t *,size_t,uint32_t *,size_t);
+extern uint64_t desk_copy(const uint8_t *,size_t,const uint64_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t);
+extern uint32_t desk_selection(uint32_t,const float *,size_t,float *,size_t);
 extern uint64_t desk_controls(uint32_t,uint32_t,uint8_t *,size_t);
 extern uint32_t desk_compose_event(uint32_t,uint32_t);
 extern uint64_t desk_choice(uint64_t,uint64_t,uint64_t,uint32_t);
@@ -38,7 +40,6 @@ typedef struct {
     float (*card)(float,float);
     float (*edge)(float,float,float,float);
     uint32_t (*history)(float,float,float,uint32_t);
-    uint64_t (*markup)(const uint8_t *,size_t,uint8_t *,size_t);
     uint32_t (*rank)(const uint8_t *,size_t,const uint8_t *,size_t,uint32_t);
     uint32_t (*completion)(const uint8_t *,size_t,uint32_t);
     uint64_t (*media)(float,float,float,float,uint32_t,float *,size_t);
@@ -51,18 +52,23 @@ typedef struct {
     uint64_t (*reactions)(const uint64_t *,size_t,uint64_t *,size_t);
 } ConversationLayout;
 typedef struct {
+    uint64_t (*markup)(const uint32_t *,size_t,const uint32_t *,size_t,uint32_t *,size_t);
+    uint64_t (*copy)(const uint8_t *,size_t,const uint64_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t);
+    uint32_t (*selection)(uint32_t,const float *,size_t,float *,size_t);
+    ConversationLayout layout;
+} WAEngine;
+typedef struct {
     void (*wake)(uint64_t);
     void (*message)(const uint8_t *,size_t);
     void (*texture)(uint64_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,const uint8_t *);
     void (*begin)(float);
     void (*mesh)(uint64_t,float,float,float,float,const uint8_t *,size_t,const uint32_t *,size_t);
     void (*end)(void);
-    ConversationLayout layout;
     uint64_t (*drop_policy)(uint32_t,uint8_t *,size_t);
 } WAHooks;
 static struct {
     uint32_t (*abi)(void);
-    uint32_t (*prepare)(void);
+    uint32_t (*prepare)(WAEngine);
     uint32_t (*start)(WAHooks);
     uint64_t (*receive)(void);
     size_t (*request)(uint64_t,uint8_t *,size_t);

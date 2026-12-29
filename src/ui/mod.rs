@@ -19,8 +19,8 @@ use crate::backend::LinkStatus;
 use crate::model::{Action, Page, ToastKind};
 use crate::theme::{self, Icon};
 
-/// Regions drawn by an embedding desktop window. A standalone or recovery
-/// window always uses the full built-in layout.
+/// Regions drawn by an embedding desktop window. Recovery owns its full
+/// window while sharing the launcher's text, layout and composer rules.
 #[derive(Clone, Copy, Default)]
 pub enum Hosted {
     #[default]

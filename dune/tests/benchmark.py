@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import json
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -27,17 +28,27 @@ def isolated(home):
                 PATH="/usr/bin:/bin", LANG="en_US.UTF-8")
 
 
-def stage(source, folder):
+def stage(source, folder, optimized):
     folder.mkdir()
+    checksums = {}
     for filename in ["whatsapp", "libwhatsapp_fixture.dylib"]:
-        path = source / filename
+        # Both launchers resolve the same detached fixture name. Preserve
+        # their private directory layout when selecting the optimized build.
+        path = source / ("libwhatsapp_fixture_release.dylib"
+                         if optimized and filename.endswith(".dylib") else filename)
         if path.is_symlink() or not path.is_file():
             raise RuntimeError(f"Missing or linked benchmark input {path}")
         copy = folder / filename
         shutil.copy2(path, copy)
+        # Preserve the identity of each input before the temporary signature.
+        with copy.open("rb") as handle:
+            digest = hashlib.sha256()
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+            checksums[path.name] = digest.hexdigest()
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", copy],
                        env=isolated(folder), cwd=folder, check=True, capture_output=True)
-    return folder / "whatsapp"
+    return folder / "whatsapp", checksums
 
 
 def measure(command, folder):
@@ -178,6 +189,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before",type=Path,help="Prior dist folder with matching fixture")
     parser.add_argument("after",type=Path,nargs="?",default=ROOT/"dist")
+    parser.add_argument("--optimized", action="store_true",
+                        help="Require a release fixture in both input folders.")
     parser.add_argument("--composer",action="store_true",help="Time multiline input, autocomplete, picker and staged files instead of the standard scenes.")
     parser.add_argument("--rounds",type=int,default=5,help="Recorded scene pairs after one warm-up pair")
     args=parser.parse_args()
@@ -185,14 +198,16 @@ def main():
         parser.error("Use a positive number of rounds on native Apple Silicon")
     with tempfile.TemporaryDirectory(prefix="wa-paired-") as work:
         folder=Path(work)
-        programs={label:stage(source.resolve(),folder/label) for label,source in
-                  [("before",args.before),("after",args.after)]}
+        programs, inputs = {}, {}
+        for label, source in [("before", args.before), ("after", args.after)]:
+            programs[label], inputs[label] = stage(source.resolve(), folder/label, args.optimized)
         rows=[] if args.composer else archive(programs,folder)
         rows.extend(shots(programs,folder,args.rounds,COMPOSER if args.composer else SCENES))
         assert not list(folder.rglob("session.db"))
         output=dict(cpu=subprocess.check_output(["/usr/sbin/sysctl","-n","machdep.cpu.brand_string"],
                                                 text=True).strip(),
-                    os=platform.mac_ver()[0],hold_ms=int(DELAY),summary=summarize(rows),samples=rows)
+                    os=platform.mac_ver()[0],fixture="release" if args.optimized else "debug",
+                    sha256=inputs,hold_ms=int(DELAY),summary=summarize(rows),samples=rows)
         print(json.dumps(output,indent=2))
 
 

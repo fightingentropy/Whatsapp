@@ -1,0 +1,192 @@
+namespace whatsapp
+
+// Packed only on an explicit copy. records[0] contains the row count.
+// Each row has six byte offsets delimiting its header, body, quote, marker
+// and reactions, then two presence bits and a placement-table offset.
+// Each placement table starts with a count and has count+1 byte offsets.
+// Neither the input nor any part of the selection survives the call.
+const COPY_WORDS:u64=8
+fn copy_record(row:u64)->u64{1+row*COPY_WORDS}
+fn valid_copy(records:[u64],bytes:u64)->bool{
+    if records.len<1||records[0]>(records.len-1)/COPY_WORDS{return false}
+    for row in 0..records[0]{
+        let p=copy_record(row)
+        for k in p..(p+5){if records[k]>records[k+1]{return false}}
+        if records[p+5]>bytes{return false}
+        let emoji=records[p+7]
+        if emoji>=records.len||records.len-emoji<2||records[emoji]>records.len-emoji-2{return false}
+        for k in (emoji+1)..(emoji+1+records[emoji]){
+            if records[k]>records[k+1]||records[k+1]>bytes{return false}
+        }
+    }
+    true
+}
+fn placeholder(data:[u8],i:u64)->bool{
+    // U+2B1B is the single placeholder glyph used by the Mac emoji painter.
+    i+2<data.len&&data[i]==226&&data[i+1]==172&&data[i+2]==155
+}
+fn emit_range(data:[u8],mut out:[u8],pos:u64,start:u64,end:u64)->u64{
+    if pos>out.len||end-start>out.len-pos{return NONE}
+    let k=pos
+    for j in start..end{out[k]=data[j];k+=1}
+    k
+}
+fn restore_body(records:[u64],data:[u8],p:u64,start:u64,end:u64,mut out:[u8],pos:u64)->u64{
+    let table=records[p+7]
+    let count=records[table]
+    if count==0{return emit_range(data,mut out,pos,start,end)}
+    let emoji=0u64
+    let plain=start
+    let cursor=pos
+    let i=records[p+1]
+    while i<end&&emoji<count{
+        if placeholder(data,i){
+            if i>=start{
+                let k=table+1+emoji
+                cursor=emit_range(data,mut out,cursor,plain,i)
+                cursor=emit_range(data,mut out,cursor,records[k],records[k+1])
+                plain=i+3
+            }
+            emoji+=1
+            i+=3
+        }else{i+=1}
+    }
+    emit_range(data,mut out,cursor,plain,end)
+}
+fn emit_row(records:[u64],data:[u8],row:u64,start:u64,size:u64,mut out:[u8],pos:u64)->u64{
+    let p=copy_record(row)
+    let cursor=pos
+    if cursor>0{
+        if cursor>=out.len{return NONE}
+        out[cursor]=10
+        cursor+=1
+    }
+    cursor=emit_range(data,mut out,cursor,records[p],records[p+1])
+    if (records[p+6]&1)!=0{
+        cursor=emit_range(data,mut out,cursor,records[p+2],records[p+3])
+        if cursor>=out.len{return NONE}
+        out[cursor]=32
+        cursor+=1
+    }
+    if (records[p+6]&2)!=0{
+        cursor=emit_range(data,mut out,cursor,records[p+3],records[p+4])
+        if size>0{
+            if cursor>=out.len{return NONE}
+            out[cursor]=32
+            cursor+=1
+        }
+    }
+    let body=records[p+1]+start
+    cursor=restore_body(records,data,p,body,body+size,mut out,cursor)
+    emit_range(data,mut out,cursor,records[p+4],records[p+5])
+}
+fn render_path(records:[u64],data:[u8],path:[u64],n:u64,mut out:[u8])->u64{
+    let cursor=0u64
+    let next=path[0]
+    for j in 0..n{
+        let row=path[3*j]
+        // Only non-text messages with a media marker contribute a line
+        // between two matched bodies. A hidden text row must stay hidden.
+        for k in next..row{
+            let p=copy_record(k)
+            if records[p+1]==records[p+2]&&(records[p+6]&2)!=0{
+                cursor=emit_row(records,data,k,0,0,mut out,cursor)
+            }
+        }
+        let p=copy_record(row)
+        let size=path[3*j+2]
+        let start=if j==0{records[p+2]-records[p+1]-size}else{0u64}
+        cursor=emit_row(records,data,row,start,size,mut out,cursor)
+        next=row+1
+    }
+    cursor
+}
+fn after_break(text:[u8],at:u64)->u64{
+    if at>=text.len||text[at]!=10{return NONE}
+    let pos=if at+1<text.len&&text[at+1]==10{at+2}else{at+1}
+    if pos<text.len{pos}else{NONE}
+}
+// A stack of (row, offset in selection, matched bytes) preserves the
+// longest-tail/first-compatible-row search without recursive calls. Cache
+// failed suffixes so repeated message bodies do not repeatedly expand them.
+fn follow_rows(text:[u8],records:[u64],data:[u8],mut path:[u64],mut failed:[u64])->u64{
+    let depth=1u64
+    let row=path[0]+1
+    let pos=after_break(text,path[2])
+    if pos==NONE{return 0}
+    loop{
+        let hash=2*(pos%(failed.len/2))
+        let first=path[3*(depth-1)]+1
+        if row==records[0]||(failed[hash]==pos&&row>=failed[hash+1]){
+            failed[hash]=pos
+            failed[hash+1]=first
+            if depth==1{return 0}
+            depth-=1
+            row=path[3*depth]+1
+            pos=path[3*depth+1]
+            continue
+        }
+        let p=copy_record(row)
+        let body=data[records[p+1]..records[p+2]]
+        if body.len>0{
+            let size=std.num.min(body.len,text.len-pos)
+            if prefix_at(text,body[0..size],pos){
+                path[3*depth]=row
+                path[3*depth+1]=pos
+                path[3*depth+2]=size
+                if size==text.len-pos{return depth+1}
+                let next=after_break(text,pos+size)
+                if next!=NONE{
+                    depth+=1
+                    pos=next
+                }
+            }
+        }
+        row+=1
+    }
+}
+@export("desk_copy")
+pub fn transcript_copy(text:[u8],records:[u64],data:[u8],mut out:[u8])->u64{
+    if text.len==0||!valid_copy(records,data.len)||records[0]==0{return 0}
+    let lines=false
+    let emoji=false
+    for i in 0..text.len{
+        if text[i]==10{lines=true}
+        if placeholder(text,i){emoji=true}
+    }
+    if lines&&records[0]>1{
+        provide{std.mem.Arena}{
+            let path=std.slice.new<u64>(3*std.num.min(records[0],text.len),0u64)
+            let failed=std.slice.new<u64>(2*std.num.min(4096u64,text.len),NONE)
+            for row in 0..(records[0]-1){
+                let p=copy_record(row)
+                let body=data[records[p+1]..records[p+2]]
+                let first=body.len-std.num.min(text.len,body.len)
+                for cut in first..body.len{
+                    let size=body.len-cut
+                    if body[cut]!=text[0]||!prefix_at(text,body[cut..body.len],0){continue}
+                    if size==text.len{break}
+                    if text[size]!=10{continue}
+                    path[0]=row
+                    path[2]=size
+                    let n=follow_rows(text,records,data,mut path,mut failed)
+                    if n>1{return render_path(records,data,path,n,mut out)}
+                }
+            }
+        }
+    }
+    if emoji{
+        for row in 0..records[0]{
+            let p=copy_record(row)
+            let body=data[records[p+1]..records[p+2]]
+            if text.len>body.len{continue}
+            for at in 0..(body.len-text.len+1){
+                if body[at]==text[0]&&prefix_at(body,text,at){
+                    let start=records[p+1]+at
+                    return restore_body(records,data,p,start,start+text.len,mut out,0)
+                }
+            }
+        }
+    }
+    0
+}

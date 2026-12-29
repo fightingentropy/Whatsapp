@@ -166,3 +166,92 @@ pub fn verify_drops(policy: extern "C" fn(u32, *mut u8, usize) -> u64, dir: &std
     }
     app.shutdown();
 }
+
+/// Run the real selection plugin, offscreen row replay and copy hook. The
+/// platform output is inspected in memory and never applied to a clipboard.
+pub fn verify_copy(layout: ConversationLayout, dir: &std::path::Path) {
+    fn sweep(regions: ui::Hosted, dirs: AppDirs, full: bool) -> String {
+        dirs.ensure().expect("isolated copy replay");
+        let (mut app, _events) = App::headless(dirs, Settings::default());
+        whatsapp::demo::populate(&mut app);
+        whatsapp::demo::long_history(&mut app, 160);
+        let chat = app.open_chat.as_ref().unwrap().clone();
+        for (i, message) in app
+            .conversations
+            .get_mut(&chat)
+            .unwrap()
+            .messages
+            .iter_mut()
+            .enumerate()
+        {
+            message.timestamp = 1_800_000_000 + i as i64 * 60;
+        }
+        app.sidebar_visible = false;
+        let ctx = Context::default();
+        app.attach(&ctx);
+        ui::host_regions(&ctx, regions);
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("full-message-layout"), full));
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        app.actions.push(Action::ScrollTo("long-80".into()));
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let view = app.selection_view.lock().unwrap().unwrap();
+        let body = app.conversations[&chat]
+            .messages
+            .iter()
+            .find_map(|message| {
+                let key = bubble_id(&chat, &message.id).with("body");
+                ctx.data(|d| d.get_temp::<Rect>(key))
+                    .filter(|r| view.contains_rect(*r))
+            })
+            .expect("visible sample body");
+        let from = body.left_top() + egui::vec2(4., 3.);
+        let below = egui::pos2(view.center().x, view.bottom() + 500.);
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut frames = vec![
+            vec![Event::PointerMoved(from), press(from, true)],
+            vec![Event::PointerMoved(below), Event::PointerGone],
+        ];
+        frames.extend((0..14).map(|_| vec![Event::PointerMoved(below)]));
+        frames.extend([vec![press(below, false)], vec![Event::Copy], vec![]]);
+        let mut copied = None;
+        for events in frames {
+            let output = frame(&mut app, &ctx, events);
+            if !full {
+                let count = ctx
+                    .data(|d| d.get_temp::<usize>(egui::Id::new("message-layout-count")))
+                    .unwrap();
+                assert!(count < 50, "selection should replay cached rows");
+                assert_eq!(app.copy_rows.lock().unwrap().len(), 160);
+            }
+            for cmd in output.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = cmd {
+                    copied = Some(text);
+                }
+            }
+        }
+        app.shutdown();
+        copied.expect("selection produced copy output")
+    }
+    for (mode, regions) in [
+        ("pane", ui::Hosted::Conversation(layout)),
+        ("full-window", ui::Hosted::None),
+    ] {
+        let cached = sweep(
+            regions,
+            AppDirs::under(&dir.join(mode).join("cached")),
+            false,
+        );
+        let full = sweep(regions, AppDirs::under(&dir.join(mode).join("full")), true);
+        assert!(cached.starts_with('[') && cached.matches("] ").count() >= 2);
+        assert!(cached == full, "selection changed with cached glyphs");
+    }
+}

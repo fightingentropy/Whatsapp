@@ -1,5 +1,5 @@
 //! A synchronous layout pass over dimensions and flags. The delegate comes
-//! from the embedding window. Recovery mode keeps the original layout here.
+//! from the launcher before either Metal or OpenGL creates a window.
 //! Demo builds evaluate both decisions independently on every drawn frame.
 use super::*;
 
@@ -14,7 +14,6 @@ pub struct ConversationLayout {
     pub card: extern "C" fn(f32, f32) -> f32,
     pub edge: extern "C" fn(f32, f32, f32, f32) -> f32,
     pub history: extern "C" fn(f32, f32, f32, u32) -> u32,
-    pub markup: crate::markup::InlinePass,
     pub rank: extern "C" fn(*const u8, usize, *const u8, usize, u32) -> u32,
     pub completion: extern "C" fn(*const u8, usize, u32) -> u32,
     pub media: extern "C" fn(f32, f32, f32, f32, u32, *mut f32, usize) -> u64,
@@ -51,14 +50,28 @@ pub(super) struct Row {
 
 impl Layout {
     #[inline]
+    fn delegate(self) -> Option<ConversationLayout> {
+        self.0
+            .or_else(|| crate::desktop_text::current().map(|engine| engine.layout))
+    }
+    #[inline]
     fn choose<T: std::fmt::Debug + PartialEq>(
         self,
         delegate: impl FnOnce(ConversationLayout) -> T,
         standalone: impl FnOnce() -> T,
     ) -> T {
-        let Some(host) = self.0 else {
+        // A standalone page may own its own header without owning a
+        // separate implementation of layout or composer rules. This
+        // distinction matters during sync, dialogs and OpenGL recovery.
+        let Some(host) = self.delegate() else {
+            #[cfg(any(not(dune_text), feature = "demo", test))]
             return standalone();
+            #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+            unreachable!("desktop conversation engine not installed")
         };
+        // No reference closure is executed or retained by release builds.
+        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        let _ = standalone;
         let result = delegate(host);
         #[cfg(feature = "demo")]
         assert_eq!(result, standalone(), "Dune conversation layout diverged");
@@ -218,7 +231,10 @@ impl Layout {
         cursor: usize,
         emoji: bool,
     ) -> Option<(usize, &str)> {
-        let Some(host) = self.0 else {
+        let Some(host) = self.delegate() else {
+            #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+            unreachable!("desktop completion engine not installed");
+            #[cfg(any(not(dune_text), feature = "demo", test))]
             return if emoji {
                 active_emoji(text, start, cursor)
             } else {

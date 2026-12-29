@@ -1,0 +1,142 @@
+namespace whatsapp
+
+// Recognise only the same display links as the standalone Mac client.
+// Opening an address remains an explicit action in the UI, separate from
+// this text-only pass. Punctuation beyond a balanced bracket is not a link.
+fn digit(c:u32)->bool{c>=48&&c<=57}
+fn letter(c:u32)->bool{(c>=65&&c<=90)||(c>=97&&c<=122)}
+fn alnum(c:u32)->bool{letter(c)||digit(c)}
+fn ascii_lower(c:u32)->u32{if c>=65&&c<=90{c+32}else{c}}
+fn starts_ascii(chars:[u32],at:u64,end:u64,pattern:[u8])->bool{
+    if end-at<pattern.len{return false}
+    for i in 0..pattern.len{
+        if ascii_lower(codepoint(chars[at+i]))!=pattern[i].to_u32(){return false}
+    }
+    true
+}
+fn ending(chars:[u32],at:u64,end:u64,list:[u8])->bool{
+    let start=0u64
+    for i in 0..list.len{
+        if list[i]!=32{continue}
+        if end-at==i-start&&starts_ascii(chars,at,end,list[start..i]){return true}
+        start=i+1
+    }
+    false
+}
+fn domain(chars:[u32],from:u64,end:u64)->bool{
+    let at=from
+    let label_start=from
+    while at<end{
+        let c=codepoint(chars[at])
+        if c==58{break}
+        if c==46{
+            if at==label_start||chars[at-1]==45{return false}
+            label_start=at+1
+        }else if !alnum(c)&&(c!=45||at==label_start){return false}
+        at+=1
+    }
+    if label_start==from||at-label_start<2{return false}
+    for i in label_start..at{if !letter(codepoint(chars[i])){return false}}
+    if at-label_start==2{
+        return !ending(chars,label_start,at,"js rs py ts md sh go rb cs cc hs ml so ")
+    }
+    ending(chars,label_start,at,"com net org edu gov mil int info biz name pro app dev io ai xyz site online tech cloud page shop store blog news berlin rocks world live life media email digital design studio agency club social space wiki zone today art fun one top link lol eu asia travel museum coop jobs mobi tel aero photos pics video music games team run ninja guru expert chat codes cool events health house land law money network party pub rest school science software solutions systems tools toys works academy bar beer bio cafe camp care center city coffee company fit fitness gallery group help host kitchen love market pizza press recipes review sale style tips vision watch wine yoga ")
+}
+fn punctuation(c:u32)->bool{
+    c==46||c==44||c==59||c==58||c==33||c==63||c==42||c==95||c==126
+}
+fn end_of_token(chars:[u32],start:u64,end:u64)->u64{
+    let parens=0u64
+    let brackets=0u64
+    let i=start
+    while i<end{
+        let c=codepoint(chars[i])
+        if white(chars[i])||c==60||c==62||c==34||c==39||c==123||c==125{break}
+        if c==40{parens+=1}
+        if c==91{brackets+=1}
+        if c==41{if parens==0{break};parens-=1}
+        if c==93{if brackets==0{break};brackets-=1}
+        i+=1
+    }
+    while i>start&&punctuation(chars[i-1]){i-=1}
+    i
+}
+fn token_bytes(chars:[u32],at:u64,end:u64)->u64{
+    // Only tiny tokens need the byte-vs-character distinction.
+    if end-at>8{return 9}
+    let count=0u64
+    for i in at..end{
+        let c=codepoint(chars[i])
+        count+=if c<128{1u64}else if c<2048{2u64}else if c<65536{3u64}else{4u64}
+    }
+    count
+}
+fn link_kind(chars:[u32],start:u64,end:u64)->u32{
+    let bytes=token_bytes(chars,start,end)
+    if bytes<4{return 0u32}
+    if starts_ascii(chars,start,end,"http://")||starts_ascii(chars,start,end,"https://"){
+        return if bytes>8{URL}else{0u32}
+    }
+    if starts_ascii(chars,start,end,"www."){return WEB}
+    if starts_ascii(chars,start,end,"mailto:"){return URL}
+    let mail=true
+    let host_end=end
+    for i in start..end{
+        if chars[i]==47{host_end=i;break}
+        if chars[i]==64&&mail{
+            if i>start&&domain(chars,i+1,end){return EMAIL}
+            mail=false
+        }
+    }
+    if domain(chars,start,host_end){WEB}else{0u32}
+}
+// Each mention record is [length, digit...]. Its 1-based slot identifies
+// the display name in the caller's borrowed mention table.
+fn mention_slot(chars:[u32],at:u64,end:u64,users:[u32])->u32{
+    if end-at<5{return 0u32}
+    let record=0u64
+    let slot=1u32
+    while record<users.len{
+        let n=users[record].to_u64()
+        record+=1
+        if n>users.len-record{return 0u32}
+        if n==end-at{
+            let same=true
+            for j in 0..n{
+                if users[record+j]!=codepoint(chars[at+j]){same=false;break}
+            }
+            if same{return slot}
+        }
+        record+=n
+        slot+=1
+    }
+    0u32
+}
+fn entities(chars:[u32],users:[u32],mut styles:[u32],from:u64,end:u64,style:u32){
+    let i=from
+    while i<end{
+        if i>from&&word_char(chars[i-1]){i+=1;continue}
+        let start=i
+        let c=codepoint(chars[start])
+        if c==64&&users.len>0{
+            let stop=start+1
+            while stop<end&&digit(codepoint(chars[stop])){stop+=1}
+            let slot=mention_slot(chars,start+1,stop,users)
+            if slot!=0{
+                let value=NAME|(style&QUOTED)|if slot<262144{slot<<14}else{0u32}
+                for j in start..stop{styles[j]=value}
+                i=stop
+                continue
+            }
+        }else if alnum(c){
+            let stop=end_of_token(chars,start,end)
+            let kind=link_kind(chars,start,stop)
+            if kind!=0{
+                for j in start..stop{styles[j]=style|kind}
+                i=stop
+                continue
+            }
+        }
+        i+=1
+    }
+}

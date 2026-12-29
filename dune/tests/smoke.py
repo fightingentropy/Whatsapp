@@ -24,7 +24,7 @@ SCENES = ("chat", "chat,light", "settings", "settings-search", "empty", "dune-fl
           "chat-search,dune-calendar","settings,dune-settings","dune-pull",
           "dune-controls","dune-edit","dune-read-only","typing","emoji-complete",
           "compose-emoji","picker","recording","staged","settings,dune-guide","shortcuts,dune-enter",
-          "dune-drops","dune-keys","many-chats,dune-keys","settings-search,dune-keys",
+          "dune-copy","dune-drops","dune-keys","many-chats,dune-keys","settings-search,dune-keys",
           "chat-search,dune-keys","about,dune-backdrop","shortcuts,dune-backdrop")
 
 def store(home):
@@ -129,6 +129,7 @@ def image_test(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application",type=Path,nargs="?",default=ROOT/"dist/whatsapp")
+    parser.add_argument("--optimized",action="store_true",help="Use the separate release-mode fixture library.")
     parser.add_argument("--agent-only",action="store_true")
     parser.add_argument("--all",action="store_true",help="Include longer media and history fixtures.")
     args = parser.parse_args()
@@ -140,7 +141,8 @@ def main():
         env = dict(HOME=folder,CFFIXED_USER_HOME=folder,TMPDIR=folder+"/",PATH="/usr/bin:/bin",LANG="en_US.UTF-8")
         binary = home/"whatsapp"
         shutil.copy2(source,binary)
-        shutil.copy2(ROOT/"dist/libwhatsapp_fixture.dylib",home/"libwhatsapp_fixture.dylib")
+        fixture = "libwhatsapp_fixture_release.dylib" if args.optimized else "libwhatsapp_fixture.dylib"
+        shutil.copy2(ROOT/"dist"/fixture,home/"libwhatsapp_fixture.dylib")
         # Only the throwaway copies are ad hoc signed. The installed or
         # packaged binary keeps its signature and library validation policy.
         for copy in [home/"libwhatsapp_fixture.dylib", binary]:

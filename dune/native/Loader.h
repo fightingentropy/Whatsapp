@@ -43,8 +43,12 @@ static uint32_t Prepare(void){
     BIND(receive);BIND(request);BIND(answer);
     BIND(index);BIND(lookup);BIND(project);
 #undef BIND
-    if(core.abi()!=(fixture?114:113))return 70;
-    uint32_t rc=core.prepare();
+    if(core.abi()!=(fixture?118:117))return 70;
+    ConversationLayout layout={desk_row_visible,desk_bubble_parts,desk_bubble_width,desk_card_width,desk_edge_scroll,desk_history,desk_emoji_rank,desk_completion,desk_media_size,
+        desk_controls,desk_compose_event,desk_choice,desk_field_layout,
+        desk_body_layout,desk_footer_layout,desk_reactions};
+    WAEngine engine={desk_markup,desk_copy,desk_selection,layout};
+    uint32_t rc=core.prepare(engine);
     current=@{@"shot":Host.shot?:@"",@"scene":Host.scene?:@"",@"width":@(Host.dimensions.width),@"height":@(Host.dimensions.height),@"delay":@(Host.shotDelay)};
     return rc;
 }
@@ -78,10 +82,7 @@ static uint32_t Attach(void){
         [w makeFirstResponder:Host.pane];
     }
     AlignWindow();Layout();
-    ConversationLayout layout={desk_row_visible,desk_bubble_parts,desk_bubble_width,desk_card_width,desk_edge_scroll,desk_history,desk_inline,desk_emoji_rank,desk_completion,desk_media_size,
-        desk_controls,desk_compose_event,desk_choice,desk_field_layout,
-        desk_body_layout,desk_footer_layout,desk_reactions};
-    WAHooks hooks={Schedule,Message,Texture,Begin,Mesh,End,layout,desk_drop_policy};
+    WAHooks hooks={Schedule,Message,Texture,Begin,Mesh,End,desk_drop_policy};
     uint32_t result=core.start(hooks);
     if(result)return result==2?1:70;
     Host.ready=YES;Step();return 0;

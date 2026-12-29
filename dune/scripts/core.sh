@@ -5,9 +5,15 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root/core"
 case "${1:-release}" in
   release) args=(--release); src=release; name=libwhatsapp_core.dylib ;;
+  fixture-release) args=(--release --features fixture); src=release; name=libwhatsapp_fixture_release.dylib ;;
   fixture) args=(--features fixture); src=debug; name=libwhatsapp_fixture.dylib ;;
-  *) printf >&2 'usage: %s [release|fixture]\n' "$0"; exit 2 ;;
+  *) printf >&2 'usage: %s [release|fixture|fixture-release]\n' "$0"; exit 2 ;;
 esac
+# Match the installer even when another Rust installation precedes rustup.
+toolchain=$(awk -F '"' '/^channel[[:space:]]*=/ { print $2; exit }' "$root/../rust-toolchain.toml")
+bin=$(dirname "$(rustup which --toolchain "$toolchain" rustc)")
+export PATH="$bin:$PATH" RUSTC="$bin/rustc" RUSTDOC="$bin/rustdoc"
+export WHATSAPP_DUNE_TEXT=1
 export CARGO_TARGET_DIR="${WHATSAPP_DUNE_CACHE:-$HOME/Library/Caches/org.erlin.whatsapp.dune}/core"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
 [[ $(uname -m) == arm64 && $(uname -s) == Darwin ]] || exit 1

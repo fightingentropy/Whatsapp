@@ -15,7 +15,6 @@ pub struct Hooks {
     pub begin: extern "C" fn(f32),
     pub mesh: extern "C" fn(u64, f32, f32, f32, f32, *const u8, usize, *const u32, usize),
     pub end: extern "C" fn(),
-    pub layout: whatsapp::ui::conversation::host::ConversationLayout,
     pub drop_policy: extern "C" fn(u32, *mut u8, usize) -> u64,
 }
 const _: () = assert!(size_of::<Vertex>() == 20 && std::mem::offset_of!(Vertex, color) == 16);

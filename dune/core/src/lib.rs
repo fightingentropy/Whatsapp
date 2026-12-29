@@ -1,7 +1,8 @@
 //! Desktop compatibility layer. The Dune host owns the window and inbox.
 //! Existing App actions, background loop and rich conversation renderer share
 //! one state object and one worker for the entire lifetime of the process.
-//! No protocol types, pairing strings or message histories cross the ABI.
+//! No protocol types or pairing strings cross the ABI. Text processing uses
+//! borrowed scratch buffers for a single layout or copy operation.
 mod agent;
 mod catalog;
 mod conversation;
@@ -65,6 +66,7 @@ struct Session {
     _guard: Option<single_instance::Guard>,
     pending: egui::RawInput,
     hooks: Hooks,
+    layout: whatsapp::ui::conversation::host::ConversationLayout,
     visible: bool,
     sidebar: bool,
     blocked: bool,
@@ -93,13 +95,16 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 114 } else { 113 }
+    if cfg!(feature = "fixture") { 118 } else { 117 }
 }
 
 // Invoked before the host starts AppKit. The read-only archive agent and
 // explicitly requested renderer-recovery path never construct a Dune window.
 #[unsafe(no_mangle)]
-pub extern "C" fn wa_prepare() -> u32 {
+pub extern "C" fn wa_prepare(text: whatsapp::desktop_text::Engine) -> u32 {
+    if !whatsapp::desktop_text::install(text) {
+        return 70;
+    }
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let demo = args
         .iter()
@@ -141,6 +146,10 @@ pub extern "C" fn wa_prepare() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
+    let Some(engine) = whatsapp::desktop_text::current() else {
+        return 70;
+    };
+    let layout = engine.layout;
     if DESKTOP.with(|slot| slot.borrow().is_some()) {
         return 1;
     }
@@ -163,8 +172,10 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
         whatsapp::demo::populate(&mut app);
         let page = Options::parse().demo_page;
         if page.as_deref() == Some("dune-markup") {
-            whatsapp::markup::verify_inline(hooks.layout.markup);
-            whatsapp::ui::conversation::host::verify(hooks.layout);
+            whatsapp::markup::verify();
+            whatsapp::transcript::verify();
+            whatsapp::desktop_text::verify();
+            whatsapp::ui::conversation::host::verify(layout);
         }
         whatsapp::demo::apply_flags(&mut app, page.as_deref());
         match page.as_deref() {
@@ -175,9 +186,10 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
                 let sample = app.chat_search.hits.first().unwrap().clone();
                 app.chat_search.hits = vec![sample; 24];
             }
+            Some("dune-copy") => replay::verify_copy(layout, &dir),
             Some("dune-drops") => replay::verify_drops(hooks.drop_policy, &dir),
             Some("dune-controls") => {
-                replay::verify(hooks.layout, &dir);
+                replay::verify(layout, &dir);
                 app.actions.push(Action::Reply("ada-link".into()));
             }
             Some("dune-edit") => app.actions.push(Action::Edit("ada-link".into())),
@@ -236,6 +248,7 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
         _guard: guard,
         pending: Default::default(),
         hooks,
+        layout,
         sidebar,
         visible: true,
         blocked: false,
@@ -322,7 +335,7 @@ impl Session {
             let regions = if flags & 32 != 0 {
                 whatsapp::ui::Hosted::Page
             } else if flags & 16 != 0 {
-                whatsapp::ui::Hosted::Conversation(self.hooks.layout)
+                whatsapp::ui::Hosted::Conversation(self.layout)
             } else {
                 whatsapp::ui::Hosted::None
             };

@@ -319,9 +319,12 @@ any menu-bar process. For a first installation supply CODESIGN_IDENTITY.
 The [Dune desktop](dune/README.md) draws the inbox, conversation header,
 in-chat search, calendar, Settings, About and keyboard shortcut sheets.
 Blood handles chat matching and pagination, message layout and menus, reaction
-grouping, composer controls, inline styles, emoji ranking, keyboard navigation
-and read-only agent query planning. The shared Rust library paints rich controls
-and retains the multiline editor, selection, media controls, archive, agent
+grouping, composer controls, emoji ranking, keyboard navigation and read-only
+agent query planning. The same Blood engine parses multiline formatting,
+links and mentions, constrains selection drags, restores copied emoji and
+reconstructs quotes and message headers in both Metal and OpenGL windows.
+The shared Rust library paints egui controls, shapes glyphs, caches selection
+geometry and retains the multiline editor, media controls, archive, agent
 transport, device linking and messaging engine. Use `--renderer open-gl` for
 renderer recovery. The Cargo diagnostic harness and older measurements in
 [PERFORMANCE.md](PERFORMANCE.md) cover the compatibility renderer. Use the

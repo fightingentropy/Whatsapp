@@ -13,6 +13,7 @@ pub mod backend;
 pub mod background;
 #[cfg(any(test, feature = "demo"))]
 pub mod demo;
+pub mod desktop_text;
 pub mod emoji;
 pub mod facebook;
 pub mod gif_video;

@@ -1,77 +1,148 @@
 namespace whatsapp
 
-// One byte per Unicode scalar. The renderer supplies character classes only,
-// preserving Unicode boundary semantics without copying text or sender data.
-// The output mask is bold=1, italic=2, strike=4, mono=8 or delimiter=128.
-const STAR:u8=1
-const LOW_LINE:u8=2
-const TILDE:u8=4
-const TICK:u8=8
-const WORD:u8=16
-const SPACE:u8=32
-const SKIP:u8=128
+// One scalar per slot. Rust supplies Unicode alphanumeric and whitespace
+// properties in the high bits. Dune emits a style/role for each source
+// scalar. Keeping source positions lets egui use its own emoji glyph map.
+const SCALAR:u32=0x1fffff
+const WORD:u32=0x200000
+const SPACE:u32=0x400000
+const STRONG:u32=1
+const EMPHASIS:u32=2
+const STRIKE:u32=4
+const MONO:u32=8
+const QUOTED:u32=16
+const BREAK:u32=32
+const BAR:u32=64
+const SKIP:u32=128
+const BULLET:u32=256
+const URL:u32=512
+const WEB:u32=1024
+const EMAIL:u32=2048
+const NAME:u32=4096
+const BLANK_CODE:u32=8192
 
-fn marker(c:u8)->bool{c==STAR||c==LOW_LINE||c==TILDE}
-fn closes(chars:[u8],i:u64)->bool{
-    i>0&&chars[i-1]!=SPACE&&chars[i-1]!=chars[i]&&(i+1==chars.len||chars[i+1]!=WORD)
+fn codepoint(c:u32)->u32{c&SCALAR}
+fn word_char(c:u32)->bool{(c&WORD)!=0}
+fn white(c:u32)->bool{(c&SPACE)!=0}
+fn marker(c:u32)->u32{
+    if c==42{STRONG}else if c==95{EMPHASIS}else if c==126{STRIKE}else{0u32}
 }
-fn opens(chars:[u8],i:u64)->bool{
-    (i==0||chars[i-1]!=WORD)&&i+1<chars.len&&chars[i+1]!=SPACE&&chars[i+1]!=chars[i]
+fn closes(chars:[u32],i:u64,from:u64,end:u64)->bool{
+    i>from&&!white(chars[i-1])&&chars[i-1]!=chars[i]&&(i+1==end||!word_char(chars[i+1]))
 }
-fn triple(chars:[u8],i:u64)->bool{
-    i+2<chars.len&&chars[i]==TICK&&chars[i+1]==TICK&&chars[i+2]==TICK
+fn opens(chars:[u32],i:u64,from:u64,end:u64)->bool{
+    (i==from||!word_char(chars[i-1]))&&i+1<end&&!white(chars[i+1])&&chars[i+1]!=chars[i]
 }
-fn mono_end(chars:[u8],i:u64,width:u64)->u64{
+fn triple(chars:[u32],i:u64,end:u64)->bool{
+    i+2<end&&chars[i]==96&&chars[i+1]==96&&chars[i+2]==96
+}
+fn mono_end(chars:[u32],i:u64,width:u64,end:u64)->u64{
     let j=i+width
-    while j<chars.len{
-        if chars[j]==TICK&&(width==1||triple(chars,j)){return j}
+    while j<end{
+        if chars[j]==96&&(width==1||triple(chars,j,end)){return j}
         j+=1
     }
     NONE
 }
-@export("desk_inline")
-pub fn inline_pass(chars:[u8],mut style:[u8])->u64{
-    if style.len!=chars.len{return 0}
-    // Index possible closing markers once. Long malformed messages with
-    // repeated openers stay linear even when a matching closer never comes.
+fn inline_styles(chars:[u32],mut styles:[u32],from:u64,end:u64,quote:u32){
+    // Track each last legal closing delimiter once. Long runs of unmatched
+    // emphasis markers don't rescan the remainder of the paragraph.
     let stars=0u64
     let italics=0u64
     let strikes=0u64
-    for at in 0..chars.len{
-        let c=chars[at]
-        if marker(c)&&closes(chars,at){
-            if c==STAR{stars=at}
-            else if c==LOW_LINE{italics=at}
+    for at in from..end{
+        let bit=marker(chars[at])
+        if bit!=0&&closes(chars,at,from,end){
+            if bit==STRONG{stars=at}
+            else if bit==EMPHASIS{italics=at}
             else{strikes=at}
         }
     }
-    let flags=0u8
-    let i=0u64
-    while i<chars.len{
+    let flags=quote
+    let i=from
+    while i<end{
         let c=chars[i]
-        if c==TICK{
-            let width=if triple(chars,i){3u64}else{1u64}
-            let stop=mono_end(chars,i,width)
+        if c==96{
+            let width=if triple(chars,i,end){3u64}else{1u64}
+            let stop=mono_end(chars,i,width,end)
             if stop!=NONE&&stop>i+width{
-                for j in i..(i+width){style[j]=SKIP}
-                for j in (i+width)..stop{style[j]=TICK}
-                for j in stop..(stop+width){style[j]=SKIP}
+                for j in i..(i+width){styles[j]=SKIP}
+                for j in (i+width)..stop{styles[j]=MONO|quote}
+                for j in stop..(stop+width){styles[j]=SKIP}
                 i=stop+width
                 continue
             }
         }
-        if marker(c){
-            let last=if c==STAR{stars}else if c==LOW_LINE{italics}else{strikes}
-            let change=if (flags&c)!=0{closes(chars,i)}else{i<last&&opens(chars,i)}
+        let bit=marker(c)
+        if bit!=0{
+            let last=if bit==STRONG{stars}else if bit==EMPHASIS{italics}else{strikes}
+            let change=if (flags&bit)!=0{closes(chars,i,from,end)}else{i<last&&opens(chars,i,from,end)}
             if change{
-                flags=flags^c
-                style[i]=SKIP
+                flags=flags^bit
+                styles[i]=SKIP
                 i+=1
                 continue
             }
         }
-        style[i]=flags
+        styles[i]=flags
         i+=1
     }
+}
+fn paragraph(chars:[u32],users:[u32],mut styles:[u32],from:u64,end:u64,block:bool)->bool{
+    let first=from
+    while first<end&&white(chars[first]){first+=1}
+    let last=end
+    while last>first&&white(chars[last-1]){last-=1}
+    if last-first==3&&triple(chars,first,last){
+        for i in from..end{styles[i]=SKIP}
+        return !block
+    }
+    if block{
+        for i in from..end{styles[i]=MONO}
+        if from==end&&from>0{styles[from-1]=BREAK|BLANK_CODE}
+        return true
+    }
+    let quote=0u32
+    let start=from
+    if start<end&&chars[start]==62{
+        quote=QUOTED
+        styles[start]=BAR|QUOTED
+        start+=1
+        if start<end&&codepoint(chars[start])==32{styles[start]=SKIP;start+=1}
+    }
+    let body=start
+    while body<end&&white(chars[body]){body+=1}
+    if body+1<end&&codepoint(chars[body+1])==32{
+        let mark=chars[body]
+        if mark==42||mark==45||mark==8226||mark==9702{
+            for i in start..(body+1){styles[i]=BULLET|quote}
+            styles[body+1]=SKIP
+            start=body+2
+        }
+    }
+    inline_styles(chars,mut styles,start,end,quote)
+    let i=start
+    while i<end{
+        let tag=styles[i]
+        let next=i+1
+        while next<end&&styles[next]==tag{next+=1}
+        if (tag&(MONO|SKIP))==0{entities(chars,users,mut styles,i,next,tag)}
+        i=next
+    }
+    false
+}
+@export("desk_markup")
+pub fn markup(chars:[u32],users:[u32],mut styles:[u32])->u64{
+    if styles.len!=chars.len{return 0}
+    let start=0u64
+    let block=false
+    for i in 0..chars.len{
+        if codepoint(chars[i])==10{
+            block=paragraph(chars,users,mut styles,start,i,block)
+            styles[i]=BREAK
+            start=i+1
+        }
+    }
+    let _=paragraph(chars,users,mut styles,start,chars.len,block)
     chars.len
 }

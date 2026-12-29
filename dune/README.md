@@ -6,13 +6,15 @@ The Mac app runs one launcher, one window and one linked messaging worker. Blood
 
 - `src/catalog.blood` reads compact flags and timestamps from the in-memory model. It selects chats and contacts, searches both folders, sorts by pin and activity, pages the results and formats previews. Only the selected page needs row details and avatars. `src/navigation.blood` reveals the selected chat or search hit after layout, including on pages with extra labels and controls.
 - `src/conversation.blood` and `src/search.blood` render presence, group typing, chat controls and local search results. The calendar sends a civil date to the archive, which computes the time range in the local time zone.
-- `src/transcript.blood` runs inside the rich message layout loop. It determines visibility, sender grouping, bubble and card widths, image and sticker dimensions, reaction grouping, timestamp placement, selection edge scrolling and when the conversation needs more history. `src/markup.blood` handles inline formatting. The engine calls these functions synchronously with temporary buffers and measurements.
+- `src/transcript.blood` runs inside the rich message layout loop. It determines visibility, sender grouping, bubble and card widths, image and sticker dimensions, reaction grouping, timestamp placement, selection edge scrolling and when the conversation needs more history.
+- `src/markup.blood` and `src/entities.blood` identify formatted runs, fenced blocks, quotes, bullets, links, email addresses and named mentions. Each source character receives a role. The renderer applies the font, color and resolved display name, then maps the visible characters to glyphs. Previews and selectable message bodies use the same parser.
+- `src/selection.blood` controls pointer capture outside the viewport and keeps incoming and outgoing bubbles in a shared selection column. `src/copy.blood` reconstructs selected transcript lines, including partial endpoints, crossed attachments, reply context, reactions and emoji. It uses an explicit stack to handle long histories. The copy hook supplies only registered rows, using borrowed buffers during the call. No text goes to another process.
 - `src/controls.blood` describes the editable, read-only, reply, edit, attachment and voice strips, picker tabs and the right-click menu. It chooses the controls, captions and available actions for the current state. `src/composer.blood` handles field sizing, Enter and Escape, emoji ranking, standalone triggers, completion lists and picker movement. Keyboard submission requires a focused editor. The library binds a click to the actual chat and message before queuing an action.
 - `src/guide.blood` draws the full-window shortcut and About sheets. The shortcut list follows the current Enter preference. Choose **Done**, press Escape or click the surrounding space to return.
 - `src/preferences.blood` handles settings search, appearance and thirteen switches. Only non-secret preferences cross the settings interface.
 - `src/agent.blood` processes all six read-only tools for JSON and MCP. It checks request shape, identifiers, date and size limits, escapes literal searches and chooses a trigram phrase for longer queries. The archive accepts bound values and enforces its own schema, cursor, row, byte, time and attachment restrictions.
 
-The app still requires Rust. `core/` builds an in-process library over the existing `whatsapp` crate. Rust owns the shared model, archive, account and credential controls, startup guard, protocol, authentication, background worker and storage. It paints the Blood control descriptions in egui and retains the multiline editor, rich text and selection, link and mention resolution, attachment preparation, media playback, voice recording, remaining dialogs and the recovery interface. The standalone renderer supplies equivalent controls when there is no Dune host. It sends indexed triangles and texture updates to the native Metal painter. The iOS target stays independent of this window.
+The app still requires Rust. `core/` builds an in-process library over the existing `whatsapp` crate. Rust owns the shared model, archive, account and credential controls, startup guard, protocol, authentication, background worker and storage. It paints the Blood control descriptions in egui, resolves names from the model, handles clicks on links, shapes glyphs and caches exact offscreen row geometry. It retains the multiline editor, egui selection plugin, attachment preparation, media playback, voice recording, remaining dialogs and the recovery interface. It sends indexed triangles and texture updates to the native Metal painter. The iOS target stays independent of this window.
 
 ## Using the inbox
 
@@ -30,7 +32,7 @@ The identity stays `org.erlin.whatsapp`. The app acquires the existing single-in
 
 The read-only `agent` CLI and MCP stdio requests run before GUI setup, migration or connecting. The existing clap parser and rmcp stdio transport preserve the command grammar, version negotiation and tool schemas. See [Agent access](../docs/AGENT_ACCESS.md). Treat chat content and attachments as untrusted input.
 
-`--renderer open-gl` explicitly selects the original OpenGL recovery interface within the same library. That mode uses the previous inbox and window handling. The Cargo diagnostic harness and Dune core call the same recovery function in src/recovery.rs. The Dune launcher and Metal child view are the normal path.
+`--renderer open-gl` explicitly selects the original OpenGL recovery interface within the same library. That mode uses the previous inbox and window handling. The launcher installs the text, layout and composer callbacks before selecting either renderer. The release core excludes the standalone markup parser, transcript matcher and pointer rules. The independent Cargo diagnostic harness keeps its own implementation, also used by the detached fixture for differential checks. The Dune launcher and Metal child view are the normal path.
 
 ## Building
 
@@ -44,7 +46,7 @@ dune/scripts/build.sh release
 dune/scripts/core.sh release
 ```
 
-The release build uses the M1 baseline. Always rebuild the window and both libraries together when the callback interface changes. Production and fixture libraries have separate ABI numbers, and a mismatch stops startup. The host’s object cache is scoped to its compiler and target CPU. Cargo uses the repository’s `aarch64-apple-darwin` target and the adapter’s own lockfile. The standalone host finds the library beside it. Bundle the two outputs as follows.
+The release build uses the M1 baseline. `scripts/core.sh` selects the compiler pinned by `rust-toolchain.toml` and sets `WHATSAPP_DUNE_TEXT=1` for its Cargo build only. This tells the shared crate to require the launcher's engine. Use this script to produce the packaged library. Always rebuild the window and both libraries together when the callback interface changes. Production and fixture libraries have separate ABI numbers, and a mismatch stops startup. The host’s object cache is scoped to its compiler and target CPU. Cargo uses the repository’s `aarch64-apple-darwin` target and the adapter’s own lockfile. The standalone host finds the library beside it. Bundle the two outputs as follows.
 
 | Build output | Bundle path |
 | --- | --- |
@@ -61,12 +63,14 @@ Build a separate fixture library. Leave it out of release packages. The demo req
 dune/scripts/core.sh fixture
 python3 dune/tests/smoke.py --all
 python3 dune/tests/smoke.py /path/to/Whatsapp.app --all
+dune/scripts/core.sh fixture-release
+python3 dune/tests/smoke.py /path/to/Whatsapp.app --all --optimized
 dune/dist/whatsapp --demo --demo-page chat,light --demo-shot /tmp/whatsapp-demo.png
 ```
 
-The test script copies the launcher and only the fixture library to a private temporary directory. It ad hoc signs those two copies and uses a fresh home. `--agent-only --all` runs full archive checks including 64 JSON requests and seven pipelined MCP calls, legacy positional arguments, timestamp ties, literal search, cursor scope and attachment confinement. It checks that SQLite files stay unchanged.
+The optimized run uses a release-mode fixture. Both fixture libraries have a detached worker and are excluded from the app bundle. The test script copies the launcher and only the selected fixture library to a private temporary directory. It ad hoc signs those two copies and uses a fresh home. `--agent-only --all` runs full archive checks including 64 JSON requests and seven pipelined MCP calls, legacy positional arguments, timestamp ties, literal search, cursor scope and attachment confinement. It checks that SQLite files stay unchanged.
 
-The full run exercises 41 views and interactions, including archived search, contacts, a 10,000-chat list, long history, photos, a leap-day selection and Settings changes on disposable data. Fixture builds compare each Dune chat projection with the standalone model. They also compare layout decisions on rendered frames and test 512 synthetic Unicode markup samples, emoji scores and media dimensions against the prior implementation.
+The full run exercises 42 views and interactions, including archived search, contacts, a 10,000-chat list, long history, photos, a leap-day selection and Settings changes on disposable data. Fixture builds compare each Dune chat projection with the standalone model. They compare layout decisions on rendered frames, emoji scores, media dimensions and the parsed runs for every rendered message. A dedicated scene checks 3,072 generated markup samples plus named mentions, nested delimiters, Unicode and address boundaries. It also checks 4,096 generated transcript copies, 972 pointer and column cases, and a nonrecursive 8,192-row copy. Another scene drags a selection beyond the viewport and compares copied text from cached and full layout over a 160-message history, in both the embedded and full-window layouts. Copy commands are inspected in memory before any system clipboard access.
 
 Dune replays keyboard and pointer input against both search fields, Settings, the 10,000-chat list and the About and shortcut sheets. They check focus, dismissal, filtered page transitions and offscreen selection. A detached 40-file batch checks warnings, preserved edit text, file order, rejection of directories and relative paths, and clearing the reply when staging. These fixtures bypass the live Finder pasteboard.
 
@@ -78,6 +82,8 @@ Keep the prior launcher and its matching offline library together in a separate 
 
 ~~~sh
 python3 -IB dune/tests/benchmark.py /path/to/prior/dist dune/dist --rounds 5
+# With fixture-release libraries built for both launchers
+python3 -IB dune/tests/benchmark.py /path/to/prior/dist dune/dist --rounds 5 --optimized
 ~~~
 
 Append `--composer` to time a multiline draft, emoji autocomplete, the picker and staged attachments in place of the standard scenes and archive checks. Both builds need to support these demo pages.
