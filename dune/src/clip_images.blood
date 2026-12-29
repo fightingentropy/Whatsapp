@@ -1,0 +1,44 @@
+namespace whatsapp
+
+// Check the complete declared canvas before allocating decoder state.
+// 0 is an unrecognised header (stills may try an ordinary image reader),
+// 1 is a recognised but unsafe canvas, 2 is safe for the animation decoder.
+@export("desk_clip_canvas")
+pub fn clip_canvas(webp:u32,header:[u8])->u32{
+    let w=0u64
+    let h=0u64
+    if webp==0{
+        if header.len<10||!std.bytes.starts_with(header,"GIF8"){return 0}
+        w=header[6].to_u64()|(header[7].to_u64()<<8)
+        h=header[8].to_u64()|(header[9].to_u64()<<8)
+    }else{
+        if header.len<30||!std.bytes.starts_with(header,"RIFF")||
+           !std.bytes.starts_with(header[8..16],"WEBPVP8X"){return 0}
+        w=1+header[24].to_u64()+(header[25].to_u64()<<8)+(header[26].to_u64()<<16)
+        h=1+header[27].to_u64()+(header[28].to_u64()<<8)+(header[29].to_u64()<<16)
+    }
+    if w==0||h==0||w>2048||h>2048{return 1}
+    2
+}
+
+fn clip_dimension(side:u64,other:u64)->u64{
+    let largest=std.num.max(CLIP_SIDE,std.num.max(side,other))
+    std.num.max(1u64,side*CLIP_SIDE/largest)
+}
+@export("desk_clip_size")
+pub fn clip_size(width:u32,height:u32)->u64{
+    let w=width.to_u64()
+    let h=height.to_u64()
+    if w<=CLIP_SIDE&&h<=CLIP_SIDE{return (w<<32)|h}
+    (clip_dimension(w,h)<<32)|clip_dimension(h,w)
+}
+
+// The native adapter copies only active rows into aligned, reusable
+// storage. Convert packed BGRA to RGBA without modifying alpha.
+@export("desk_clip_rgba")
+pub fn clip_rgba(mut pixels:[u32]){
+    for i in 0..pixels.len{
+        let p=pixels[i]
+        pixels[i]=(p&4278255360u32)|((p&255u32)<<16)|((p>>16)&255u32)
+    }
+}

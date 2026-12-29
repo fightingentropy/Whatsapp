@@ -2,6 +2,7 @@ namespace whatsapp
 
 // Offline demo only. The launcher refuses a demo with a production library.
 fn capture(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->u8 needs{Host,ui.WindowHost,std.sys.Stdio}{
+    if s.scene=="dune-media"&&!check_preview(){return 101u8}
     w.prefer(.Instant)
     let start=call("clock")
     let steps=0u64

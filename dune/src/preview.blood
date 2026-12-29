@@ -1,0 +1,102 @@
+namespace whatsapp
+
+// Preview limits are independent of the full-resolution inline player.
+// The caller keeps the compressed MP4 and the pixel buffers. Only the
+// current packet and bounded vectors of sizes and timestamps cross here.
+const CLIP_LIMIT:u64=150
+const CLIP_SIDE:u64=320
+
+// [width, height, number of samples, timescale, NAL prefix, apply policy].
+// Tiny or very short clips go directly to the OpenH264 fallback.
+@export("desk_clip_plan")
+pub fn clip_plan_abi(track:[u64],mut output:[u64])->u64{clip_plan(track,mut output)}
+fn clip_plan(track:[u64],mut output:[u64])->u64{
+    if track.len!=6||output.len!=2{return 0}
+    let w=track[0]
+    let h=track[1]
+    if w>65535||h>65535||track[2]==0||track[3]==0||track[3]>2147483647{return 0}
+    if track[5]!=0&&(w*h<640*360||track[2]<8){return 0}
+    if track[4]!=1&&track[4]!=2&&track[4]!=4{return 0}
+    output[0]=clip_dimension(w,h)
+    output[1]=clip_dimension(h,w)
+    std.num.min(track[2],CLIP_LIMIT)
+}
+
+// One parser, two consumers. VideoToolbox requires a complete sample.
+// The software decoder accepts complete NALs up to a truncated suffix.
+fn nal_end(bytes:[u8],start:u64,width:u64)->u64{
+    if width>bytes.len-start{return 0}
+    let n=0u64
+    for k in 0..width{n=(n<<8)|bytes[start+k].to_u64()}
+    if n==0||n>bytes.len-start-width{return 0}
+    start+width+n
+}
+@export("desk_clip_submit")
+pub fn clip_submit_abi(bytes:[u8],width:u64,number:u64)->u32{clip_submit(bytes,width,number)}
+fn clip_submit(bytes:[u8],width:u64,number:u64)->u32{
+    if bytes.len==0||(width!=1&&width!=2&&width!=4){return 0}
+    let pos=0u64
+    while pos<bytes.len{
+        pos=nal_end(bytes,pos,width)
+        if pos==0{return 0}
+    }
+    // Submit up to four packets before draining the hardware session.
+    if number%4==0{3u32}else{1u32}
+}
+@export("desk_clip_annex")
+pub fn clip_annex(mut bytes:[u8])->u64{
+    let pos=0u64
+    while pos<bytes.len{
+        let end=nal_end(bytes,pos,4)
+        if end==0{break}
+        bytes[pos]=0;bytes[pos+1]=0;bytes[pos+2]=0;bytes[pos+3]=1
+        pos=end
+    }
+    pos
+}
+
+@export("desk_clip_delay")
+pub fn clip_delay_abi(value:u64,scale:u64)->u64{clip_delay(value,scale)}
+fn clip_delay(value:u64,scale:u64)->u64{
+    if value==0||scale==0{return 66}
+    // CMTime's positive timescale fits an i32. Clamp before multiplying.
+    if value>=scale{return 1000}
+    std.num.max(20u64,value*1000/scale)
+}
+
+// Order timestamps before submitting any packets. Signed timestamps have
+// their sign bit flipped by the adapter. Keep callback order on ties.
+// For expected timestamps step is 1, for pending (pts, slot, ms) it is 3.
+fn clip_sort(mut table:[u64],step:u64){
+    for i in 1..table.len/step{
+        let j=i*step
+        while j>=step&&table[j]<table[j-step]{
+            for k in 0..step{
+                let temp=table[j+k]
+                table[j+k]=table[j-step+k]
+                table[j-step+k]=temp
+            }
+            j-=step
+        }
+    }
+}
+@export("desk_clip_schedule")
+pub fn clip_schedule_abi(mut times:[u64]){clip_schedule(mut times)}
+fn clip_schedule(mut times:[u64]){
+    if times.len<=CLIP_LIMIT{clip_sort(mut times,1)}
+}
+
+// A B frame from a later batch may be earlier than any frame in this
+// batch. Publish the longest contiguous prefix, then check the backlog.
+// High bit 8 requests fallback *after* publishing that prefix.
+@export("desk_clip_ready")
+pub fn clip_ready_abi(expected:[u64],mut frames:[u64],final_batch:u32)->u64{clip_ready(expected,mut frames,final_batch)}
+fn clip_ready(expected:[u64],mut frames:[u64],final_batch:u32)->u64{
+    if expected.len>CLIP_LIMIT||frames.len>3*CLIP_LIMIT||frames.len%3!=0{return 256}
+    clip_sort(mut frames,3)
+    let n=frames.len/3
+    let ready=0u64
+    while ready<n&&ready<expected.len&&frames[3*ready]==expected[ready]{ready+=1}
+    if n-ready>24||(final_batch!=0&&(ready!=n||ready!=expected.len)){return ready|256}
+    ready
+}

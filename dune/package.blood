@@ -7,11 +7,11 @@ Package {
     ffi: Ffi {
         symbols: ["desk_*"]
         macos: Link {
-            c_sources: ["native/Bridge.m", "native/Agent.m"]
+            c_sources: ["native/Bridge.m", "native/Agent.m", "native/Clip.m"]
             include_dirs: ["native"]
             c_flags: ["-std=c23","-fobjc-arc"]
             libs: ["sqlite3"]
-            frameworks: ["PDFKit","AppKit","Foundation","CoreGraphics","ImageIO","Metal","QuartzCore"]
+            frameworks: ["VideoToolbox","CoreMedia","CoreVideo","PDFKit","AppKit","Foundation","CoreGraphics","ImageIO","Metal","QuartzCore"]
         }
     }
 }

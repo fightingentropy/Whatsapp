@@ -1,4 +1,5 @@
 #pragma once
+#import "Clip.h"
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -74,6 +75,7 @@ typedef struct {
     uint32_t (*page)(uint32_t,uint32_t,uint64_t,uint64_t *,size_t);
     uint64_t (*merge)(uint32_t,uint64_t,const uint64_t *,size_t,uint64_t *,size_t);
     ConversationLayout layout;
+    WAPlayback playback;
 } WAEngine;
 typedef struct {
     void (*wake)(uint64_t);

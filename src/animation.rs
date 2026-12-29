@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 
 use egui::{ColorImage, TextureHandle, TextureOptions};
 
+mod preview;
+pub use preview::Playback;
 mod queue;
+#[cfg(any(not(dune_text), feature = "demo", test))]
 mod videotoolbox;
 
 #[cfg(feature = "demo")]
@@ -26,6 +29,7 @@ const MAX_FRAMES: usize = 150;
 /// Largest declared canvas edge accepted for GIF and WebP. Decoders allocate
 /// the whole canvas per frame, and a header can declare up to 16383 pixels.
 const MAX_CANVAS: u32 = 2048;
+#[cfg(any(not(dune_text), feature = "demo", test))]
 /// Time an unseen animation remains decoded.
 const IDLE: Duration = Duration::from_secs(20);
 /// Maximum concurrent decoders.
@@ -53,11 +57,19 @@ struct Decoded {
     frames: Vec<(ColorImage, Duration)>,
 }
 
+struct Sprite {
+    image: Arc<ColorImage>,
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    delay: Duration,
+}
+
 struct Playing {
-    frames: Vec<(Arc<ColorImage>, Duration)>,
+    frames: Vec<Sprite>,
     texture: Option<(usize, TextureHandle)>,
     bytes: usize,
     total: Duration,
+    // Dune searches cumulative frame deadlines without scanning image metadata.
+    ends: Vec<u64>,
     started: Instant,
     last_drawn: Instant,
     receiver: Option<queue::Receiver>,
@@ -168,25 +180,14 @@ pub fn frame(ctx: &egui::Context, path: &Path) -> Frame {
         return Frame::Pending;
     }
     let elapsed = now.saturating_duration_since(playing.started);
-    // Until EOF, hold the last available frame instead of looping a partial clip.
-    let mut position = if playing.complete {
-        Duration::from_nanos((elapsed.as_nanos() % playing.total.as_nanos()) as u64)
-    } else {
-        elapsed
-    };
-    let mut chosen = playing.frames.len() - 1;
-    for (index, (_, delay)) in playing.frames.iter().enumerate() {
-        if position < *delay {
-            chosen = index;
-            ctx.request_repaint_after((*delay - position).max(Duration::from_millis(10)));
-            break;
-        }
-        position -= *delay;
+    let (chosen, wait) = playing.tick(elapsed);
+    if let Some(wait) = wait {
+        ctx.request_repaint_after(wait);
     }
     match &mut playing.texture {
         Some((uploaded, texture)) => {
             if *uploaded != chosen {
-                texture.set(playing.frames[chosen].0.clone(), TextureOptions::LINEAR);
+                texture.set(playing.frames[chosen].image.clone(), TextureOptions::LINEAR);
                 *uploaded = chosen;
             }
             Frame::Ready(texture.clone())
@@ -194,7 +195,7 @@ pub fn frame(ctx: &egui::Context, path: &Path) -> Frame {
         None => {
             let texture = ctx.load_texture(
                 path.display().to_string(),
-                playing.frames[chosen].0.clone(),
+                playing.frames[chosen].image.clone(),
                 TextureOptions::LINEAR,
             );
             playing.texture = Some((chosen, texture.clone()));
@@ -210,12 +211,59 @@ impl Playing {
             texture: None,
             bytes: 0,
             total: Duration::ZERO,
+            ends: Vec::new(),
             started: now,
             last_drawn: now,
             receiver: None,
             complete: false,
             failed: false,
         }
+    }
+
+    fn dune_tick(&self, elapsed: Duration, engine: &Playback) -> (usize, Option<Duration>) {
+        let mut wait = 0;
+        let index = (engine.tick)(
+            self.ends.as_ptr(),
+            self.ends.len(),
+            elapsed.as_nanos() as u64,
+            self.complete.into(),
+            &mut wait,
+            1,
+        ) as usize;
+        (index, (wait != 0).then(|| Duration::from_nanos(wait)))
+    }
+
+    fn tick(&self, elapsed: Duration) -> (usize, Option<Duration>) {
+        if let Some(engine) = crate::desktop_text::current() {
+            let result = self.dune_tick(elapsed, &engine.playback);
+            #[cfg(feature = "demo")]
+            assert_eq!(result, self.standalone_tick(elapsed));
+            return result;
+        }
+        #[cfg(any(not(dune_text), feature = "demo", test))]
+        return self.standalone_tick(elapsed);
+        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        unreachable!("desktop playback engine not installed")
+    }
+
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    fn standalone_tick(&self, elapsed: Duration) -> (usize, Option<Duration>) {
+        // Until EOF hold the latest frame instead of looping a partial clip.
+        let mut position = if self.complete {
+            Duration::from_nanos((elapsed.as_nanos() % self.total.as_nanos()) as u64)
+        } else {
+            elapsed
+        };
+        for (index, Sprite { delay, .. }) in self.frames.iter().enumerate() {
+            if position < *delay {
+                return (
+                    index,
+                    Some((*delay - position).max(Duration::from_millis(10))),
+                );
+            }
+            position -= *delay;
+        }
+        (self.frames.len() - 1, None)
     }
 
     fn accept(&mut self, update: Update, now: Instant) {
@@ -226,12 +274,18 @@ impl Playing {
                 }
                 self.bytes += image.pixels.len() * 4;
                 self.total += delay;
-                self.frames.push((Arc::new(image), delay));
+                self.ends.push(self.total.as_nanos() as u64);
+                self.frames.push(Sprite {
+                    image: Arc::new(image),
+                    #[cfg(any(not(dune_text), feature = "demo", test))]
+                    delay,
+                });
             }
             Update::Reset => {
                 self.frames.clear();
                 self.bytes = 0;
                 self.total = Duration::ZERO;
+                self.ends.clear();
                 if let Some((uploaded, _)) = &mut self.texture {
                     *uploaded = usize::MAX;
                 }
@@ -243,6 +297,7 @@ impl Playing {
                 if self.failed {
                     self.frames.clear();
                     self.texture = None;
+                    self.ends.clear();
                     self.bytes = 0;
                 }
             }
@@ -280,6 +335,32 @@ fn receive(entries: &mut HashMap<PathBuf, Playing>, now: Instant) {
 /// Clips drawn within `DECODE_IDLE` are on screen and never evicted, so the
 /// budget is soft while they exceed it.
 fn prune(entries: &mut HashMap<PathBuf, Playing>, now: Instant, budget: usize) -> usize {
+    retire(entries, now, budget).0
+}
+
+fn retire(
+    entries: &mut HashMap<PathBuf, Playing>,
+    now: Instant,
+    budget: usize,
+) -> (usize, Option<Duration>) {
+    if entries.is_empty() {
+        return (0, None);
+    }
+    if let Some(engine) = crate::desktop_text::current() {
+        return engine.playback.retire(entries, now, budget);
+    }
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    return standalone_retire(entries, now, budget);
+    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    unreachable!("desktop playback engine not installed")
+}
+
+#[cfg(any(not(dune_text), feature = "demo", test))]
+fn standalone_retire(
+    entries: &mut HashMap<PathBuf, Playing>,
+    now: Instant,
+    budget: usize,
+) -> (usize, Option<Duration>) {
     entries.retain(|_, playing| {
         now.saturating_duration_since(playing.last_drawn)
             < if playing.complete { IDLE } else { DECODE_IDLE }
@@ -296,7 +377,14 @@ fn prune(entries: &mut HashMap<PathBuf, Playing>, now: Instant, budget: usize) -
         entries.remove(&path);
         resident -= bytes;
     }
-    resident
+    let next = entries
+        .values()
+        .map(|playing| {
+            let idle = if playing.complete { IDLE } else { DECODE_IDLE };
+            idle.saturating_sub(now.saturating_duration_since(playing.last_drawn))
+        })
+        .min();
+    (resident, next)
 }
 
 /// Makes a timed repaint arrive when it was asked for. Call it in every pass
@@ -323,15 +411,7 @@ pub fn maintain(ctx: &egui::Context) {
     let mut entries = cache.0.lock().unwrap_or_else(|p| p.into_inner());
     let now = Instant::now();
     receive(&mut entries, now);
-    prune(&mut entries, now, MAX_RESIDENT_BYTES);
-    if let Some(next) = entries
-        .values()
-        .map(|playing| {
-            let idle = if playing.complete { IDLE } else { DECODE_IDLE };
-            idle.saturating_sub(now.saturating_duration_since(playing.last_drawn))
-        })
-        .min()
-    {
+    if let Some(next) = retire(&mut entries, now, MAX_RESIDENT_BYTES).1 {
         ctx.request_repaint_after(next);
     }
 }
@@ -375,8 +455,7 @@ fn decode_image(path: &Path, extension: &str, emit: &mut Sink<'_>) -> Option<()>
     let mut file = std::fs::File::open(path).ok()?;
     let mut header = [0u8; 10];
     std::io::Read::read_exact(&mut file, &mut header).ok()?;
-    let (width, height) = gif_canvas(&header)?;
-    if !canvas_allowed(width, height) {
+    if !canvas(&header, false)? {
         return None;
     }
     std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).ok()?;
@@ -402,8 +481,7 @@ fn decode_image(path: &Path, extension: &str, emit: &mut Sink<'_>) -> Option<()>
 fn decode_webp(path: &Path, emit: &mut Sink<'_>) -> Option<()> {
     let bytes = std::fs::read(path).ok()?;
     // libwebp allocates the declared canvas up front, so check the header first.
-    let (declared_width, declared_height) = webp_canvas(&bytes)?;
-    if !canvas_allowed(declared_width, declared_height) {
+    if !canvas(&bytes, true)? {
         return None;
     }
     let decoder = webp_animation::Decoder::new(&bytes).ok()?;
@@ -439,8 +517,8 @@ pub(crate) fn still_frame(path: &Path) -> Option<ColorImage> {
     }
     let bytes = std::fs::read(path).ok()?;
     // Extended WebP (animated or not) through libwebp, which decodes one frame.
-    if let Some((width, height)) = webp_canvas(&bytes) {
-        if !canvas_allowed(width, height) {
+    if let Some(allowed) = canvas(&bytes, true) {
+        if !allowed {
             return None;
         }
         if let Ok(decoder) = webp_animation::Decoder::new(&bytes) {
@@ -462,11 +540,42 @@ pub(crate) fn still_frame(path: &Path) -> Option<ColorImage> {
     Some(to_color_image(&reader.decode().ok()?.to_rgba8()))
 }
 
+/// An unrecognized WebP header can still be a valid, ordinary still.
+/// A recognized, oversized canvas may not reach any decoder.
+fn canvas(bytes: &[u8], webp: bool) -> Option<bool> {
+    let header = &bytes[..bytes.len().min(30)];
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    let original = || {
+        let (w, h) = if webp {
+            webp_canvas(header)
+        } else {
+            gif_canvas(header)
+        }?;
+        Some(canvas_allowed(w, h))
+    };
+    if let Some(engine) = crate::desktop_text::current() {
+        let result = match (engine.playback.canvas)(webp.into(), header.as_ptr(), header.len()) {
+            0 => None,
+            2 => Some(true),
+            _ => Some(false),
+        };
+        #[cfg(feature = "demo")]
+        assert_eq!(result, original());
+        return result;
+    }
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    return original();
+    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    unreachable!("desktop playback engine not installed")
+}
+
+#[cfg(any(not(dune_text), feature = "demo", test))]
 fn canvas_allowed(width: u32, height: u32) -> bool {
     width > 0 && height > 0 && width <= MAX_CANVAS && height <= MAX_CANVAS
 }
 
 /// Logical screen size from the first ten bytes of a GIF.
+#[cfg(any(not(dune_text), feature = "demo", test))]
 fn gif_canvas(header: &[u8]) -> Option<(u32, u32)> {
     if header.len() < 10 || !header.starts_with(b"GIF8") {
         return None;
@@ -478,6 +587,7 @@ fn gif_canvas(header: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Canvas size declared by an extended (VP8X) WebP header.
+#[cfg(any(not(dune_text), feature = "demo", test))]
 fn webp_canvas(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 30 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return None;
@@ -492,26 +602,56 @@ fn webp_canvas(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((edge(24) + 1, edge(27) + 1))
 }
 
-fn to_color_image(image: &image::RgbaImage) -> ColorImage {
-    let largest = image.width().max(image.height());
-    let image = if largest > MAX_WIDTH {
-        let width =
-            ((u64::from(image.width()) * u64::from(MAX_WIDTH)) / u64::from(largest)).max(1) as u32;
-        let height =
-            ((u64::from(image.height()) * u64::from(MAX_WIDTH)) / u64::from(largest)).max(1) as u32;
-        image::imageops::resize(image, width, height, image::imageops::FilterType::Triangle)
-    } else {
-        image.clone()
+fn preview_size(w: u32, h: u32) -> (u32, u32) {
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    let original = || {
+        let largest = w.max(h);
+        if largest <= MAX_WIDTH {
+            return (w, h);
+        }
+        let scale =
+            |edge| (u64::from(edge) * u64::from(MAX_WIDTH) / u64::from(largest)).max(1) as u32;
+        (scale(w), scale(h))
     };
-    ColorImage::from_rgba_unmultiplied(
-        [image.width() as usize, image.height() as usize],
-        image.as_raw(),
-    )
+    if let Some(engine) = crate::desktop_text::current() {
+        let result = (engine.playback.size)(w, h);
+        let size = ((result >> 32) as u32, result as u32);
+        #[cfg(feature = "demo")]
+        assert_eq!(size, original());
+        return size;
+    }
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    return original();
+    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    unreachable!("desktop playback engine not installed")
+}
+
+fn to_color_image(image: &image::RgbaImage) -> ColorImage {
+    let (width, height) = preview_size(image.width(), image.height());
+    let resized;
+    let pixels = if (width, height) != image.dimensions() {
+        resized =
+            image::imageops::resize(image, width, height, image::imageops::FilterType::Triangle);
+        resized.as_raw()
+    } else {
+        image.as_raw()
+    };
+    ColorImage::from_rgba_unmultiplied([width as usize, height as usize], pixels)
+}
+
+fn hardware_stream(path: &Path, emit: &mut Sink<'_>) -> Option<()> {
+    if let Some(engine) = crate::desktop_text::current() {
+        return engine.playback.stream(path, true, emit);
+    }
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    return videotoolbox::stream(path, emit);
+    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    unreachable!("desktop playback engine not installed")
 }
 
 /// Try each backend, resetting already-published frames before a fallback.
 fn decode_video(path: &Path, emit: &mut Sink<'_>) -> Option<()> {
-    if videotoolbox::stream(path, emit).is_some() {
+    if hardware_stream(path, emit).is_some() {
         return Some(());
     }
     emit(Update::Reset)?;
@@ -646,6 +786,28 @@ fn push_annex_b(out: &mut Vec<u8>, nal: &[u8]) {
 
 /// Converts length-prefixed AVCC NAL units to Annex B start codes.
 fn avcc_to_annex_b(out: &mut Vec<u8>, sample: &[u8]) {
+    if let Some(engine) = crate::desktop_text::current() {
+        let start = out.len();
+        out.extend_from_slice(sample);
+        let n = (engine.playback.annex)(out[start..].as_mut_ptr(), sample.len()) as usize;
+        assert!(n <= sample.len());
+        out.truncate(start + n);
+        #[cfg(feature = "demo")]
+        {
+            let mut original = Vec::new();
+            standalone_annex(&mut original, sample);
+            assert_eq!(&out[start..], original);
+        }
+        return;
+    }
+    #[cfg(any(not(dune_text), feature = "demo", test))]
+    standalone_annex(out, sample);
+    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    unreachable!("desktop playback engine not installed")
+}
+
+#[cfg(any(not(dune_text), feature = "demo", test))]
+fn standalone_annex(out: &mut Vec<u8>, sample: &[u8]) {
     let mut rest = sample;
     while rest.len() >= 4 {
         let length = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
@@ -685,9 +847,7 @@ fn decode_with_ffmpeg(path: &Path, emit: &mut Sink<'_>) -> Option<()> {
     }
     // Bound both dimensions, including portrait clips. RGBA output permits
     // odd dimensions, so tiny frames do not need to be stretched to even sizes.
-    let largest = width.max(height).max(MAX_WIDTH);
-    let out_width = (u64::from(width) * u64::from(MAX_WIDTH) / u64::from(largest)).max(1) as u32;
-    let out_height = (u64::from(height) * u64::from(MAX_WIDTH) / u64::from(largest)).max(1) as u32;
+    let (out_width, out_height) = preview_size(width, height);
     let fps = 15u32;
     let mut child = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])

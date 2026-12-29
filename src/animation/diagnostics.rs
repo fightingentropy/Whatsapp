@@ -1,5 +1,8 @@
 //! Offline decoder comparison. Callers supply synthetic fixtures, never account media.
 
+mod playback;
+pub use playback::{check_playback, compare_playback};
+
 use super::{Decoded, decode_mp4, videotoolbox};
 use std::{path::Path, time::Instant};
 

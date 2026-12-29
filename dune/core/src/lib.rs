@@ -94,7 +94,7 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 134 } else { 133 }
+    if cfg!(feature = "fixture") { 136 } else { 135 }
 }
 
 // Invoked before the host starts AppKit. The read-only archive agent and
@@ -139,6 +139,19 @@ pub extern "C" fn wa_prepare(text: whatsapp::desktop_text::Engine) -> u32 {
     }
     if demo != cfg!(feature = "fixture") {
         return 64;
+    }
+    #[cfg(feature = "fixture")]
+    if options.demo_page.as_deref() == Some("dune-preview") {
+        return match whatsapp::animation::diagnostics::compare_playback() {
+            Ok(result) => {
+                println!("{result}");
+                0
+            }
+            Err(error) => {
+                eprintln!("Offline preview check failed: {error}");
+                1
+            }
+        };
     }
     #[cfg(not(feature = "fixture"))]
     let _ = VERBOSE.set(options.verbose);
@@ -193,6 +206,7 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
                 whatsapp::ui::chats::verify_inbox();
             }
             Some("dune-media") => {
+                whatsapp::animation::diagnostics::check_playback();
                 whatsapp::ui::conversation::host::verify_cards();
                 replay::media(layout, &dir);
                 whatsapp::demo::apply_flags(&mut app, Some("tiktok-photos"));

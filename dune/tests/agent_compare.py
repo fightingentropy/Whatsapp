@@ -274,6 +274,12 @@ def main():
         default = home / "Library/Application Support/org.erlin.whatsapp"
         default.mkdir(parents=True)
         shutil.copy2(db, default / "archive.db")
+        # Test the candidate before a reference connection can create the WAL sidecars.
+        sidecars = [default / ("archive.db"+suffix) for suffix in ("-wal","-shm")]
+        assert not any(p.exists() for p in sidecars)
+        rc, first = run(paths[1], ["agent", "status"])
+        assert rc == 0 and first["chat_count"] == 5, first
+        assert not any(p.exists() for p in sidecars)
         assert compare("agent","status")["chat_count"] == 5
         malformed(home, compare)
         assert not list(home.rglob("session.db"))

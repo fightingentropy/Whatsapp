@@ -1,6 +1,7 @@
 // One ordinary read-only SQLite snapshot per query. The SQL and column
 // layout mirror the standalone CLI. Every user-supplied value is bound.
 #import "AgentJSON.h"
+#include <sys/event.h>
 
 static NSString *const invalid=@"invalid_arguments";
 static NSString *const failed=@"archive_query_failed";
@@ -269,6 +270,40 @@ static NSString *snapshot(WARead *out,sqlite3 *db,Operation op,NSDictionary *arg
     } @finally { sqlite3_finalize(stmt); }
 }
 
+// Apple SQLite can return CANTOPEN on a checkpointed WAL database when the
+// reader cannot create -wal and -shm. Immutable mode skips WAL and locking,
+// so only use it on a monitored, sidecar-free checkpoint. Watch the main
+// file even between the two sidecar checks: a writer can open, checkpoint
+// and remove both files entirely while the SELECT is in flight.
+static BOOL noJournal(NSString *path) {
+    struct stat st;
+    for (NSString *suffix in @[@"-wal",@"-shm",@"-journal"]) {
+        NSString *file=[path stringByAppendingString:suffix];
+        if (lstat(file.fileSystemRepresentation,&st)==0 || errno!=ENOENT) return NO;
+    }
+    return YES;
+}
+
+static BOOL watchCheckpoint(NSString *path,int fd,int queue) {
+    if (fd<0 || queue<0) return NO;
+    struct kevent change;
+    EV_SET(&change,fd,EVFILT_VNODE,EV_ADD|EV_CLEAR,
+           NOTE_WRITE|NOTE_DELETE|NOTE_RENAME|NOTE_EXTEND|NOTE_REVOKE|NOTE_ATTRIB,0,NULL);
+    if (kevent(queue,&change,1,NULL,0,NULL)) return NO;
+    unsigned char header[20];
+    return pread(fd,header,sizeof header,0)==sizeof header && !memcmp(header,"SQLite format 3",16) &&
+           header[18]==2 && header[19]==2 && noJournal(path);
+}
+
+static BOOL unchangedCheckpoint(NSString *path,int fd,int queue) {
+    struct stat original,current;
+    struct kevent change;
+    struct timespec now={0,0};
+    return noJournal(path) && !fstat(fd,&original) && !lstat(path.fileSystemRepresentation,&current) &&
+           original.st_dev==current.st_dev && original.st_ino==current.st_ino &&
+           kevent(queue,NULL,0,&change,1,&now)==0;
+}
+
 static void executeRead(WARead *out,Operation op,NSDictionary *options,NSString *like,NSString *phrase) {
     // Blood validates the wire schema and bounds. Keep the SQLite port
     // fail-closed as well, including typed nulls on legacy positional calls.
@@ -290,21 +325,50 @@ static void executeRead(WARead *out,Operation op,NSDictionary *options,NSString 
         else out.error=@"archive_unavailable";
         return;
     }
-    sqlite3 *db=NULL;
     NSDictionary *item=nil;
-    uint64_t until=0;
-    @try {
-        int flags=SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX;
-        if (sqlite3_open_v2(database.fileSystemRepresentation,&db,flags,NULL)!=SQLITE_OK ||
-            sqlite3_db_readonly(db,"main")!=1 || sqlite3_busy_timeout(db,500)!=SQLITE_OK ||
-            sqlite3_exec(db,"PRAGMA query_only=ON; BEGIN DEFERRED;",NULL,NULL,NULL)!=SQLITE_OK) {
+    uint64_t until=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+5*NSEC_PER_SEC;
+    out.error=failed;
+    BOOL checkpoint=NO;
+    for (int attempt=0;attempt<5 && !deadline(&until);++attempt) {
+        sqlite3 *db=NULL;
+        int fd=-1,queue=-1;
+        @try {
+            NSString *path=database, *name=database;
+            int flags=SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX;
+            if (checkpoint) {
+                path=[database stringByResolvingSymlinksInPath];
+                fd=open(path.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+                queue=kqueue();
+                if (!watchCheckpoint(path,fd,queue)) {
+                    checkpoint=NO;
+                    continue;
+                }
+                name=[[NSURL fileURLWithPath:path].absoluteString stringByAppendingString:@"?immutable=1"];
+                flags|=SQLITE_OPEN_URI;
+            }
+            if (sqlite3_open_v2(name.fileSystemRepresentation,&db,flags,NULL)==SQLITE_OK &&
+                sqlite3_db_readonly(db,"main")==1 && sqlite3_busy_timeout(db,500)==SQLITE_OK &&
+                sqlite3_exec(db,"PRAGMA query_only=ON; BEGIN DEFERRED;",NULL,NULL,NULL)==SQLITE_OK) {
+                sqlite3_progress_handler(db,10000,deadline,&until);
+                out.error=snapshot(out,db,op,args,like,phrase,&item);
+            }
+            if (checkpoint) {
+                if (unchangedCheckpoint(path,fd,queue)) break;
+                checkpoint=NO;
+            } else {
+                if (!db || sqlite3_errcode(db)!=SQLITE_CANTOPEN) break;
+                checkpoint=YES;
+            }
+            // No output or extracted attachment can escape a discarded read.
             out.error=failed;
-            return;
+            out.body=out.next=out.chat=nil;
+            item=nil;
+        } @finally {
+            if (db) sqlite3_close_v2(db);
+            if (queue>=0) close(queue);
+            if (fd>=0) close(fd);
         }
-        until=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+5*NSEC_PER_SEC;
-        sqlite3_progress_handler(db,10000,deadline,&until);
-        out.error=snapshot(out,db,op,args,like,phrase,&item);
-    } @finally { if (db) sqlite3_close_v2(db); }
+    }
     // Never hold the SQLite snapshot during attachment extraction or delivery.
     if (!out.error && op==Attachment) out.error=attachment(out,item,args);
 }

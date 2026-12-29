@@ -153,6 +153,8 @@ def main():
         for copy in copies:
             subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", copy],
                            check=True, capture_output=True, env=env, cwd=home)
+        if args.all:
+            runpy.run_path(str(ROOT/"tests/wal_checks.py"))["exercise"](binary)
         archive_test(binary,home,env)
         if args.all:
             exercise = runpy.run_path(str(ROOT/"tests/archive_checks.py"))["exercise"]
