@@ -3,7 +3,7 @@
 # Whatsapp
 
 A small native WhatsApp companion for **Apple Silicon Macs (M1 and newer)**.
-Built with Rust, [egui](https://github.com/emilk/egui) and
+Built with Blood Dune, AppKit, Metal, Rust, [egui](https://github.com/emilk/egui) and
 [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust). Warm paper and
 charcoal surfaces with a single ink accent (shared with health.erlin.org), soft
 rounded tiles instead of borders, a large handset-and-chat mark on a dark Dock
@@ -27,7 +27,7 @@ Build from source below; signed, notarized public downloads will appear under
 ## Apple Silicon changes
 
 - ARM64-only builds, CI, and DMG packaging. The compiler targets the M1 baseline
-  so newer M-series Macs can run the same app. The deployment target is macOS 11;
+  so newer M-series Macs can run the same app. The packaged desktop app requires macOS 15 or later;
   current validation runs on newer macOS versions, not every supported OS release.
 - A main-run-loop wake source replaces the closed-window 150 ms polling loop.
   Backend messages and native events wake it; pending settings, audio and other
@@ -297,21 +297,29 @@ The selected September 2026 upstream ports and deferred changes are recorded in
 
 ## Build and run
 
-Use an Apple Silicon Mac, Xcode Command Line Tools, CMake and Rust via rustup.
-`rust-toolchain.toml` pins Rust 1.98.0; `.cargo/config.toml` selects
-`aarch64-apple-darwin`. Intel, Windows and Linux builds are unsupported.
+Use macOS 15 or newer on Apple Silicon with Xcode Command Line Tools, CMake,
+rustup and the Blood Dune SDK in ~/.local/share/blood-dune (or set DUNE_ROOT).
+The repository pins Rust 1.98.0. Prepare locked dependencies once, then build
+and test a signed local bundle with the following commands.
 
-```sh
-cargo build --locked --release
-./target/aarch64-apple-darwin/release/whatsapp
-```
+~~~sh
+rustup run 1.98.0 cargo fetch --locked --manifest-path dune/core/Cargo.toml --target aarch64-apple-darwin
+bash packaging/macos/build-app.sh
+python3 -IB dune/tests/smoke.py dist/Whatsapp.app --all
+~~~
 
-The default build draws with Metal (the `metal` feature, on by default), which
-used about a quarter less memory than OpenGL at idle in the measurements in
-[PERFORMANCE.md](PERFORMANCE.md). `--renderer open-gl` selects OpenGL in the same
-build for comparison or recovery; `--no-default-features` builds OpenGL only.
-The Metal feature enables only the Apple backend of wgpu. Both renderers repaint
-on demand.
+Use `bash packaging/macos/build-app.sh --install` to update ~/Applications/Whatsapp.app.
+The installer requires a stable Developer ID, verifies the app and library,
+and rolls back if its isolated checks fail. Quit the app first, including
+any menu-bar process. For a first installation supply CODESIGN_IDENTITY.
+
+The [Dune desktop](dune/README.md) draws the inbox and hosts the conversation
+and composer in the same window. Chat filtering, search, context actions and
+paging are in the new sidebar. Existing storage, device linking and read-only
+archive tools use the shared Rust library. Use `--renderer open-gl` for
+renderer recovery. The Cargo diagnostic harness and older measurements in
+[PERFORMANCE.md](PERFORMANCE.md) cover the compatibility renderer. Use the
+Dune test script above to check the packaged window.
 
 Offline measurements (no linked account required):
 

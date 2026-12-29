@@ -120,7 +120,7 @@ pub fn frame(ctx: &egui::Context, path: &Path) -> Frame {
         // compare/exchange is required because multiple contexts can request
         // previews; a load followed by an increment could overbook the slots.
         if DECODING
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
                 |active| (active < MAX_DECODERS).then_some(active + 1),

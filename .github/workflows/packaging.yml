@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Validate Mac recipes
         run: |
-          bash -n packaging/macos/build-local.sh packaging/macos/bundle.sh packaging/macos/verify.sh
+          for script in packaging/macos/*.sh dune/scripts/*.sh scripts/ci-sdk.sh; do bash -n "$script"; done
+          python3 -m py_compile scripts/install-dune.py dune/tests/smoke.py
           ruby -c packaging/macos/dmg.rb
           plutil -lint packaging/macos/Info.plist packaging/macos/entitlements.plist

@@ -26,6 +26,7 @@ pub mod open_policy;
 pub mod paths;
 pub mod photo_memory;
 pub mod qr;
+pub mod recovery;
 pub mod renderer;
 pub mod settings;
 pub mod single_instance;

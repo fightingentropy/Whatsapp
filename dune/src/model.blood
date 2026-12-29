@@ -1,0 +1,102 @@
+namespace whatsapp
+
+extern service Host {
+    fn cmd(op:[u8],key:[u8],value:[u8],index:u64) -> u64 = "desk_cmd"
+    fn text(name:[u8],i:u64,mut out:[u8]) -> u64 = "desk_text"
+    fn val(name:[u8],i:u64) -> u64 = "desk_val"
+    fn avatar(index:u64,mut out:[u8]) -> u64 = "desk_avatar"
+}
+
+const NONE: u64 = 18446744073709551615u64
+fn call(op:str,key:str="",value:str="",n:u64=0) -> u64 needs {Host} {Host.cmd(op,key,value,n)}
+fn act(op:str,key:str="",value:str="",n:u64=0) needs {Host} {let _=call(op,key,value,n)}
+fn number(k:str,i:u64=NONE) -> u64 needs {Host} {Host.val(k,i)}
+fn yes(k:str,i:u64=NONE) -> bool needs {Host} {number(k,i)!=0}
+fn field(k:str,i:u64,mut buf:[u8]) -> str needs {Host} {
+    let n=Host.text(k,i,mut buf)
+    if n<=buf.len{return std.text.from_utf8_lossy(buf[0..n])}
+    if n>1048576{return ""}
+    provide {std.mem.Arena}{
+        let big:[u8]=std.slice.new<u8>(n,0u8)
+        if Host.text(k,i,mut big)==n{return std.text.from_utf8_lossy(big)}
+    }
+    ""
+}
+fn text(k:str,i:u64=NONE) -> str needs {Host} {
+    provide {std.mem.Arena}{
+        let buf:[u8]=std.slice.new<u8>(2048,0u8)
+        field(k,i,mut buf)
+    }
+}
+struct Row {
+    id:str,name:str,line:str,initial:str,kind:str,message:str,stamp:str,portrait:str
+    pinned:bool,unread:u64,draft:bool,muted:bool,typing:bool,hue:u64
+    image:ui.ImageId=ui.ImageId.none()
+}
+struct State {
+    id:str="",name:str="",account:str="",rows:Vec<Row> = []
+    dark:bool=true,linked:bool=false,connected:bool=false,settings:bool=false,side:bool=true,blocked:bool=false
+    width:f32=320.0,archived:bool=false,archives:u64=0,more:u64=0,previous:bool=false
+    query:str="",cursor:u64=0,filter:str="",status:str="Starting",ready:bool=false
+    host:u64=0,shot:str="",scene:str="",delay:u64=0
+}
+enum Msg {
+    Tick, Search(str), Select(u64), Action(str), Menu(str), Filter(str), Resize(f32), Find, Move(bool), Escape
+}
+
+fn inbox(mut s:State) needs {Host,ui.WindowHost}{
+    let next:Vec<Row> = []
+    provide {std.mem.Arena}{
+        let buf:[u8]=std.slice.new<u8>(16384,0u8)
+        for i in 0..number("count"){
+            next.push(Row{id:field("id",i,mut buf),name:field("name",i,mut buf),line:field("line",i,mut buf),
+                initial:field("initial",i,mut buf),kind:field("kind",i,mut buf),message:field("message",i,mut buf),
+                stamp:field("stamp",i,mut buf),portrait:field("avatar",i,mut buf),
+                pinned:yes("pinned",i),unread:number("unread",i),draft:yes("draft",i),hue:number("hue",i),
+                muted:yes("muted",i),typing:yes("typing",i)})
+        }
+        for row in s.rows{
+            if row.image.is_none(){continue}
+            let found=false
+            for i in 0..next.len(){
+                if next[i].portrait==row.portrait&&next[i].id==row.id{next[i].image=row.image;found=true;break}
+            }
+            if !found{let _=ui.WindowHost.release_image(s.host,row.image.raw.to_u64())}
+        }
+        for i in 0..next.len(){
+            if next[i].portrait!=""&&next[i].image.is_none()&&Host.avatar(i,mut buf)!=0{
+                let r=ui.WindowHost.image(s.host,0,buf,64,64)
+                next[i].image=ui.ImageId{raw:r.to_u32()}
+            }
+        }
+    }
+    s.rows=move next
+    s.side=yes("side")
+    s.blocked=yes("blocked")
+    s.width=call("size").to_f32()
+    s.id=text("id")
+    s.status=text("status")
+    s.filter=text("filter")
+    s.name=text("self")
+    s.account=text("account")
+    s.connected=yes("connected")
+    s.archived=yes("archived")
+    s.archives=number("archives")
+    s.more=number("more")
+    s.previous=yes("previous")
+    s.settings=yes("settings")
+    s.linked=yes("linked")
+    s.ready=true
+    if s.cursor>=s.rows.len(){s.cursor=0}
+    let dark=yes("dark")
+    if dark!=s.dark{s.dark=dark;let _=ui.WindowHost.set_theme(s.host,if dark{0u64}else{1u64})}
+}
+fn receive(mut s:State,mut cmds:ui.Cmds<Msg>) needs {Host,ui.WindowHost}{
+    while call("poll")!=0{
+        let kind=text("kind")
+        if kind=="inbox"{inbox(mut s)}
+        else if kind=="quit"{cmds.quit()}
+        else if kind=="size"{s.width=number("width").to_f32()}
+        else if kind=="find"{cmds.send(.Find)}
+    }
+}

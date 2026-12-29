@@ -1,0 +1,50 @@
+namespace whatsapp
+
+@derive(Copy)
+struct Colors{
+    base:u32,surface:u32,hover:u32,selection:u32,outline:u32,ink:u32,muted:u32,dim:u32,good:u32,danger:u32
+}
+fn palette(dark:bool)->Colors{
+    if dark{Colors{
+        base:0x100e0c,surface:0x191714,hover:0x1e1b19,selection:0x292624,outline:0x292624,
+        ink:0xf0eeeb,muted:0x9b9893,dim:0x898581,good:0x62d286,danger:0xfd7468}}
+    else{Colors{
+        base:0xfbfaf7,surface:0xf2f0ec,hover:0xefede9,selection:0xe7e4df,outline:0xe0ddd9,
+        ink:0x191512,muted:0x67625d,dim:0x75716d,good:0x05773b,danger:0xcc2827}}
+}
+fn rgb(c:u32)->ui.Color{ui.Color.from_rgb(c,1.0)}
+fn fill(mut v:ui.View<Msg>,bg:u32,r:f32=0.0)->ui.StyleId{
+    v.style(ui.Style{bg:.Some(rgb(bg)),radius:r,clip_children:r>0.0})
+}
+fn hover(mut v:ui.View<Msg>,bg:u32,over:u32,r:f32=8.0)->ui.StyleId{
+    v.style(ui.Style{bg:.Some(rgb(bg)),hover_bg:.Some(rgb(over)),radius:r})
+}
+fn font(mut v:ui.View<Msg>,size:f32,ink:u32,bold:bool=false)->ui.StyleId{
+    v.style(ui.Style{color:.Some(rgb(ink)),font:ui.Font.sized(size,if bold{ui.FACE_SEMIBOLD}else{ui.FACE_REGULAR})})
+}
+fn label(mut v:ui.View<Msg>,k:str,title:str,size:f32,ink:u32,bold:bool=false){
+    v.text(k,title,font(mut v,size,ink,bold))
+}
+fn line(mut v:ui.View<Msg>,k:str,title:str,size:f32,ink:u32,bold:bool=false){
+    v.text_box(k,title,.Fill,.Fixed(size+6.0),font(mut v,size,ink,bold))
+}
+fn icon(mut v:ui.View<Msg>,k:str,glyph:str,size:f32,color:u32){
+    v.system_symbol(k,glyph,size+4.0,size,2u8,.Color{color:rgb(color)})
+}
+fn click(mut v:ui.View<Msg>,name:str,move msg:Msg){
+    v.on_click(move msg)
+    v.describe_click_label(name)
+}
+fn tool(mut v:ui.View<Msg>,c:Colors,k:str,name:str,glyph:str,move msg:Msg){
+    v.row(k,ui.Box{w:.Fixed(32.0),h:.Fixed(32.0),align:.Center,justify:.Center,style:hover(mut v,c.base,c.selection)}){mut v=>
+        icon(mut v,"icon",glyph,16.0,c.ink)
+    }
+    click(mut v,name,move msg)
+}
+fn filter_button(mut v:ui.View<Msg>,c:Colors,k:str,title:str,active:bool,move msg:Msg){
+    let bg=if active{c.ink}else{c.surface}
+    v.row(k,ui.Box{w:.Hug,h:.Fixed(26.0),pad:ui.Insets.xy(12.0,0.0),align:.Center,style:hover(mut v,bg,if active{bg}else{c.hover},13.0)}){mut v=>
+        label(mut v,"label",title,12.0,if active{c.base}else{c.muted},active)
+    }
+    click(mut v,title,move msg)
+}

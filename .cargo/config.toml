@@ -2,5 +2,5 @@
 target = "aarch64-apple-darwin"
 
 [env]
-# Keep the deployment target aligned with Info.plist. Rust targets M1 by default.
+# The shared engine targets M1. The packaged Dune window requires macOS 15.
 MACOSX_DEPLOYMENT_TARGET = "11.0"

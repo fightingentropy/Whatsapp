@@ -19,6 +19,9 @@ app="$mount/Whatsapp.app"
 codesign --verify --strict --deep "$app"
 spctl --assess --type execute --verbose=2 "$app"
 test "$(lipo -archs "$app/Contents/MacOS/whatsapp")" = "arm64"
+test "$(lipo -archs "$app/Contents/Frameworks/libwhatsapp_core.dylib")" = "arm64"
+test ! -e "$app/Contents/Frameworks/libwhatsapp_fixture.dylib"
+"$app/Contents/MacOS/whatsapp" --help >/dev/null
 codesign --display --entitlements - --xml "$app" > "$temporary/entitlements.plist"
 
 python3 - "$app/Contents/Info.plist" "$temporary/entitlements.plist" <<'PY'

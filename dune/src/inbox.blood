@@ -1,0 +1,106 @@
+namespace whatsapp
+
+fn title(s:State,mut v:ui.View<Msg>,c:Colors){
+    v.row("header",ui.Box{h:.Fixed(60.0),align:.Center,gap:2.0}){mut v=>
+        if s.shot==""{v.spacer("traffic",.Fixed(72.0),.Fixed(12.0))}
+        if s.archived{tool(mut v,c,"back","Back to Chats","arrow.left",.Action("folder"))}
+        line(mut v,"title",if s.archived{"Archived"}else{"Chats"},20.0,c.ink,true)
+        if !s.archived{
+            tool(mut v,c,"new","New contact","square.and.pencil",.Action("new"))
+            tool(mut v,c,"more","More options","ellipsis",.Menu(""))
+        }
+    }
+    v.row("search",ui.Box{h:.Fixed(37.0),align:.Center,gap:6.0,pad:ui.Insets.xy(10.0,0.0),style:fill(mut v,c.surface,10.0)}){mut v=>
+        icon(mut v,"lens","magnifyingglass",14.0,c.muted)
+        let st=v.style(ui.Style{bg:.Some(rgb(c.surface)),color:.Some(rgb(c.ink)),font:ui.Font.sized(14.0,ui.FACE_REGULAR)})
+        v.field("query","Search",s.query,ui.FieldSpec{h:.Fixed(31.0),style:st},|move q| .Search(move q))
+        if s.query!=""{icon(mut v,"clear","xmark.circle.fill",14.0,c.muted);click(mut v,"Clear search",.Search(""))}
+        else{label(mut v,"hint","⌘K",12.0,c.dim)}
+    }
+    v.row("filters",ui.Box{h:.Fixed(46.0),align:.Center,gap:6.0}){mut v=>
+        filter_button(mut v,c,"all","All",s.filter=="",.Filter(""))
+        filter_button(mut v,c,"unread","Unread",s.filter=="unread",.Filter("unread"))
+        filter_button(mut v,c,"groups","Groups",s.filter=="groups",.Filter("groups"))
+        v.spacer("fill",.Fill,.Fixed(10.0))
+        if !s.archived&&s.archives>0{
+            tool(mut v,c,"archive","Archived (${s.archives})","archivebox",.Action("folder"))
+        }
+    }
+}
+fn row(s:State,mut v:ui.View<Msg>,c:Colors,i:u64){
+    let r=s.rows[i]
+    let selected=if s.query!=""{s.cursor==i}else{s.id==r.id&&!s.settings}
+    let bg=if selected{c.selection}else{c.base}
+    let colors:[u32;8]=[0x3a7262,0x77604c,0x4a6390,0x844d68,0x70548c,0x477284,0x946245,0x597445]
+    v.row_at("entry",i,ui.Box{h:.Fixed(67.0),align:.Center,pad:ui.Insets.xy(8.0,0.0),gap:10.0,
+             style:hover(mut v,bg,if selected{bg}else{c.hover},11.0)}){mut v=>
+        if r.image.is_none(){
+            v.col("avatar",ui.Box{w:.Fixed(43.0),h:.Fixed(43.0),align:.Center,justify:.Center,
+                 style:fill(mut v,colors[r.hue%8],22.0)}){mut v=>
+                if r.kind=="hit"{icon(mut v,"text","text.bubble",16.0,0xffffff)}
+                else{label(mut v,"initial",r.initial,15.0,0xfbfaf7,true)}
+            }
+        }else{v.image("portrait",ui.Size{w:43.0,h:43.0},r.image)}
+        v.col("detail",ui.Box{gap:3.0}){mut v=>
+            v.row("name",ui.Box{h:.Fixed(21.0),align:.Center,gap:3.0}){mut v=>
+                line(mut v,"name",r.name,14.5,c.ink,true)
+                if r.stamp!=""{label(mut v,"time",r.stamp,11.75,if r.unread>0{c.good}else{c.muted})}
+            }
+            v.row("summary",ui.Box{h:.Fixed(20.0),align:.Center,gap:4.0}){mut v=>
+                line(mut v,"line",r.line,13.0,if r.typing{c.good}else if r.draft{c.danger}else if r.unread>0{c.ink}else{c.muted})
+                if r.muted{icon(mut v,"mute","bell.slash.fill",10.0,c.dim)}
+                if r.pinned{icon(mut v,"pin","pin.fill",11.0,c.dim)}
+                if r.unread>0{
+                    v.row("badge",ui.Box{w:.Hug,h:.Fixed(19.0),align:.Center,pad:ui.Insets.xy(6.0,0.0),style:fill(mut v,c.good,10.0)}){mut v=>
+                        label(mut v,"number",if r.unread>99{"99+"}else{"${r.unread}"},11.0,c.base,true)
+                    }
+                }
+            }
+        }
+    }
+    click(mut v,r.name,.Select(i))
+    if r.kind=="chat"{
+        let key=r.id.clone()
+        v.on_input{move e=>match move e.kind{
+            .Down{button:.Right,..}=>.Send(.Menu(key.clone()))
+            _=>.Pass
+        }}
+    }
+}
+fn sidebar(s:State,mut v:ui.View<Msg>,c:Colors){
+    v.col("inbox",ui.Box{h:.Fill,w:.Fixed(s.width-5.0),pad:ui.Insets.xy(10.0,0.0)}){mut v=>
+        title(s,mut v,c)
+        v.scroll(if s.archived{"archived"}else{"list"},ui.Box{h:.Fill}){mut v=>
+            if s.previous{filter_button(mut v,c,"previous","Previous chats",false,.Action("previous"))}
+            for i in 0..s.rows.len(){
+                if s.rows[i].kind!="chat"&&(i==0||s.rows[i-1].kind!=s.rows[i].kind){
+                    line(mut v,if s.rows[i].kind=="hit"{"messages"}else{"contacts"},if s.rows[i].kind=="hit"{"Messages"}else{"Contacts"},13.0,c.muted,true)
+                }
+                row(s,mut v,c,i)
+            }
+            if s.more>0{filter_button(mut v,c,"next","More chats",false,.Action("next"))}
+            if s.rows.is_empty(){
+                v.spacer("pad",.Fill,.Fixed(44.0))
+                label(mut v,"empty",if s.query!=""{"No matching chats"}else{"No chats here"},14.0,c.muted)
+            }
+        }
+        v.rect("divider",ui.Box{h:.Fixed(1.0),style:fill(mut v,c.outline)})
+        v.row("footer",ui.Box{h:.Fixed(56.0),align:.Center,gap:8.0,pad:ui.Insets.xy(6.0,0.0)}){mut v=>
+            v.rect("dot",ui.Box{w:.Fixed(7.0),h:.Fixed(7.0),style:fill(mut v,if s.connected{c.good}else{c.dim},4.0)})
+            v.col("account",ui.Box{gap:2.0}){mut v=>
+                line(mut v,"name",if s.name==""{"Whatsapp"}else{s.name},13.0,c.ink,true)
+                line(mut v,"status",s.status,11.5,c.dim)
+            }
+            if s.account!=""{click(mut v,"Profile",.Action("profile"))}
+            tool(mut v,c,"shortcut","Keyboard shortcuts","keyboard",.Action("shortcuts"))
+            if s.settings{tool(mut v,c,"return","Chats","bubble.left.and.bubble.right",.Action("chats"))}
+            else{tool(mut v,c,"settings","Settings","gearshape",.Action("settings"))}
+        }
+    }
+    v.row("resize",ui.Box{w:.Fixed(5.0),h:.Fill,align:.Center,justify:.End,style:hover(mut v,c.base,c.outline,0.0)}){mut v=>
+        v.rect("line",ui.Box{w:.Fixed(1.0),h:.Fill,style:fill(mut v,c.outline)})
+    }
+    v.on_drag{e=>if e.kind is .End{return .Some(.Resize(e.dx))}
+        .None
+    }
+}

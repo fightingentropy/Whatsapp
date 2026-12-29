@@ -36,8 +36,16 @@ jobs:
         with:
           key: macos-arm64
 
+      - name: Verify and install the pinned Blood Dune SDK
+        env:
+          DUNE_SDK_URL: ${{ vars.DUNE_SDK_URL }}
+          DUNE_SDK_SHA256: ${{ vars.DUNE_SDK_SHA256 }}
+        run: bash scripts/ci-sdk.sh
       - name: Build Apple Silicon
-        run: cargo build --locked --release --target aarch64-apple-darwin
+        run: |
+          cargo fetch --manifest-path dune/core/Cargo.toml --locked --target aarch64-apple-darwin
+          bash dune/scripts/build.sh release
+          bash dune/scripts/core.sh release
 
       - uses: ruby/setup-ruby@v1
         with:
@@ -49,7 +57,9 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           mkdir -p dist/macos-input
-          bash packaging/macos/bundle.sh target/aarch64-apple-darwin/release/whatsapp "dist/macos-input/Whatsapp.app" "$version"
+          test "$version" = "$(awk -F '"' '/^version[[:space:]]*=/ {print $2;exit}' Cargo.toml)"
+          bash packaging/macos/bundle.sh dune/dist/whatsapp "dist/macos-input/Whatsapp.app" "$version" dune/dist/libwhatsapp_core.dylib
+          dist/macos-input/Whatsapp.app/Contents/MacOS/whatsapp --help >/dev/null
           cp README.md LICENSE dist/macos-input/
 
       - name: Package, sign and notarize macOS app

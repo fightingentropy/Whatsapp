@@ -1,0 +1,16 @@
+Package {
+    name: "whatsapp"
+    src: "src"
+    entry: "whatsapp.main"
+    caps: [.Env, .Stdio, .Fs]
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.tokens" }]
+    ffi: Ffi {
+        symbols: ["desk_*"]
+        macos: Link {
+            c_sources: ["native/Bridge.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23","-fobjc-arc"]
+            frameworks: ["AppKit","Foundation","CoreGraphics","ImageIO","Metal","QuartzCore"]
+        }
+    }
+}
