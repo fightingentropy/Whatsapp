@@ -425,3 +425,71 @@ pub fn verify_window(layout: ConversationLayout, dir: &std::path::Path) {
         app.shutdown();
     }
 }
+/// Only draw the clicked frames. Reading the queued actions before the app
+/// loop handles them keeps playback, file opening and navigation detached.
+pub fn media(layout: ConversationLayout, dir: &std::path::Path) {
+    for (page, message, tag) in [
+        ("inline-video", "demo-inline-video", "video"),
+        ("facebook-video", "demo-facebook", "tiktok"),
+        ("tiktok-photos", "demo-tiktok", "tiktok"),
+    ] {
+        let dirs = AppDirs::under(&dir.join(page));
+        dirs.ensure().unwrap();
+        let (mut app, _events) = App::headless(dirs, Settings::default());
+        whatsapp::demo::populate(&mut app);
+        whatsapp::demo::apply_flags(&mut app, Some(page));
+        let ctx = Context::default();
+        app.attach(&ctx);
+        app.sidebar_visible = false;
+        ui::host_regions(&ctx, ui::Hosted::Conversation(layout));
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let id = bubble_id(app.open_chat.as_deref().unwrap(), message).with(tag);
+        let rect = ctx
+            .data(|d| d.get_temp::<Rect>(id))
+            .expect("media card geometry");
+        let mut hit = |pos| {
+            app.actions.clear();
+            for pressed in [true, false] {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(860., 720.))),
+                    events: vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| ui::show(&mut app, ui));
+                output.textures_delta.clear();
+            }
+            std::mem::take(&mut app.actions)
+        };
+        let first = hit(rect.center());
+        match page {
+            "inline-video" => assert!(matches!(first.as_slice(), [Action::PlayVideo { .. }])),
+            "facebook-video" => assert!(matches!(first.as_slice(), [Action::PlayTikTok { .. }])),
+            _ => {
+                assert!(matches!(first.as_slice(), [Action::PreviewImage(_)]));
+                assert!(hit(egui::pos2(rect.right() - 24., rect.center().y)).is_empty());
+                let second = hit(rect.center());
+                assert!(matches!(second.as_slice(), [Action::PreviewImage(_)]));
+                assert_ne!(first, second);
+                assert!(matches!(
+                    hit(rect.min + egui::vec2(20., 16.)).as_slice(),
+                    [Action::OpenUrl(_)]
+                ));
+                continue;
+            }
+        }
+        assert!(matches!(
+            hit(rect.center()).as_slice(),
+            [Action::PreviewVideo { .. }]
+        ));
+    }
+}

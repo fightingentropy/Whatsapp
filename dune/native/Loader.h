@@ -43,10 +43,10 @@ static uint32_t Prepare(void){
     BIND(receive);BIND(request);BIND(answer);
     BIND(index);BIND(lookup);BIND(project);
 #undef BIND
-    if(core.abi()!=(fixture?128:127))return 70;
+    if(core.abi()!=(fixture?130:129))return 70;
     ConversationLayout layout={desk_window,desk_measure,desk_evict,desk_bubble_parts,desk_bubble_width,desk_card_width,desk_edge_scroll,desk_completion,desk_media_size,
         desk_controls,desk_compose_event,desk_choice,desk_field_layout,
-        desk_body_layout,desk_footer_layout,desk_reactions,desk_dialog_layout,desk_directory,desk_archive_pull};
+        desk_body_layout,desk_footer_layout,desk_reactions,desk_dialog_layout,desk_directory,desk_archive_pull,desk_meter,desk_viewer};
     WAEngine engine={desk_markup,desk_copy,desk_selection,desk_suggestions,desk_draft,desk_page,desk_merge,layout};
     uint32_t rc=core.prepare(engine);
     current=@{@"shot":Host.shot?:@"",@"scene":Host.scene?:@"",@"width":@(Host.dimensions.width),@"height":@(Host.dimensions.height),@"delay":@(Host.shotDelay)};

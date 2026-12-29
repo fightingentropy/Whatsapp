@@ -2,7 +2,7 @@
 
 use egui::{Align, Align2, Color32, Frame, Layout, Rect, Sense, UiBuilder, Vec2, vec2};
 
-use super::widgets;
+use super::{conversation::cards, widgets};
 use crate::app::App;
 use crate::model::{Action, Content, MediaState, Message};
 use crate::theme::{self, Icon, Palette};
@@ -66,8 +66,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let source = active
         .and_then(Playback::display_size)
         .unwrap_or(dimensions);
-    let available = (ctx.content_rect().size() - Vec2::splat(48.0)).max(Vec2::splat(1.0));
-    let size = source * (available.x / source.x).min(available.y / source.y);
+    let size = crate::image_preview::size(6, source, ctx.content_rect().size());
+    let plan = cards::Card::new(40, cards::bits([loading, failed, playing]));
+    let role = plan.items().next().unwrap().0;
     let id = egui::Id::new("video-preview");
     // Position from this frame's dimensions rather than the area's last size,
     // which may belong to a different rotation, window size or UI zoom.
@@ -93,27 +94,21 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             } else if target.link.is_none() {
                 super::conversation::paint_video_poster(ui, row, rect, 0.0);
             }
-            if !playing || loading {
+            if role != 9 {
                 let disc = Rect::from_center_size(rect.center(), Vec2::splat(64.0));
                 ui.painter()
                     .circle_filled(disc.center(), 32.0, Color32::from_black_alpha(150));
-                if loading {
+                if role == 1 {
                     theme::paint_spinner(ui, disc, 30.0, Color32::WHITE);
                 } else {
-                    theme::paint_icon(
-                        ui,
-                        if failed { Icon::Refresh } else { Icon::Play },
-                        disc,
-                        28.0,
-                        Color32::WHITE,
-                    );
+                    theme::paint_icon(ui, cards::glyph(role), disc, 28.0, Color32::WHITE);
                 }
             }
-            if failed {
+            if plan.has(18) {
                 ui.painter().text(
                     rect.center_bottom() - vec2(0.0, 64.0),
                     Align2::CENTER_BOTTOM,
-                    "Cannot play · click to retry",
+                    plan.label(18),
                     theme::regular(13.0),
                     Color32::WHITE,
                 );
@@ -129,26 +124,32 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
             let bar = Rect::from_min_max(rect.left_bottom() - vec2(0.0, 46.0), rect.right_bottom());
             let close = Rect::from_min_size(rect.right_top() + vec2(-40.0, 8.0), Vec2::splat(32.0));
-            let show_controls = !playing
-                || ctx.memory(|memory| memory.focused().is_some())
-                || ctx.input(|input| {
-                    input.key_pressed(egui::Key::Tab)
-                        || input.pointer.hover_pos().is_some_and(|pos| {
-                            rect.contains(pos)
-                                && (input
-                                    .pointer
-                                    .time_since_last_movement()
-                                    .min(input.pointer.time_since_last_click())
-                                    < 2.0
-                                    || bar.contains(pos)
-                                    || close.contains(pos)
-                                    || input.pointer.any_down())
-                        })
-                });
+            let focus = ctx.memory(|m| m.focused().is_some());
+            let [show, full, ..] = ctx.input(|i| {
+                let p = i.pointer.hover_pos();
+                let flags = [
+                    playing,
+                    focus,
+                    i.key_pressed(egui::Key::Tab),
+                    p.is_some_and(|p| rect.contains(p)),
+                    false,
+                    p.is_some_and(|p| bar.contains(p) || close.contains(p)),
+                    i.pointer.any_down(),
+                    false,
+                ];
+                let mut data = flags.map(|b| u8::from(b) as f32);
+                data[4] = i
+                    .pointer
+                    .time_since_last_movement()
+                    .min(i.pointer.time_since_last_click());
+                data[7] = rect.width();
+                crate::image_preview::viewer(8, &data)
+            });
+            let show_controls = show != 0.;
             if show_controls {
                 // Child UIs overlay the picture without adding to the modal's
                 // measured size. No title bar, padding or surrounding panel.
-                if rect.width() >= 160.0 {
+                if full != 0. {
                     ui.painter()
                         .rect_filled(bar, 0.0, Color32::from_black_alpha(170));
                     let mut overlay = ui.new_child(UiBuilder::new().max_rect(bar.shrink(8.0)));
@@ -184,7 +185,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     18.0,
                     Color32::WHITE,
                     Color32::WHITE,
-                    "Back to chat (Esc)",
+                    plan.label(23),
                 )
                 .clicked()
                 {
@@ -226,11 +227,12 @@ pub(super) fn controls(
     width: f32,
     actions: &mut Vec<Action>,
 ) {
-    let playing = active.is_some_and(Playback::is_playing);
-    let failed = active.is_some_and(|active| active.state == State::Failed);
+    let plan = cards::Card::new(cards::PLAYER, cards::playback(active));
+    let (button, hint) = plan.items().next().unwrap();
+    let (volume, volume_hint) = plan.items().nth(1).unwrap();
     let total = active.map_or_else(|| f64::from(seconds.unwrap_or(0)), |active| active.duration);
     let position = active.map_or(0.0, |active| active.position);
-    let mut fraction = if total > 0.0 {
+    let fraction = if total > 0.0 {
         (position / total).clamp(0.0, 1.0)
     } else {
         0.0
@@ -242,11 +244,11 @@ pub(super) fn controls(
             ui.spacing_mut().item_spacing.x = 4.0;
             if theme::icon_button(
                 ui,
-                if playing { Icon::Pause } else { Icon::Play },
+                cards::glyph(button),
                 14.0,
                 palette.secondary,
                 palette.text,
-                if playing { "Pause video" } else { "Play video" },
+                hint,
             )
             .clicked()
             {
@@ -256,7 +258,7 @@ pub(super) fn controls(
             // the dark overlay as well as in a bubble.
             let (track, _) =
                 ui.allocate_exact_size(vec2((width - 102.0).max(16.0), 24.0), Sense::hover());
-            let enabled = active.is_some_and(|active| active.duration > 0.0 && !failed);
+            let enabled = plan.has(24);
             let (bar, picked) = timeline(
                 ui,
                 track,
@@ -275,11 +277,10 @@ pub(super) fn controls(
                 ));
             }
             if let Some(picked) = picked {
-                fraction = picked;
                 actions.push(Action::SeekVideo {
                     chat: message.chat.clone(),
                     message: message.id.clone(),
-                    fraction,
+                    fraction: picked,
                 });
             }
             let label = widgets::line(
@@ -294,27 +295,23 @@ pub(super) fn controls(
             if ui.is_rect_visible(time_rect) {
                 label.paint(ui, time_rect.min, palette.secondary);
             }
-            let muted = active.is_some_and(|active| active.muted);
-            ui.add_enabled_ui(
-                active.is_some_and(|active| active.has_audio && !failed),
-                |ui| {
-                    if theme::icon_button(
-                        ui,
-                        if muted { Icon::VolumeX } else { Icon::Volume2 },
-                        14.0,
-                        palette.secondary,
-                        palette.text,
-                        if muted { "Unmute video" } else { "Mute video" },
-                    )
-                    .clicked()
-                    {
-                        actions.push(Action::MuteVideo {
-                            chat: message.chat.clone(),
-                            message: message.id.clone(),
-                        });
-                    }
-                },
-            );
+            ui.add_enabled_ui(plan.has(27), |ui| {
+                if theme::icon_button(
+                    ui,
+                    cards::glyph(volume),
+                    14.0,
+                    palette.secondary,
+                    palette.text,
+                    volume_hint,
+                )
+                .clicked()
+                {
+                    actions.push(Action::MuteVideo {
+                        chat: message.chat.clone(),
+                        message: message.id.clone(),
+                    });
+                }
+            });
         },
     );
 }
@@ -337,16 +334,29 @@ pub(super) fn timeline(
         Sense::hover()
     };
     let response = ui.interact(rect, id, sense);
-    let held = enabled && response.is_pointer_button_down_on();
-    let lit = enabled && (response.hovered() || held);
-    let picked = held
-        .then(|| response.interact_pointer_pos())
-        .flatten()
-        .map(|pos| f64::from((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
+    let op = if !enabled {
+        2
+    } else if response.is_pointer_button_down_on() {
+        5
+    } else if response.hovered() {
+        4
+    } else {
+        3
+    };
+    let pointer = response.interact_pointer_pos().map(|p| p.x);
+    let mut values = [0.; 4];
+    cards::meter(
+        op,
+        rect.left(),
+        rect.width(),
+        fraction as f32,
+        pointer.as_slice(),
+        &mut values,
+    );
+    let [thickness, x, choice, radius] = values;
+    let picked = (choice >= 0.).then_some(f64::from(choice));
     if ui.is_rect_visible(rect) {
-        let thickness = if lit { 5.0 } else { 3.0 };
         let track = Rect::from_center_size(rect.center(), vec2(rect.width(), thickness));
-        let x = track.left() + track.width() * picked.unwrap_or(fraction) as f32;
         let painter = ui.painter();
         painter.rect_filled(track, thickness / 2.0, rest);
         if x > track.left() {
@@ -356,8 +366,8 @@ pub(super) fn timeline(
                 played,
             );
         }
-        if lit {
-            painter.circle_filled(egui::pos2(x, track.center().y), 6.0, played);
+        if radius > 0. {
+            painter.circle_filled(egui::pos2(x, track.center().y), radius, played);
         }
     }
     let response = if enabled {

@@ -8,8 +8,8 @@ use crate::theme::{self, Icon};
 
 mod people;
 pub(super) mod plan;
-pub(super) use people::context_menu;
 use people::{chat_info, forward};
+pub(super) use people::{context_menu, header_menu};
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(dialog) = app.dialog.clone() else {

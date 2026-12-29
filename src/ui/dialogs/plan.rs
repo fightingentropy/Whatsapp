@@ -4,17 +4,19 @@
 #[cfg(any(not(dune_text), feature = "demo", test))]
 mod portable;
 
+pub(in crate::ui) type Sheet = Plan<2048>;
+
 #[derive(PartialEq)]
-pub(in crate::ui) struct Sheet {
-    bytes: [u8; 2048],
+pub(in crate::ui) struct Plan<const N: usize> {
+    bytes: [u8; N],
     len: usize,
 }
 
-impl Sheet {
+impl<const N: usize> Plan<N> {
     pub(in crate::ui) fn new(kind: u32, flags: u32) -> Self {
         if let Some(engine) = crate::desktop_text::current() {
-            let mut sheet = Sheet {
-                bytes: [0; 2048],
+            let mut sheet = Self {
+                bytes: [0; N],
                 len: 0,
             };
             sheet.len =
@@ -39,6 +41,9 @@ impl Sheet {
             bytes = &bytes[end..];
             Some((role, label))
         })
+    }
+    pub(in crate::ui) fn has(&self, role: u8) -> bool {
+        self.items().any(|(r, _)| r == role)
     }
     pub(in crate::ui) fn label(&self, role: u8) -> &str {
         self.items().find(|e| e.0 == role).map_or("", |e| e.1)

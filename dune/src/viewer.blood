@@ -1,0 +1,93 @@
+namespace whatsapp
+
+// The viewer owns no images. Inputs are measured in points except for the
+// native texture dimensions. Zoom anchors can lie outside a resized viewport.
+@export("desk_viewer")
+pub fn viewer(op:u32,v:[f32],mut out:[f32])->u32{
+    if out.len!=4||v.len<4{return 0}
+    let w=v[0]
+    let h=v[1]
+    let a=v[2]
+    let b=v[3]
+    if op==0{
+        // Available canvas after measuring the title and surrounding frame.
+        let width=std.num.min(1200.0,std.num.max(std.num.min(w,320.0),w*0.9))
+        let height=std.num.min(900.0,std.num.max(std.num.min(h,260.0),h*0.88))
+        out[0]=std.num.max(1.0,width.floor())
+        out[1]=std.num.max(1.0,(height-(b-a)).floor())
+    }else if op==1||op==6||op==7{
+        // Fit photos without enlargement. Expanded video fills the available
+        // space. A linked cover uses the same aspect ratio inside its player.
+        if w<=0.0||h<=0.0{
+            if op==7{out[0]=a;out[1]=b}
+            return 1
+        }
+        let x=if op==6{std.num.max(1.0,a-48.0)}else{a}
+        let y=if op==6{std.num.max(1.0,b-48.0)}else{b}
+        let scale=std.num.min(x/w,y/h)
+        if op==1{scale=std.num.min(1.0,scale)}
+        out[0]=w*scale
+        out[1]=h*scale
+    }else if op==2{
+        out[0]=std.num.min(a,std.num.max(w.ceil(),std.num.min(360.0,a)))
+        out[1]=std.num.min(b,std.num.max(h.ceil(),0.0))
+    }else if op==3{
+        // Start from the fitted scale. Zooming out of a very large photo
+        // must never enlarge it merely because the fit was below 25%.
+        out[0]=std.num.min(4.0,std.num.max(std.num.min(0.25,h*0.25),w*a))
+    }else if op==4{
+        if v.len!=14{return 0}
+        for i in 0..2u64{
+            let before=v[i]
+            let after=v[i+2]
+            let old=v[i+4]
+            let next=v[i+6]
+            let start=(std.num.max(before,old)-old)/2.0
+            let end=(std.num.max(after,next)-next)/2.0
+            let f=if old>0.0{(v[i+8]+v[i+10]-start)/old}else{0.5}
+            let limit=std.num.max(after,next)-after
+            out[i]=std.num.min(limit,std.num.max(0.0,end+f*next-v[i+12]))
+        }
+    }else if op==5{
+        if v.len!=7{return 0}
+        // Pinch uses the platform's zoom directly. Plain mouse-wheel notches
+        // zoom one toolbar step, leaving trackpad and sideways scroll intact.
+        let step=v[6]
+        let zoom=if v[4]!=0.0{w}else{w.pow(step.ln()/(a*b))}
+        if v[5]!=0.0&&h!=0.0{
+            zoom*=step.pow(h/b)
+            out[1]=1.0
+        }
+        out[0]=zoom
+    }else if op==8{
+        if v.len!=8{return 0}
+        // When a video is playing, leave the controls accessible for keyboard
+        // focus, a recent pointer movement, a press or a pointer over a button.
+        let show=w==0.0||h!=0.0||a!=0.0||(b!=0.0&&(v[4]<2.0||v[5]!=0.0||v[6]!=0.0))
+        if show{
+            out[0]=1.0
+            if v[7]>=160.0{out[1]=1.0}
+        }
+    }else{return 0}
+    1
+}
+
+fn viewer_controls(surface:u32,f:u32,mut out:[u8])->u64{
+    if surface==39{
+        let n=control(mut out,0,1,"Close preview (Esc)")
+        n=control(mut out,n,2,"Open in another app")
+        n=control(mut out,n,3,"Copy image (⌘C)")
+        n=control(mut out,n,4,"")
+        n=control(mut out,n,5,"Zoom in")
+        if (f&1)!=0{n=control(mut out,n,6,"Show at original size")}
+        else{n=control(mut out,n,7,"Fit to the window (0)")}
+        return control(mut out,n,8,"Zoom out")
+    }
+    let busy=(f&1)!=0
+    let failed=(f&2)!=0
+    let playing=(f&4)!=0
+    let glyph=if busy{1u8}else if playing{9u8}else if failed{6u8}else{5u8}
+    let n=control(mut out,0,glyph,"")
+    if failed{n=control(mut out,n,18,"Cannot play · click to retry")}
+    control(mut out,n,23,"Back to chat (Esc)")
+}

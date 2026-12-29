@@ -77,14 +77,40 @@ fn is_modal_navigation(key: Key) -> bool {
     )
 }
 
+#[cfg(any(not(dune_text), feature = "demo", test))]
+mod geometry;
+pub(crate) fn viewer(op: u32, v: &[f32]) -> [f32; 4] {
+    let Some(engine) = crate::desktop_text::current() else {
+        #[cfg(any(not(dune_text), feature = "demo", test))]
+        return geometry::layout(op, v);
+        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        unreachable!("desktop viewer engine missing")
+    };
+    let mut out = [0.; 4];
+    assert_eq!(
+        (engine.layout.viewer)(op, v.as_ptr(), v.len(), out.as_mut_ptr(), 4),
+        1
+    );
+    #[cfg(feature = "demo")]
+    for (&x, y) in out.iter().zip(geometry::layout(op, v)) {
+        assert!(
+            x == y || (x - y).abs() < 0.0001 * y.abs().max(1.),
+            "viewer {op}: {x} != {y}"
+        );
+    }
+    out
+}
+
+pub(crate) fn size(op: u32, a: egui::Vec2, b: egui::Vec2) -> egui::Vec2 {
+    let [w, h, ..] = viewer(op, &[a.x, a.y, b.x, b.y]);
+    egui::vec2(w, h)
+}
+
 /// Fitted image size for a canvas, keeping the aspect ratio and never
 /// enlarging past the original pixels. `(0, 0)` original sizes get `(0, 0)`.
 pub fn fit_size(width: f32, height: f32, canvas_width: f32, canvas_height: f32) -> (f32, f32) {
-    if width <= 0.0 || height <= 0.0 {
-        return (0.0, 0.0);
-    }
-    let scale = (canvas_width / width).min(canvas_height / height).min(1.0);
-    (width * scale, height * scale)
+    let [w, h, ..] = viewer(1, &[width, height, canvas_width, canvas_height]);
+    (w, h)
 }
 
 /// Image size for the zoom level, relative to the original pixels.
@@ -103,8 +129,6 @@ pub struct PreviewState {
 }
 
 impl PreviewState {
-    const MIN_ZOOM: f32 = 0.25;
-    const MAX_ZOOM: f32 = 4.0;
     pub const ZOOM_STEP: f32 = 1.25;
 
     pub fn new(path: PathBuf) -> Self {
@@ -152,8 +176,7 @@ impl PreviewState {
         if !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        self.zoom = (self.scale() * factor)
-            .clamp(Self::MIN_ZOOM.min(self.fit_scale * 0.25), Self::MAX_ZOOM);
+        self.zoom = viewer(3, &[self.scale(), self.fit_scale, factor, 0.])[0];
         self.fit = false;
     }
 
@@ -181,17 +204,13 @@ pub fn anchored_offset(
     from: egui::Vec2,
     to: egui::Vec2,
 ) -> egui::Vec2 {
-    let axis = |d: usize| {
-        let origin = |viewport: f32, size: f32| (viewport.max(size) - size) / 2.0;
-        let fraction = if old[d] > 0.0 {
-            (offset[d] + from[d] - origin(viewport[d], old[d])) / old[d]
-        } else {
-            0.5
-        };
-        let limit = new_viewport[d].max(new[d]) - new_viewport[d];
-        (origin(new_viewport[d], new[d]) + fraction * new[d] - to[d]).clamp(0.0, limit)
-    };
-    egui::vec2(axis(0), axis(1))
+    let [x, y, ..] = viewer(
+        4,
+        [viewport, new_viewport, old, new, offset, from, to]
+            .map(|p| [p.x, p.y])
+            .as_flattened(),
+    );
+    egui::vec2(x, y)
 }
 
 /// Decodes one clipboard image on a worker with a bounded pixel allocation.

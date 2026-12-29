@@ -14,26 +14,24 @@ struct Conversation {
 fn presence(mut page:Conversation) needs{Host}{
     let typing=number("header.typing")
     let group=yes("header.group")
-    page.active=typing>0||(!group&&yes("header.online"))
-    if typing>0{
-        if !group{page.subtitle="typing…";return}
+    let seen=if typing==0&&!group{text("header.seen")}else{""}
+    let role=presence_kind(typing,group,yes("header.online"),seen!="",!yes("header.saved"))
+    let label=presence_label(role)
+    page.active=role<=3||role==5
+    if role==2||role==3{
         let people=text("header.typing",0)
         for i in 1..typing{
             let name=text("header.typing",i)
             if i+1==typing{people="${people} and ${name}"}
             else{people="${people}, ${name}"}
         }
-        page.subtitle=if typing==1{"${people} is typing…"}else{"${people} are typing…"}
-    }else if group{
+        page.subtitle="${people} ${label}"
+    }else if role==4{
         let names=text("header.members")
-        page.subtitle=if names==""{"Group"}else{move names}
-    }else if page.active{page.subtitle="online"}
-    else{
-        let seen=text("header.seen")
-        if seen!=""{page.subtitle="last seen ${seen}"}
-        else if !yes("header.saved"){page.subtitle=text("header.phone")}
-        else{page.subtitle=""}
-    }
+        page.subtitle=if names==""{label.clone()}else{move names}
+    }else if role==6{page.subtitle="${label} ${seen}"}
+    else if role==7{page.subtitle=text("header.phone")}
+    else{page.subtitle=move label}
 }
 fn sync_find(mut p:SearchPanel) needs{Host}{
     let id=text("find.id")
@@ -152,4 +150,47 @@ fn conversation(s:State,mut v:ui.View<Msg>,c:Colors){
         v.spacer("messages",.Fill,.Fill)
     }
     if page.rail>0.0{find_panel(s,mut v,c)}
+}
+// One presence priority for both Metal and full-window conversations.
+fn presence_kind(typing:u64,group:bool,online:bool,seen:bool,phone:bool)->u8{
+    if typing>0{
+        if !group{return 1}
+        return if typing==1{2u8}else{3u8}
+    }
+    if group{return 4}
+    if online{return 5}
+    if seen{return 6}
+    if phone{return 7}
+    8u8
+}
+fn presence_label(role:u8)->str{
+    if role==1{return "typing…"}
+    if role==2{return "is typing…"}
+    if role==3{return "are typing…"}
+    if role==4{return "Group"}
+    if role==5{return "online"}
+    if role==6{return "last seen"}
+    ""
+}
+
+fn conversation_controls(surface:u32,f:u32,mut out:[u8])->u64{
+    if surface==41{
+        let role=presence_kind((f&3).to_u64(),(f&4)!=0,(f&8)!=0,(f&16)!=0,(f&32)!=0)
+        let n=control(mut out,0,role,presence_label(role))
+        if role<=3||role==5{n=control(mut out,n,9,"")}
+        if (f&64)==0{n=control(mut out,n,10,"Show the chat list (Ctrl+B)")}
+        n=control(mut out,n,if (f&128)!=0{12u8}else{11u8},"Search this chat (⌘F)")
+        return control(mut out,n,13,"More")
+    }
+    if surface==42{
+        let n=control(mut out,0,24,"Info")
+        n=pin_archive(mut out,n,f,true)
+        n=control(mut out,n,23,"")
+        if (f&D_PHONE)!=0{n=control(mut out,n,13,"Copy number")}
+        return control(mut out,n,25,"Close chat")
+    }
+    let n=control(mut out,0,1,"Whatsapp")
+    n=control(mut out,n,2,if (f&1)!=0{"Your chats appear on the left as they load."}else{"Select a chat on the left."})
+    if (f&2)!=0{n=control(mut out,n,3,"Ctrl+K to search · Ctrl+/ for shortcuts")}
+    n
 }

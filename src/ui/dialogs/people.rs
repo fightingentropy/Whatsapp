@@ -47,6 +47,7 @@ fn icon(role: u8) -> Icon {
         18 | 19 => Icon::Archive,
         20 => Icon::CheckCheck,
         24 => Icon::Info,
+        25 => Icon::X,
         _ => unreachable!("unknown chat control"),
     }
 }
@@ -68,6 +69,7 @@ fn activate(app: &mut App, c: &Chat, role: u8, sheet: bool) {
         21 => Action::SetMuted(id, Some(crate::util::now() + 8 * 3600)),
         22 => Action::SetMuted(id, Some(crate::util::now() + 7 * 86_400)),
         24 => Action::ShowDialog(Dialog::ChatInfo(id)),
+        25 => Action::CloseChat,
         _ => return,
     };
     app.actions.push(action);
@@ -77,7 +79,14 @@ fn activate(app: &mut App, c: &Chat, role: u8, sheet: bool) {
 }
 
 pub(in crate::ui) fn context_menu(app: &mut App, ui: &mut egui::Ui, c: &Chat, p: &theme::Palette) {
-    for (role, caption) in Sheet::new(14, facts(app, c)).items() {
+    menu(app, ui, c, p, 14);
+}
+pub(in crate::ui) fn header_menu(app: &mut App, ui: &mut egui::Ui, c: &Chat) {
+    let p = app.palette;
+    menu(app, ui, c, &p, 42);
+}
+fn menu(app: &mut App, ui: &mut egui::Ui, c: &Chat, p: &theme::Palette, surface: u32) {
+    for (role, caption) in Sheet::new(surface, facts(app, c)).items() {
         if role == 23 {
             widgets::menu_separator(ui, p);
         } else if widgets::menu_item(ui, p, Some(icon(role)), caption) {

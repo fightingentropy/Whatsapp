@@ -12,9 +12,9 @@ import zlib
 TESTS = Path(__file__).resolve().parent
 BENCH = runpy.run_path(str(TESTS / "benchmark.py"))
 SMOKE = runpy.run_path(str(TESTS / "smoke.py"))
-# The two new state-machine replays require the new fixture ABI. Everything
-# else was available in the previous distribution at 1b17d66.
-SHARED = [s for s in SMOKE["SCENES"] if s not in ("dune-sheets", "dune-inbox")]
+# The baseline at 1e4417e contains all 47 earlier scenes. The media replay
+# checks the new card and preview hooks in the current fixture alone.
+SHARED = [s for s in SMOKE["SCENES"] if s != "dune-media"]
 
 
 def digest(path):

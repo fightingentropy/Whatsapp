@@ -2,8 +2,9 @@
 
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Stroke, UiBuilder, Vec2, vec2};
 
+use super::conversation::cards::Card;
 use crate::app::App;
-use crate::image_preview::PreviewState;
+use crate::image_preview::{PreviewState, size as dimension, viewer};
 use crate::model::Action;
 use crate::theme::{self, Icon, Palette};
 
@@ -33,15 +34,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .unwrap_or(CHROME);
     let window = ctx.content_rect();
     let viewport = window.size();
-    // The largest panel content, title row included; the picture gets what
-    // is left under the title row.
-    let bounds = vec2(
-        (viewport.x * 0.9).clamp(viewport.x.min(320.0), 1200.0),
-        (viewport.y * 0.88).clamp(viewport.y.min(260.0), 900.0),
-    );
-    let limit = (bounds - vec2(0.0, chrome.y - chrome.x))
-        .floor()
-        .max(Vec2::splat(1.0));
+    let limit = dimension(0, viewport, chrome);
     // The conversation cache retains the open preview path.
     let image = egui::Image::new(super::conversation::file_uri(preview.path()));
     let poll = image.load_for_size(ctx, limit);
@@ -122,90 +115,48 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 fn header(app: &mut App, ui: &mut egui::Ui, preview: &PreviewState, palette: &Palette) {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::icon_button(
-                ui,
-                Icon::X,
-                18.0,
-                palette.secondary,
-                palette.text,
-                "Close preview (Esc)",
-            )
-            .clicked()
-            {
-                app.actions.push(Action::CloseImagePreview);
-            }
-            if theme::icon_button(
-                ui,
-                Icon::ExternalLink,
-                18.0,
-                palette.secondary,
-                palette.text,
-                "Open in another app",
-            )
-            .clicked()
-            {
-                app.actions
-                    .push(Action::OpenFile(preview.path().to_owned()));
-            }
-            if theme::icon_button(
-                ui,
-                Icon::Copy,
-                18.0,
-                palette.secondary,
-                palette.text,
-                "Copy image (⌘C)",
-            )
-            .clicked()
-            {
-                app.actions
-                    .push(Action::CopyImage(preview.path().to_owned()));
-            }
-            ui.add_space(8.0);
-            // Right to left: zoom in, the current scale, zoom out.
-            if theme::icon_button(
-                ui,
-                Icon::Plus,
-                18.0,
-                palette.secondary,
-                palette.text,
-                "Zoom in",
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ZoomImageIn);
-            }
-            // One control shows the scale and switches between fitting
-            // the window and the original size.
-            let (label, hint, action) = if preview.is_fit() {
-                (
-                    "Fit".to_owned(),
-                    "Show at original size",
-                    Action::ImageActualSize,
-                )
-            } else {
-                (
-                    format!("{:.0}%", preview.zoom() * 100.0),
-                    "Fit to the window (0)",
-                    Action::FitImage,
-                )
-            };
-            if theme::soft_button(ui, palette, None, &label, false)
-                .on_hover_text(hint)
-                .clicked()
-            {
-                app.actions.push(action);
-            }
-            if theme::icon_button(
-                ui,
-                Icon::Minus,
-                18.0,
-                palette.secondary,
-                palette.text,
-                "Zoom out",
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ZoomImageOut);
+            for (role, label) in Card::new(39, u32::from(preview.is_fit())).items() {
+                let icon = match role {
+                    1 => Icon::X,
+                    2 => Icon::ExternalLink,
+                    3 => Icon::Copy,
+                    4 => {
+                        ui.add_space(8.);
+                        continue;
+                    }
+                    5 => Icon::Plus,
+                    8 => Icon::Minus,
+                    6 | 7 => {
+                        let text = if role == 6 {
+                            "Fit".into()
+                        } else {
+                            format!("{:.0}%", preview.zoom() * 100.)
+                        };
+                        if theme::soft_button(ui, palette, None, &text, false)
+                            .on_hover_text(label)
+                            .clicked()
+                        {
+                            app.actions.push(if role == 6 {
+                                Action::ImageActualSize
+                            } else {
+                                Action::FitImage
+                            });
+                        }
+                        continue;
+                    }
+                    _ => unreachable!(),
+                };
+                if theme::icon_button(ui, icon, 18., palette.secondary, palette.text, label)
+                    .clicked()
+                {
+                    app.actions.push(match role {
+                        1 => Action::CloseImagePreview,
+                        2 => Action::OpenFile(preview.path().to_owned()),
+                        3 => Action::CopyImage(preview.path().to_owned()),
+                        5 => Action::ZoomImageIn,
+                        _ => Action::ZoomImageOut,
+                    });
+                }
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let name = preview
@@ -354,23 +305,21 @@ fn zoom_input(ui: &mut egui::Ui, area: Rect, trackpad: bool) -> Option<(f32, Vec
                 .events
                 .iter()
                 .any(|event| matches!(event, egui::Event::Zoom(_)));
-        let mut factor = input.zoom_delta();
-        if !pinch {
-            // Without a pinch the zoom came from Ctrl/Cmd+wheel (Windows
-            // touchpad pinches included), to which egui applies its own curve,
-            // exp(scroll_zoom_speed * points). It keeps the modifiers from the
-            // start of the gesture, so this checks the source, not the keys.
-            factor = factor.powf(step.ln() / (zoom_speed * line_speed));
-        }
-        // Shift and Alt turn the wheel sideways; Ctrl pressed during a plain
-        // notch must not hand the rest of it to the scroll area.
-        if !trackpad
-            && !input.modifiers.shift
-            && !input.modifiers.alt
-            && input.smooth_scroll_delta.y != 0.0
-        {
-            factor *= step.powf(input.smooth_scroll_delta.y / line_speed);
-            input.smooth_scroll_delta.y = 0.0;
+        let wheel = !trackpad && !input.modifiers.shift && !input.modifiers.alt;
+        let [factor, taken, ..] = viewer(
+            5,
+            &[
+                input.zoom_delta(),
+                input.smooth_scroll_delta.y,
+                zoom_speed,
+                line_speed,
+                u8::from(pinch) as f32,
+                u8::from(wheel) as f32,
+                step,
+            ],
+        );
+        if taken != 0. {
+            input.smooth_scroll_delta.y = 0.;
         }
         factor
     });
@@ -396,9 +345,7 @@ fn display_size(original: Vec2, limit: Vec2, fit: bool, zoom: f32) -> Vec2 {
 /// whole points so a fitted image never scrolls, at least [`MIN_WIDTH`] wide
 /// for the title row and at most `limit`, past which the image scrolls.
 fn canvas_size(size: Vec2, limit: Vec2) -> Vec2 {
-    size.ceil()
-        .max(vec2(MIN_WIDTH.min(limit.x), 0.0))
-        .min(limit)
+    dimension(2, size, limit)
 }
 
 #[cfg(test)]

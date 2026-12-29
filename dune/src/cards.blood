@@ -1,0 +1,207 @@
+namespace whatsapp
+
+// A card returns the controls a painter may offer, in display order. Raw
+// message identifiers, paths, captions and error strings remain in the model.
+// Transfer state and playback state are independent, including during retries.
+const C_LOCAL:u32=1
+const C_TRANSFER:u32=2
+const C_FAILED:u32=4
+const C_ALLOWED:u32=8
+const C_PLAYING:u32=16
+const C_LOADING:u32=32
+const C_BROKEN:u32=64
+const C_PAUSED:u32=128
+const C_ACTIVE:u32=256
+const C_MUTED:u32=512
+const C_SOUND:u32=1024
+const C_DURATION:u32=2048
+
+// The first record is the main glyph. 1 busy, 2 download, 3 sticker,
+// 4 failed, 5 play, 6 retry, 7 external, 8 pause, 9 transparent.
+fn media_controls(surface:u32,f:u32,mut out:[u8])->u64{
+    let local=(f&C_LOCAL)!=0
+    let busy=(f&C_TRANSFER)!=0
+    let failed=(f&C_FAILED)!=0
+    let playing=(f&C_PLAYING)!=0
+    let loading=(f&C_LOADING)!=0
+    let broken=(f&C_BROKEN)!=0
+    let n=0u64
+    if surface==36{
+        // Both inline and expanded video use these controls.
+        n=control(mut out,n,if playing{8u8}else{5u8},if playing{"Pause video"}else{"Play video"})
+        n=control(mut out,n,if (f&C_MUTED)!=0{26u8}else{25u8},if (f&C_MUTED)!=0{"Unmute video"}else{"Mute video"})
+        if !broken&&(f&C_DURATION)!=0{n=control(mut out,n,24,"")}
+        if !broken&&(f&C_SOUND)!=0{n=control(mut out,n,27,"")}
+        return n
+    }
+    if surface==37{return linked_controls(f,mut out)}
+    if surface==38{return content_controls(f,mut out)}
+    if surface>=39{return viewer_controls(surface,f,mut out)}
+
+    // 30 photo, 31 sticker, 32 GIF, 33 attached video, 34 file, 35 audio.
+    if surface<=31{
+        if busy{n=control(mut out,n,1,"")}
+        else if failed{n=control(mut out,n,4,"Download failed. Click to retry.")}
+        else if surface==31{n=control(mut out,n,3,"")}
+        else{n=control(mut out,n,2,"");n=control(mut out,n,19,"")}
+    }else if surface==32{
+        let glyph=if local{if loading{1u8}else{7u8}}
+            else if busy{1u8}else if failed{4u8}else{5u8}
+        n=control(mut out,n,glyph,"GIF")
+        if !local{n=control(mut out,n,19,"")}
+    }else if surface==33{
+        let glyph=if playing&&!loading{9u8}else if busy||(loading&&playing){1u8}
+            else if broken{6u8}else{5u8}
+        n=control(mut out,n,glyph,"")
+        if broken||failed{n=control(mut out,n,18,if broken{"Cannot play · click to retry"}else{"Download failed · click to retry"})}
+        let hint=if broken{"Retry playback. Open in another app is available in the message menu."}
+            else if playing{"Pause video · double-click to enlarge"}else{"Play video · double-click to enlarge"}
+        n=control(mut out,n,14,hint)
+        n=control(mut out,n,15,"")
+    }else if surface==34{
+        n=control(mut out,n,if local{7u8}else if busy{1u8}else{2u8},"")
+    }else{
+        if !local&&busy||local&&loading{n=control(mut out,n,1,"")}
+        else if !local{n=control(mut out,n,2,"Download")}
+        else if playing{n=control(mut out,n,8,"Pause")}
+        else{n=control(mut out,n,5,"Play")}
+        if local{
+            n=control(mut out,n,24,"")
+            if !loading{n=control(mut out,n,13,"")}
+        }
+        if playing||(f&C_PAUSED)!=0{n=control(mut out,n,20,"")}
+        if playing||loading||(f&C_PAUSED)!=0{n=control(mut out,n,21,"")}
+    }
+    if surface>=34&&failed{n=control(mut out,n,18,". Click to retry.")}
+    if surface!=33{
+        if local&&surface!=35{n=control(mut out,n,12,"")}
+        else if !local&&!busy{n=control(mut out,n,11,"")}
+    }
+    // 10 requires a visible poster. Voice rows use 16, matching the audio
+    // prefetch rule even while the list is measuring an offscreen row.
+    if !local&&!busy&&!failed&&(surface==31||(f&C_ALLOWED)!=0){
+        n=control(mut out,n,if surface==35{16u8}else{10u8},"")
+    }
+    n
+}
+
+// The site's badge, carousel, frame click and playback controls target
+// different actions. A cover is displayable but is not an openable photo.
+fn linked_controls(f:u32,mut out:[u8])->u64{
+    let playing=(f&C_PLAYING)!=0
+    let loading=(f&C_LOADING)!=0
+    let failed=(f&C_BROKEN)!=0
+    let active=(f&C_ACTIVE)!=0
+    let picture=(f&4096)!=0
+    let photos=(f&8192)!=0
+    let many=(f&16384)!=0
+    let hover=(f&32768)!=0
+    let full=(f&65536)!=0
+    let clip=(f&131072)!=0
+    let video=clip&&!photos
+    let controls=video&&active&&!failed&&(!playing||hover)
+    let center=if playing{if loading{1u8}else{9u8}}
+        else if photos&&picture&&!failed{9u8}
+        else if loading{1u8}else if failed{6u8}else if photos{2u8}else{5u8}
+    let n=control(mut out,0,center,"")
+    if center!=9&&!playing{
+        if failed{n=control(mut out,n,18," · click to retry")}
+        else if photos&&!loading{n=control(mut out,n,18,"Click to load photos")}
+    }
+    let hint=if failed{"Try again"}else if photos{if full{"Open photo"}else{"Load photos"}}
+        else if playing{"Pause · double-click to enlarge"}else{"Play here · double-click to enlarge"}
+    n=control(mut out,n,if full&&!failed{33u8}else{34u8},hint)
+    if !photos{n=control(mut out,n,15,"")}
+    if many{n=control(mut out,n,32,"")}
+    else if video&&!active&&(f&C_DURATION)!=0{n=control(mut out,n,22,"")}
+    if clip&&!playing&&!controls{n=control(mut out,n,28,"")}
+    if controls{
+        n=control(mut out,n,23,if playing{"Pause"}else{"Play"})
+        if (f&C_SOUND)!=0{
+            n=control(mut out,n,if (f&C_MUTED)!=0{26u8}else{25u8},if (f&C_MUTED)!=0{"Unmute"}else{"Mute"})
+        }
+    }else if video&&active&&(f&C_DURATION)!=0{n=control(mut out,n,29,"")}
+    if many&&hover{
+        if (f&262144)!=0{n=control(mut out,n,30,"Previous photo")}
+        if (f&524288)!=0{n=control(mut out,n,31,"Next photo")}
+    }
+    if (f&1048576)==0{n=control(mut out,n,35,"")}
+    n
+}
+
+// Content families share wrapping, transcript and placeholder policy. A bare
+// embedded link still participates in a sweep across multiple messages.
+fn content_controls(f:u32,mut out:[u8])->u64{
+    let kind=f&15
+    let caption=(f&16)!=0
+    let quote=(f&32)!=0
+    let preview=(f&64)!=0
+    let link=(f&128)!=0
+    let bare=(f&256)!=0
+    let n=0u64
+    let file_video=kind==2&&(f&1024)!=0
+    if quote||preview||file_video||kind==3||kind==5||kind==9{n=control(mut out,n,20,"")}
+    if (f&512)!=0{n=control(mut out,n,21,"Forwarded")}
+    if kind==10{n=control(mut out,n,22,"")}
+    if file_video{n=control(mut out,n,23,"GIF")}
+    if kind==0{
+        if link{n=control(mut out,n,1,"")}
+        else if preview{n=control(mut out,n,2,"")}
+        if link&&bare{return control(mut out,n,4,"")}
+        if quote||(!link&&preview){return control(mut out,n,6,"")}
+        return control(mut out,n,if link{7u8}else{5u8},"")
+    }
+    if !caption{n=control(mut out,n,3,"")}
+    if kind==1||kind==2||kind==3{
+        if caption{n=control(mut out,n,if kind==3||quote{6u8}else{8u8},"")}
+    }else if kind==4{
+        n=control(mut out,n,11,"Location")
+        n=control(mut out,n,12,"Open in a map")
+    }else if kind==5{n=control(mut out,n,13,"Vote on your phone")}
+    else if kind==6{n=control(mut out,n,14,"This message was deleted")}
+    else if kind==7{n=control(mut out,n,15,"Opened")}
+    else if kind==8{n=control(mut out,n,16,"Unsupported: ")}
+    n
+}
+// Meter inputs are the same display levels used by the voice and recorder
+// widgets. No samples, paths, or player handles cross the layout interface.
+// The sign of a bar's height records which side of the playhead owns it.
+@export("desk_meter")
+pub fn meter(op:u32,left:f32,width:f32,fraction:f32,values:[f32],mut out:[f32])->u64{
+    if op<=1{
+        let cols=(std.num.max(0.0,width)/3.0).to_u64()
+        let live=op==1
+        let n=if live{std.num.min(cols,values.len)}else{std.num.max(1u64,cols)}
+        if out.len<1+n*2||(!live&&values.len==0){return 0}
+        let played=left+fraction*width
+        out[0]=std.num.max(left+5.0,std.num.min(left+width-5.0,played))
+        for i in 0..n{
+            let x=left+i.to_f32()*3.0+1.0
+            let h=if live{2.0+std.num.min(1.0,values[values.len-n+i]*4.0)*24.0}
+                else{std.num.max(2.0,2.0+values[i*values.len/n]/100.0*26.0)}
+            out[1+i*2]=x
+            out[2+i*2]=if live||x<=played{-h}else{h}
+        }
+        return 1+n*2
+    }
+    if out.len<4{return 0}
+    if op<=5{
+        // Disabled, idle, hovered, then held. Held bars follow the current
+        // pointer before the next native playback update arrives.
+        let lit=op>=4
+        let picked=if op==5&&values.len!=0{
+            std.num.max(0.0,std.num.min(1.0,(values[0]-left)/std.num.max(width,1.0)))
+        }else{-1.0}
+        out[0]=if lit{5.0}else{3.0}
+        out[1]=left+width*if picked>=0.0{picked}else{fraction}
+        out[2]=picked
+        out[3]=if lit{6.0}else{0.0}
+        return 4
+    }
+    // Linked videos must reserve the final width before the cover arrives.
+    let portrait=op==6
+    let side=std.num.min(width,if portrait{240.0}else{360.0}).floor()
+    out[0]=side
+    out[1]=if portrait{(side*16.0/9.0).round()}else{(side*9.0/16.0).round()}
+    4
+}

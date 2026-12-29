@@ -22,6 +22,8 @@ use crate::theme::{self, Icon, Palette};
 use super::widgets;
 use host::controls::{Controls, Role};
 
+mod body;
+pub(in crate::ui) mod cards;
 pub mod host;
 pub mod rows;
 
@@ -60,125 +62,139 @@ fn body(app: &mut App, ui: &mut egui::Ui, layout: host::Layout) {
 }
 
 fn empty(app: &mut App, ui: &mut egui::Ui) {
-    let palette = app.palette;
-    let rect = ui.max_rect();
-    let center = rect.center() - vec2(0.0, 30.0);
-    theme::logo(ui, center - vec2(0.0, 60.0), 88.0);
-    ui.painter().text(
-        center,
-        Align2::CENTER_CENTER,
-        "Whatsapp",
-        theme::bold(24.0),
-        palette.text,
-    );
-    ui.painter().text(
-        center + vec2(0.0, 30.0),
-        Align2::CENTER_CENTER,
-        if app.chats.is_empty() {
-            "Your chats appear on the left as they load."
-        } else {
-            "Select a chat on the left."
-        },
-        theme::regular(14.0),
-        palette.secondary,
-    );
-    if app.settings.show_shortcut_hints {
+    let p = app.palette;
+    let center = ui.max_rect().center() - vec2(0., 30.);
+    theme::logo(ui, center - vec2(0., 60.), 88.);
+    let flags = cards::bits([app.chats.is_empty(), app.settings.show_shortcut_hints]);
+    for (role, caption) in cards::Card::new(43, flags).items() {
+        let (y, font, ink) = match role {
+            1 => (0., theme::bold(24.), p.text),
+            2 => (30., theme::regular(14.), p.secondary),
+            _ => (56., theme::regular(12.5), p.dim),
+        };
         ui.painter().text(
-            center + vec2(0.0, 56.0),
+            center + vec2(0., y),
             Align2::CENTER_CENTER,
-            super::keys::label("Ctrl+K to search · Ctrl+/ for shortcuts"),
-            theme::regular(12.5),
-            palette.dim,
+            super::keys::label(caption),
+            font,
+            ink,
         );
     }
 }
 
 fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
-    let palette = app.palette;
+    let p = app.palette;
+    let typing = app.typing_in(&chat.id);
+    let seen = app.presence.get(&chat.id);
+    let sidebar = super::shows_sidebar(app, ui.ctx());
+    let flags = cards::bits([
+        chat.is_group(),
+        seen.is_some_and(|p| p.online),
+        seen.is_some_and(|p| p.last_seen.is_some()),
+        !app.is_saved_contact(&chat.id) && chat.phone().is_some(),
+        sidebar,
+        app.chat_search.chat.is_some(),
+    ]);
+    let plan = cards::Card::new(41, typing.len().min(2) as u32 | (flags << 2));
+    let (role, hint) = plan.items().next().unwrap();
+    let subtitle = match role {
+        2 => format!("{} {hint}", typing[0].1),
+        3 => {
+            let (last, first) = typing.split_last().unwrap();
+            let names = first
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{names} and {} {hint}", last.1)
+        }
+        4 => {
+            let names = app.member_names(chat);
+            if names.subtitle.is_empty() {
+                hint.to_owned()
+            } else {
+                names.subtitle.clone()
+            }
+        }
+        6 => format!(
+            "{hint} {}",
+            crate::util::chat_stamp(seen.unwrap().last_seen.unwrap()).to_lowercase()
+        ),
+        7 => crate::util::phone(chat.phone().unwrap()),
+        _ => hint.to_owned(),
+    };
     let title = app.chat_title(chat);
-    let header = egui::Panel::top("chat-header")
+    let picture = app.avatar(&chat.id);
+    let button = |ui: &mut egui::Ui, icon, label: &str| {
+        theme::icon_button(ui, icon, 18., p.secondary, p.text, label)
+    };
+    let panel = egui::Panel::top("chat-header")
         .show_separator_line(false)
         .frame(
             Frame::new()
-                .fill(palette.panel)
+                .fill(p.panel)
                 .inner_margin(Margin::symmetric(14, 8)),
         )
         .show(ui, |ui| {
-            if theme::macos_chrome(ui.ctx()) {
+            let mac = theme::macos_chrome(ui.ctx());
+            let inset = if mac && !sidebar {
+                theme::traffic_light_inset(ui.ctx())
+            } else {
+                0.
+            };
+            if mac {
                 let mut drag = ui.max_rect();
-                if !super::shows_sidebar(app, ui.ctx()) {
-                    drag.min.x += theme::traffic_light_inset(ui.ctx());
-                }
+                drag.min.x += inset;
                 super::titlebar_drag(ui, drag);
             }
             ui.horizontal(|ui| {
-                // Give both rows a fixed height so their contents align.
                 ui.set_min_height(HEADER_ROW);
-                if !super::shows_sidebar(app, ui.ctx()) && theme::macos_chrome(ui.ctx()) {
-                    ui.add_space((theme::traffic_light_inset(ui.ctx()) - 14.0).max(0.0));
+                if mac && !sidebar {
+                    ui.add_space((inset - 14.).max(0.));
                 }
-                if !super::shows_sidebar(app, ui.ctx())
-                    && theme::icon_button(
-                        ui,
-                        Icon::PanelLeft,
-                        18.0,
-                        palette.secondary,
-                        palette.text,
-                        &super::keys::label("Show the chat list (Ctrl+B)"),
-                    )
-                    .clicked()
+                if plan.has(10)
+                    && button(ui, Icon::PanelLeft, &super::keys::label(plan.label(10))).clicked()
                 {
                     app.actions.push(Action::ToggleSidebar);
                 }
-                let picture = app.avatar(&chat.id);
-                let (subtitle, color) = subtitle(app, chat);
-                let right_controls = 34.0 + 52.0;
-                // Treat the avatar, name, and subtitle as one info button.
-                let block = ui
+                // Use one hit target for the portrait, title and subtitle.
+                let area = ui
                     .scope(|ui| {
-                        // Fix the child height before centering its contents.
+                        let size = vec2((ui.available_width() - 86.).max(80.), HEADER_ROW);
                         ui.allocate_ui_with_layout(
-                            vec2(
-                                (ui.available_width() - right_controls).max(80.0),
-                                HEADER_ROW,
-                            ),
+                            size,
                             Layout::left_to_right(Align::Center),
                             |ui| {
-                                widgets::avatar(
-                                    ui,
-                                    &palette,
-                                    &title,
-                                    &chat.id,
-                                    40.0,
-                                    picture.as_deref(),
-                                );
-                                ui.add_space(4.0);
+                                widgets::avatar(ui, &p, &title, &chat.id, 40., picture.as_deref());
+                                ui.add_space(4.);
                                 ui.vertical(|ui| {
-                                    let width = (ui.available_width() - right_controls).max(80.0);
+                                    let width = (ui.available_width() - 86.).max(80.);
                                     ui.set_max_width(width);
-                                    if subtitle.is_empty() {
-                                        ui.add_space(8.0);
+                                    let label = |ui: &mut egui::Ui, size| {
                                         widgets::rich_text(
                                             ui,
                                             &title,
-                                            theme::semibold(17.0),
-                                            palette.text,
+                                            theme::semibold(size),
+                                            p.text,
                                         );
+                                    };
+                                    if subtitle.is_empty() {
+                                        ui.add_space(8.);
+                                        label(ui, 17.);
                                     } else {
-                                        // Align the name and subtitle with the avatar edges.
                                         ui.allocate_ui_with_layout(
-                                            vec2(width, 40.0),
+                                            vec2(width, 40.),
                                             Layout::top_down(Align::Min),
                                             |ui| {
-                                                widgets::rich_text(
-                                                    ui,
-                                                    &title,
-                                                    theme::semibold(15.0),
-                                                    palette.text,
-                                                );
+                                                label(ui, 15.);
                                                 ui.with_layout(
                                                     Layout::bottom_up(Align::Min),
                                                     |ui| {
+                                                        let color = if plan.has(9) {
+                                                            p.good
+                                                        } else {
+                                                            p.secondary
+                                                        };
                                                         widgets::rich_text(
                                                             ui,
                                                             &subtitle,
@@ -194,39 +210,26 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
                             },
                         );
                     })
-                    .response;
-                let block = ui
-                    .interact(block.rect, ui.id().with("chat-header-info"), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if block.clicked() {
+                    .response
+                    .rect;
+                if ui
+                    .interact(area, ui.id().with("chat-header-info"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     app.actions
                         .push(Action::ShowDialog(Dialog::ChatInfo(chat.id.clone())));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::icon_button(
-                        ui,
-                        Icon::Search,
-                        18.0,
-                        palette.secondary,
-                        palette.text,
-                        "Search this chat (⌘F)",
-                    )
-                    .clicked()
-                    {
-                        app.actions.push(if app.chat_search.chat.is_some() {
+                    let close = plan.has(12);
+                    if button(ui, Icon::Search, plan.label(if close { 12 } else { 11 })).clicked() {
+                        app.actions.push(if close {
                             Action::CloseChatSearch
                         } else {
                             Action::OpenChatSearch
                         });
                     }
-                    let more = theme::icon_button(
-                        ui,
-                        Icon::Ellipsis,
-                        18.0,
-                        palette.secondary,
-                        palette.text,
-                        "More",
-                    );
+                    let more = button(ui, Icon::Ellipsis, plan.label(13));
                     let width = widgets::menu_width(
                         ui,
                         &[
@@ -240,101 +243,17 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
                     );
                     egui::Popup::menu(&more)
                         .width(width)
-                        .frame(widgets::menu_frame(&palette))
-                        .show(|ui| {
-                            if widgets::menu_item(ui, &palette, Some(Icon::Info), "Info") {
-                                app.actions
-                                    .push(Action::ShowDialog(Dialog::ChatInfo(chat.id.clone())));
-                            }
-                            if widgets::menu_item(
-                                ui,
-                                &palette,
-                                Some(if chat.pinned { Icon::PinOff } else { Icon::Pin }),
-                                if chat.pinned { "Unpin" } else { "Pin to top" },
-                            ) {
-                                app.actions
-                                    .push(Action::SetPinned(chat.id.clone(), !chat.pinned));
-                            }
-                            if widgets::menu_item(
-                                ui,
-                                &palette,
-                                Some(Icon::Archive),
-                                if chat.archived {
-                                    "Unarchive"
-                                } else {
-                                    "Archive"
-                                },
-                            ) {
-                                app.actions
-                                    .push(Action::SetArchived(chat.id.clone(), !chat.archived));
-                            }
-                            widgets::menu_separator(ui, &palette);
-                            if let Some(phone) = chat.phone()
-                                && widgets::menu_item(ui, &palette, Some(Icon::Copy), "Copy number")
-                            {
-                                app.actions.push(Action::CopyText(format!("+{phone}")));
-                            }
-                            if widgets::menu_item(ui, &palette, Some(Icon::X), "Close chat") {
-                                app.actions.push(Action::CloseChat);
-                            }
-                        });
+                        .frame(widgets::menu_frame(&p))
+                        .show(|ui| super::dialogs::header_menu(app, ui, chat));
                 });
             });
         });
-    // A hairline where messages scroll under the header.
-    let rect = header.response.rect;
+    let rect = panel.response.rect;
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
-        Stroke::new(1.0, palette.outline),
+        Stroke::new(1., p.outline),
     );
-}
-
-/// Chat-header subtitle.
-fn subtitle(app: &mut App, chat: &Chat) -> (String, Color32) {
-    let palette = app.palette;
-    let typing = app.typing_in(&chat.id);
-    if !typing.is_empty() {
-        let text = if chat.is_group() {
-            let names: Vec<&str> = typing.iter().map(|(_, name)| name.as_str()).collect();
-            match names.as_slice() {
-                [] => String::new(),
-                [one] => format!("{one} is typing…"),
-                [rest @ .., last] => format!("{} and {last} are typing…", rest.join(", ")),
-            }
-        } else {
-            "typing…".to_owned()
-        };
-        return (text, palette.good);
-    }
-    if chat.is_group() {
-        let names = app.member_names(chat);
-        return (
-            if names.subtitle.is_empty() {
-                "Group".to_owned()
-            } else {
-                names.subtitle.clone()
-            },
-            palette.secondary,
-        );
-    }
-    if let Some(presence) = app.presence.get(&chat.id) {
-        if presence.online {
-            return ("online".to_owned(), palette.good);
-        }
-        if let Some(seen) = presence.last_seen {
-            return (
-                format!("last seen {}", crate::util::chat_stamp(seen).to_lowercase()),
-                palette.secondary,
-            );
-        }
-    }
-    match chat.phone() {
-        Some(phone) if !app.is_saved_contact(&chat.id) => {
-            (crate::util::phone(phone), palette.secondary)
-        }
-        _ => (String::new(), palette.secondary),
-    }
 }
 
 /// Byte position of a freshly typed standalone trigger immediately before
@@ -1927,8 +1846,8 @@ fn bubble_frame(
 ) -> egui::Response {
     let palette = view.palette;
     let own = message.from_me;
-    // Draw stickers without a bubble.
-    let fill = if matches!(message.content, Content::Sticker { .. }) {
+    let body = body::Body::new(view, message);
+    let fill = if body.plan.has(22) {
         Color32::TRANSPARENT
     } else if own {
         palette.bubble_out
@@ -1974,7 +1893,7 @@ fn bubble_frame(
                     actions.push(Action::ShowDialog(Dialog::ChatInfo(message.sender.clone())));
                 }
             }
-            if message.forwarded {
+            if body.plan.has(21) {
                 mirrored_row(
                     ui,
                     own,
@@ -1984,7 +1903,7 @@ fn bubble_frame(
                     |ui| {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new("Forwarded")
+                                egui::RichText::new(body.plan.label(21))
                                     .font(theme::regular(12.5))
                                     .italics()
                                     .color(palette.dim),
@@ -1999,16 +1918,7 @@ fn bubble_frame(
             // Bubbles without cards use the natural text width.
             let cap = (max_width - 20.0).min(ui.available_width());
             let footer = Footer::measure(ui, view, message);
-            let reserve = footer.width;
-            let slot = match settled_width(ui, view, message, cap, reserve) {
-                Some(width) => {
-                    if let Some(quoted) = &message.quoted {
-                        quote_block(ui, view, message, quoted, width, actions);
-                    }
-                    content(ui, view, message, width, reserve, actions)
-                }
-                None => content(ui, view, message, cap, reserve, actions),
-            };
+            let slot = body.draw(ui, view, message, cap, footer.width, actions);
             footer.paint(ui, &palette, message, slot);
         });
     ui.ctx()
@@ -2079,71 +1989,6 @@ fn bubble_frame(
 /// Minimum shared width for cards inside message bubbles.
 const CARD_WIDTH: f32 = 320.0;
 
-/// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`.
-fn settled_width(
-    ui: &egui::Ui,
-    view: &View<'_>,
-    message: &Message,
-    cap: f32,
-    reserve: f32,
-) -> Option<f32> {
-    let card = message.quoted.is_some()
-        || match &message.content {
-            Content::Text { preview, .. } => preview.is_some(),
-            Content::Document { .. } | Content::Audio { .. } | Content::Poll { .. } => true,
-            // GIFs without a poster use the file-row layout.
-            Content::Video { gif: true, .. } => message.thumbnail.is_none(),
-            _ => false,
-        };
-    card.then(|| {
-        view.layout
-            .card(cap, natural_text_width(ui, view, message, cap, reserve))
-    })
-}
-
-/// Widest wrapped text row, including footer space on the last line.
-fn natural_text_width(
-    ui: &egui::Ui,
-    view: &View<'_>,
-    message: &Message,
-    cap: f32,
-    reserve: f32,
-) -> Option<f32> {
-    let palette = view.palette;
-    let text = match &message.content {
-        Content::Text { text, .. } => text,
-        Content::Image {
-            caption: Some(caption),
-            ..
-        }
-        | Content::Video {
-            caption: Some(caption),
-            ..
-        }
-        | Content::Document {
-            caption: Some(caption),
-            ..
-        } => caption,
-        _ => return None,
-    };
-    let style = markup::Style {
-        size: BODY_SIZE,
-        color: palette.text,
-        secondary: palette.secondary,
-        link: palette.link,
-        mention: palette.accent,
-    };
-    let laid = markup::layout(ui, text, &mentions_of(view, message), &style, cap);
-    let widest = laid
-        .galley
-        .rows
-        .iter()
-        .map(|row| row.row.size.x)
-        .fold(0.0, f32::max);
-    let last = laid.galley.rows.last().map_or(0.0, |row| row.row.size.x);
-    Some(view.layout.body(widest, last, cap, Some(reserve), None).0)
-}
-
 fn quote_block(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -2158,7 +2003,7 @@ fn quote_block(
     } else {
         (view.names_or)(&quoted.sender, quoted.sender_name.as_deref())
     };
-    let summary = markup::plain(&quoted.summary, &quote_mentions(view, quoted));
+    let summary = markup::plain(&quoted.summary, &mentions_of(view, &quoted.mentions));
     let response = Frame::new()
         .fill(palette.window.gamma_multiply(0.35))
         .corner_radius(CornerRadius::same(6))
@@ -2534,7 +2379,7 @@ fn context_menu(
                     Content::Contact { vcard, .. } => vcard.clone(),
                     _ => continue,
                 };
-                Action::CopyText(markup::plain(&text, &mentions_of(view, message)))
+                Action::CopyText(markup::plain(&text, &mentions_of(view, &message.mentions)))
             }
             Role::Edit if message.from_me => Action::Edit(message.id.clone()),
             Role::Revoke if message.from_me => Action::DeleteForEveryone(message.id.clone()),
@@ -2564,327 +2409,38 @@ fn context_menu(
     }
 }
 
-fn mentions_of(view: &View<'_>, message: &Message) -> Vec<markup::Mention> {
-    message
-        .mentions
+fn mentions_of(view: &View<'_>, mentions: &[crate::model::MentionRef]) -> Vec<markup::Mention> {
+    mentions
         .iter()
-        .map(|mention| markup::Mention {
-            user: mention.user.clone(),
-            name: (view.mention_names)(&mention.id),
+        .map(|m| markup::Mention {
+            user: m.user.clone(),
+            name: (view.mention_names)(&m.id),
         })
         .collect()
 }
 
-fn quote_mentions(view: &View<'_>, quoted: &crate::model::Quoted) -> Vec<markup::Mention> {
-    quoted
-        .mentions
-        .iter()
-        .map(|mention| markup::Mention {
-            user: mention.user.clone(),
-            name: (view.mention_names)(&mention.id),
-        })
-        .collect()
-}
-
-/// Draws a message body and returns optional footer space on its last line.
-fn content(
-    ui: &mut egui::Ui,
+fn shape(
+    ui: &egui::Ui,
     view: &View<'_>,
     message: &Message,
+    text: &str,
     width: f32,
-    reserve: f32,
-    actions: &mut Vec<Action>,
-) -> Option<Rect> {
-    let palette = view.palette;
-    let own = message.from_me;
-    // Add non-text messages to cross-message transcript copies.
-    let has_body = match &message.content {
-        Content::Text { .. } => true,
-        Content::Image { caption, .. }
-        | Content::Video { caption, .. }
-        | Content::Document { caption, .. } => caption.is_some(),
-        _ => false,
+) -> markup::Text {
+    let p = view.palette;
+    let style = markup::Style {
+        size: BODY_SIZE,
+        color: p.text,
+        secondary: p.secondary,
+        link: p.link,
+        mention: p.accent,
     };
-    if !has_body {
-        let row = Arc::new(transcript_row(view, message, String::new(), Vec::new()));
-        view.copy_rows
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(Arc::clone(&row));
-        if view.capture_selection.get() {
-            view.selection.replace(Some(rows::Selection::new(row)));
-        }
-    }
-    match &message.content {
-        Content::Text { text, preview } => {
-            let tiktok = crate::tiktok::find_playable(text, view.inline_sites);
-            let span = if let Some(link) = &tiktok {
-                // The player replaces WhatsApp's small card and the link text;
-                // its badge opens the link.
-                let drawn = tiktok_player(ui, view, message, link, width, actions);
-                let rest = crate::tiktok::without_link(text, link);
-                if rest.trim().is_empty() {
-                    // Copying across messages still yields the link.
-                    let row = Arc::new(transcript_row(view, message, text.clone(), Vec::new()));
-                    view.copy_rows
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .push(Arc::clone(&row));
-                    if view.capture_selection.get() {
-                        view.selection.replace(Some(rows::Selection::new(row)));
-                    }
-                    return None;
-                }
-                let span = if message.quoted.is_some() {
-                    width.max(drawn)
-                } else {
-                    drawn
-                };
-                return rich_body(
-                    ui,
-                    view,
-                    message,
-                    &rest,
-                    width,
-                    Some(reserve),
-                    Some(span),
-                    actions,
-                );
-            } else {
-                if let Some(preview) = preview {
-                    preview_card(ui, view, message, preview, width, actions);
-                }
-                (message.quoted.is_some() || preview.is_some()).then_some(width)
-            };
-            rich_body(ui, view, message, text, width, Some(reserve), span, actions)
-        }
-        Content::Image { caption, media } => {
-            let drawn = picture(ui, view, message, media, width, None, actions);
-            caption.as_ref().and_then(|caption| {
-                // Wrap the caption to the settled image or quote width.
-                let wrap = if message.quoted.is_some() {
-                    width.max(drawn)
-                } else {
-                    drawn
-                };
-                rich_body(
-                    ui,
-                    view,
-                    message,
-                    caption,
-                    wrap,
-                    Some(reserve),
-                    Some(wrap),
-                    actions,
-                )
-            })
-        }
-        Content::Sticker { media, animated } => {
-            picture(ui, view, message, media, width, Some(*animated), actions);
-            None
-        }
-        Content::Video {
-            caption,
-            media,
-            seconds,
-            gif,
-        } => {
-            let drawn = video(ui, view, message, media, *seconds, *gif, width, actions);
-            caption.as_ref().and_then(|caption| {
-                let wrap = if message.quoted.is_some() {
-                    width.max(drawn)
-                } else {
-                    drawn
-                };
-                rich_body(
-                    ui,
-                    view,
-                    message,
-                    caption,
-                    wrap,
-                    Some(reserve),
-                    Some(wrap),
-                    actions,
-                )
-            })
-        }
-        Content::Audio {
-            media,
-            seconds,
-            waveform,
-            ..
-        } => {
-            voice_player(ui, view, message, media, *seconds, waveform, width, actions);
-            None
-        }
-        Content::Document {
-            media,
-            file_name,
-            caption,
-            pages,
-        } => {
-            let mut detail = Vec::new();
-            if let Some(pages) = pages {
-                detail.push(format!(
-                    "{pages} page{}",
-                    if *pages == 1 { "" } else { "s" }
-                ));
-            }
-            detail.push(crate::util::bytes(media.size));
-            attachment(
-                ui,
-                view,
-                message,
-                media,
-                Icon::FileText,
-                file_name,
-                &detail.join(" · "),
-                width,
-                actions,
-            );
-            caption.as_ref().and_then(|caption| {
-                rich_body(
-                    ui,
-                    view,
-                    message,
-                    caption,
-                    width,
-                    Some(reserve),
-                    Some(width),
-                    actions,
-                )
-            })
-        }
-        Content::Location {
-            latitude,
-            longitude,
-            name,
-            address,
-        } => {
-            let icon = |ui: &mut egui::Ui| {
-                theme::icon(ui, Icon::MapPin, 18.0, palette.accent);
-            };
-            mirrored_row(ui, own, icon, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    widgets::rich_text(
-                        ui,
-                        name.as_deref().unwrap_or("Location"),
-                        theme::medium(14.0),
-                        palette.text,
-                    );
-                    if let Some(address) = address {
-                        widgets::rich_text(ui, address, theme::regular(12.5), palette.secondary);
-                    }
-                    if theme::link(ui, "Open in a map", theme::regular(12.5), palette.link)
-                        .clicked()
-                    {
-                        actions.push(Action::OpenUrl(format!(
-                            "https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=16/{latitude}/{longitude}"
-                        )));
-                    }
-                });
-            });
-            None
-        }
-        Content::Contact {
-            display_name,
-            vcard,
-        } => {
-            let icon = |ui: &mut egui::Ui| {
-                theme::icon(ui, Icon::Contact, 18.0, palette.accent);
-            };
-            mirrored_row(ui, own, icon, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    widgets::rich_text(ui, display_name, theme::medium(14.0), palette.text);
-                    let phone = vcard
-                        .lines()
-                        .find(|line| line.starts_with("TEL"))
-                        .and_then(|line| line.rsplit(':').next())
-                        .map(str::trim)
-                        .unwrap_or("");
-                    if !phone.is_empty() {
-                        theme::text(ui, phone, theme::regular(12.5), palette.secondary);
-                    }
-                });
-            });
-            None
-        }
-        Content::Poll { question, options } => {
-            // Keep poll content left-to-right within the settled width.
-            ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(width);
-                widgets::rich_text(ui, question, theme::semibold(14.0), palette.text);
-                for option in options {
-                    ui.horizontal(|ui| {
-                        theme::icon(ui, Icon::CircleCheck, 14.0, palette.dim);
-                        widgets::rich_text(ui, option, theme::regular(13.5), palette.text);
-                    });
-                }
-                theme::text(ui, "Vote on your phone", theme::regular(11.5), palette.dim);
-            });
-            None
-        }
-        Content::Revoked => {
-            mirrored_row(
-                ui,
-                own,
-                |ui| {
-                    theme::icon(ui, Icon::Ban, 14.0, palette.dim);
-                },
-                |ui| {
-                    theme::text(
-                        ui,
-                        "This message was deleted",
-                        theme::regular(13.5),
-                        palette.secondary,
-                    );
-                },
-            );
-            None
-        }
-        Content::ViewOnce { what, opened } => {
-            // The phone's marks: a ring around a one, dashed once opened.
-            let (icon, label) = if *opened {
-                (Icon::CircleDashed, egui::RichText::new("Opened").italics())
-            } else {
-                (Icon::ViewOnce, egui::RichText::new(what.label()))
-            };
-            mirrored_row(
-                ui,
-                own,
-                |ui| {
-                    theme::icon(ui, icon, 14.0, palette.dim);
-                },
-                |ui| {
-                    ui.add(
-                        egui::Label::new(label.font(theme::regular(13.5)).color(palette.secondary))
-                            .selectable(false),
-                    );
-                },
-            );
-            None
-        }
-        Content::Unsupported { what } => {
-            mirrored_row(
-                ui,
-                own,
-                |ui| {
-                    theme::icon(ui, Icon::CircleAlert, 14.0, palette.dim);
-                },
-                |ui| {
-                    theme::text(
-                        ui,
-                        format!("Unsupported: {what}"),
-                        theme::regular(13.5),
-                        palette.secondary,
-                    );
-                },
-            );
-            None
-        }
-    }
+    markup::layout(
+        ui,
+        text,
+        &mentions_of(view, &message.mentions),
+        &style,
+        width,
+    )
 }
 
 /// Draws formatted message text. `reserve` leaves footer space on the last
@@ -2901,15 +2457,7 @@ fn rich_body(
     actions: &mut Vec<Action>,
 ) -> Option<Rect> {
     let palette = view.palette;
-    let mentions = mentions_of(view, message);
-    let style = markup::Style {
-        size: BODY_SIZE,
-        color: palette.text,
-        secondary: palette.secondary,
-        link: palette.link,
-        mention: palette.accent,
-    };
-    let laid = markup::layout(ui, text, &mentions, &style, width);
+    let laid = shape(ui, view, message, text, width);
     let size = laid.galley.size();
     let last_row = laid.galley.rows.last().map_or(0.0, |row| row.row.size.x);
     let (width, inline) = view.layout.body(size.x, last_row, width, reserve, span);
@@ -3161,11 +2709,6 @@ pub(super) fn paint_video_poster(ui: &egui::Ui, message: &Message, rect: Rect, r
 
 /// Default image bounds based on [`CARD_WIDTH`].
 const PICTURE_WIDTH: f32 = CARD_WIDTH;
-/// Width of an in-place portrait player (TikToks, Facebook reels); its height
-/// follows their 9:16.
-const TIKTOK_WIDTH: f32 = 240.0;
-/// Width of an in-place landscape player (other Facebook videos), at 16:9.
-const LANDSCAPE_LINK_WIDTH: f32 = 360.0;
 const PICTURE_HEIGHT: f32 = 440.0;
 const STICKER_SIDE: f32 = 180.0;
 /// Width of an image plus bubble padding.
@@ -3286,12 +2829,7 @@ fn picture(
             let size = view.layout.texture(size, true, max_width, max_height);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             if ui.is_rect_visible(rect) {
-                ui.painter().image(
-                    texture.id(),
-                    rect,
-                    Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+                cards::paint_animation(ui, texture.id(), rect);
             }
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -3393,337 +2931,7 @@ fn picture(
             }
         };
     }
-    let size = view.layout.frame(media, None, max_width);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    if ui.is_rect_visible(rect) {
-        let thumbnail = message
-            .thumbnail
-            .as_deref()
-            .filter(|_| sticker.is_none())
-            .map(|bytes| thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes));
-        match thumbnail {
-            Some(uri) => {
-                egui::Image::new(uri)
-                    .fit_to_exact_size(size)
-                    .corner_radius(6.0)
-                    .paint_at(ui, rect);
-                ui.painter()
-                    .rect_filled(rect, 6.0, Color32::from_black_alpha(60));
-            }
-            None => {
-                ui.painter().rect_filled(rect, 6.0, palette.surface);
-            }
-        }
-        let disc = Rect::from_center_size(rect.center(), Vec2::splat(44.0));
-        match &media.state {
-            MediaState::Downloading => {
-                ui.painter()
-                    .circle_filled(disc.center(), 22.0, Color32::from_black_alpha(120));
-                theme::paint_spinner(ui, disc, 22.0, Color32::WHITE);
-            }
-            MediaState::Failed(_) => {
-                ui.painter()
-                    .circle_filled(disc.center(), 22.0, Color32::from_black_alpha(120));
-                theme::paint_icon(ui, Icon::CircleAlert, disc, 22.0, palette.danger);
-                ui.painter().text(
-                    rect.center() + vec2(0.0, 34.0),
-                    Align2::CENTER_CENTER,
-                    "Download failed. Click to retry.",
-                    theme::regular(11.5),
-                    Color32::WHITE,
-                );
-            }
-            MediaState::Idle => {
-                ui.painter()
-                    .circle_filled(disc.center(), 22.0, Color32::from_black_alpha(120));
-                theme::paint_icon(
-                    ui,
-                    if sticker.is_some() {
-                        Icon::Sticker
-                    } else {
-                        Icon::Download
-                    },
-                    disc,
-                    22.0,
-                    Color32::WHITE,
-                );
-                if sticker.is_none() {
-                    ui.painter().text(
-                        rect.center() + vec2(0.0, 34.0),
-                        Align2::CENTER_CENTER,
-                        crate::util::bytes(media.size),
-                        theme::regular(11.5),
-                        Color32::WHITE,
-                    );
-                }
-            }
-        }
-    }
-    let wants = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-        && !matches!(media.state, MediaState::Downloading);
-    let auto = ui.is_rect_visible(rect)
-        && matches!(media.state, MediaState::Idle)
-        && (sticker.is_some() || (view.auto_download && media.size <= AUTO_DOWNLOAD_LIMIT));
-    if wants || auto {
-        actions.push(Action::Download {
-            chat: view.chat.id.clone(),
-            message: message.id.clone(),
-        });
-    }
-    size.x
-}
-
-/// Ordinary videos play on demand; GIFs retain their looping preview.
-#[allow(clippy::too_many_arguments)]
-fn video(
-    ui: &mut egui::Ui,
-    view: &View<'_>,
-    message: &Message,
-    media: &Media,
-    seconds: Option<u32>,
-    gif: bool,
-    width: f32,
-    actions: &mut Vec<Action>,
-) -> f32 {
-    if !gif {
-        return inline_video(ui, view, message, media, width, actions);
-    }
-    let palette = view.palette;
-    let Some(thumbnail) = message.thumbnail.as_deref() else {
-        let title = if gif { "GIF" } else { "Video" };
-        let mut detail = Vec::new();
-        if let Some(seconds) = seconds {
-            detail.push(crate::util::duration(seconds));
-        }
-        detail.push(crate::util::bytes(media.size));
-        attachment(
-            ui,
-            view,
-            message,
-            media,
-            Icon::Video,
-            title,
-            &detail.join(" · "),
-            width,
-            actions,
-        );
-        return width;
-    };
-    let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, thumbnail);
-    let size = view
-        .layout
-        .frame(media, Some((16, 9)), width.min(PICTURE_WIDTH));
-    // Play downloaded GIFs in place; keep a poster for other videos.
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let playing = match (&media.path, gif && ui.is_rect_visible(rect)) {
-        (Some(path), true) => Some(animation::frame(ui.ctx(), path)),
-        _ => None,
-    };
-    if let Some(animation::Frame::Ready(texture)) = &playing {
-        if ui.is_rect_visible(rect) {
-            ui.painter().image(
-                texture.id(),
-                rect,
-                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        if response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-            && let Some(path) = &media.path
-        {
-            actions.push(Action::OpenFile(path.clone()));
-        }
-        return size.x;
-    }
-    if ui.is_rect_visible(rect) {
-        egui::Image::new(uri)
-            .fit_to_exact_size(size)
-            .corner_radius(6.0)
-            .paint_at(ui, rect);
-        ui.painter()
-            .rect_filled(rect, 6.0, Color32::from_black_alpha(40));
-        let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
-        ui.painter()
-            .circle_filled(disc.center(), 24.0, Color32::from_black_alpha(140));
-        match (&media.path, &media.state) {
-            (Some(_), _) if matches!(playing, Some(animation::Frame::Pending)) => {
-                theme::paint_spinner(ui, disc, 24.0, Color32::WHITE)
-            }
-            (Some(_), _) => theme::paint_icon(ui, Icon::ExternalLink, disc, 22.0, Color32::WHITE),
-            (None, MediaState::Downloading) => theme::paint_spinner(ui, disc, 24.0, Color32::WHITE),
-            (None, MediaState::Failed(_)) => {
-                theme::paint_icon(ui, Icon::CircleAlert, disc, 22.0, palette.danger)
-            }
-            (None, MediaState::Idle) => {
-                theme::paint_icon(ui, Icon::Play, disc, 22.0, Color32::WHITE)
-            }
-        }
-        let mut label = Vec::new();
-        if gif {
-            label.push("GIF".to_owned());
-        }
-        if let Some(seconds) = seconds {
-            label.push(crate::util::duration(seconds));
-        }
-        if media.path.is_none() {
-            label.push(crate::util::bytes(media.size));
-        }
-        if !label.is_empty() {
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(label.join(" · "), theme::medium(11.5), Color32::WHITE);
-            let chip = Rect::from_min_size(
-                pos2(rect.left() + 8.0, rect.bottom() - galley.size().y - 14.0),
-                galley.size() + vec2(12.0, 6.0),
-            );
-            ui.painter()
-                .rect_filled(chip, chip.height() / 2.0, Color32::from_black_alpha(140));
-            ui.painter()
-                .galley(chip.min + vec2(6.0, 3.0), galley, Color32::WHITE);
-        }
-    }
-    let auto = ui.is_rect_visible(rect)
-        && media.path.is_none()
-        && matches!(media.state, MediaState::Idle)
-        && view.auto_download
-        && media.size <= AUTO_DOWNLOAD_LIMIT;
-    if auto {
-        actions.push(Action::Download {
-            chat: view.chat.id.clone(),
-            message: message.id.clone(),
-        });
-    } else if response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-    {
-        match &media.path {
-            Some(path) => actions.push(Action::OpenFile(path.clone())),
-            None if !matches!(media.state, MediaState::Downloading) => {
-                actions.push(Action::Download {
-                    chat: view.chat.id.clone(),
-                    message: message.id.clone(),
-                })
-            }
-            None => {}
-        }
-    }
-    size.x
-}
-
-/// Keep the native video inside egui, so clipping, scrolling and menus all work
-/// with both renderers. Controls have fixed height before and during playback.
-fn inline_video(
-    ui: &mut egui::Ui,
-    view: &View<'_>,
-    message: &Message,
-    media: &Media,
-    width: f32,
-    actions: &mut Vec<Action>,
-) -> f32 {
-    let palette = view.palette;
-    let size = view
-        .layout
-        .frame(media, Some((16, 9)), width.min(PICTURE_WIDTH));
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let active = view.video.for_message(&message.chat, &message.id);
-    let playing = active.is_some_and(crate::video::Playback::is_playing);
-    let failed = active.is_some_and(|active| active.state == crate::video::State::Failed);
-    if ui.is_rect_visible(rect) {
-        if active.is_some() {
-            view.video_visible.set(true);
-        }
-        ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
-        if let Some(active) = active.filter(|active| active.texture.is_some()) {
-            active.paint(ui.painter(), rect);
-        } else {
-            paint_video_poster(ui, message, rect, 6.0);
-        }
-        if !playing || active.is_some_and(|active| active.state == crate::video::State::Loading) {
-            let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
-            ui.painter()
-                .circle_filled(disc.center(), 24.0, Color32::from_black_alpha(150));
-            if matches!(media.state, MediaState::Downloading)
-                || active.is_some_and(|active| {
-                    active.state == crate::video::State::Loading && active.is_playing()
-                })
-            {
-                theme::paint_spinner(ui, disc, 24.0, Color32::WHITE);
-            } else {
-                theme::paint_icon(
-                    ui,
-                    if failed { Icon::Refresh } else { Icon::Play },
-                    disc,
-                    22.0,
-                    Color32::WHITE,
-                );
-            }
-        }
-        if failed || matches!(media.state, MediaState::Failed(_)) {
-            let label = if failed {
-                "Cannot play · click to retry"
-            } else {
-                "Download failed · click to retry"
-            };
-            ui.painter().text(
-                rect.center_bottom() - vec2(0.0, 12.0),
-                Align2::CENTER_BOTTOM,
-                label,
-                theme::regular(11.0),
-                Color32::WHITE,
-            );
-        }
-    }
-    let response = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if failed {
-            "Retry playback. Open in another app is available in the message menu."
-        } else if playing {
-            "Pause video · double-click to enlarge"
-        } else {
-            "Play video · double-click to enlarge"
-        });
-    if response.double_clicked() {
-        actions.push(Action::PreviewVideo {
-            chat: message.chat.clone(),
-            message: message.id.clone(),
-        });
-    } else if response.clicked() {
-        actions.push(Action::PlayVideo {
-            chat: message.chat.clone(),
-            message: message.id.clone(),
-        });
-    } else if ui.is_rect_visible(rect)
-        && media.path.is_none()
-        && matches!(media.state, MediaState::Idle)
-        && view.auto_download
-        && media.size <= AUTO_DOWNLOAD_LIMIT
-    {
-        actions.push(Action::Download {
-            chat: message.chat.clone(),
-            message: message.id.clone(),
-        });
-    }
-    let seconds = match &message.content {
-        Content::Video { seconds, .. } => *seconds,
-        _ => None,
-    };
-    let play = Action::PlayVideo {
-        chat: message.chat.clone(),
-        message: message.id.clone(),
-    };
-    super::video_preview::controls(
-        ui, &palette, active, message, seconds, play, size.x, actions,
-    );
-    // Offline UI tests can target the actual poster without accessing message data.
-    #[cfg(any(test, feature = "demo"))]
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(bubble_id(&message.chat, &message.id).with("video"), rect)
-    });
-    size.x
+    cards::poster(ui, view, message, media, max_width, actions)
 }
 
 /// A TikTok or Facebook link as a player of fixed size, so the row's height
@@ -3744,13 +2952,16 @@ fn tiktok_player(
 ) -> f32 {
     use crate::tiktok::Load;
     let site = crate::tiktok::Site::of(link);
-    let size = if crate::tiktok::portrait(link) {
-        let side = width.min(TIKTOK_WIDTH).floor();
-        vec2(side, (side * 16.0 / 9.0).round())
-    } else {
-        let side = width.min(LANDSCAPE_LINK_WIDTH).floor();
-        vec2(side, (side * 9.0 / 16.0).round())
-    };
+    let mut frame = [0.; 4];
+    cards::meter(
+        if crate::tiktok::portrait(link) { 6 } else { 7 },
+        0.,
+        width,
+        0.,
+        &[],
+        &mut frame,
+    );
+    let size = vec2(frame[0], frame[1]);
     let side = size.x;
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let id = bubble_id(&message.chat, &message.id);
@@ -3786,42 +2997,73 @@ fn tiktok_player(
         _ => None,
     };
     let fit = |w: u32, h: u32| {
-        if w == 0 || h == 0 {
-            return rect;
-        }
-        let scale = (rect.width() / w as f32).min(rect.height() / h as f32);
-        Rect::from_center_size(rect.center(), vec2(w as f32, h as f32) * scale)
+        Rect::from_center_size(
+            rect.center(),
+            crate::image_preview::size(7, vec2(w as f32, h as f32), rect.size()),
+        )
     };
     let shade = Color32::from_black_alpha(120);
     // The site's mark is the link to the post, so a linked video never passes
     // for an attachment from the sender.
     let badge = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(28.0));
     let hovered = ui.rect_contains_pointer(rect);
-    let arrows = (count > 1 && hovered).then(|| {
-        let disc = |x: f32| Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(32.0));
-        (disc(rect.left() + 24.0), disc(rect.right() - 24.0))
+    let total = active.map_or(0., |v| v.duration);
+    let has_picture =
+        full_photo.is_some() || page == 0 && photos.is_some_and(|c| c.cover.is_some());
+    let flags = cards::bits([
+        playing,
+        loading,
+        failed.is_some(),
+        false,
+        active.is_some(),
+        active.is_some_and(|v| v.muted),
+        active.is_some_and(|v| v.has_audio),
+        active.map_or_else(|| clip.is_some_and(|c| c.seconds > 0), |_| total > 0.),
+        has_picture,
+        photos.is_some(),
+        count > 1,
+        hovered,
+        full_photo.is_some(),
+        clip.is_some(),
+        page > 0,
+        page + 1 < count,
+        load.is_some(),
+    ]);
+    let plan = cards::Card::new(cards::LINK, flags << 4);
+    let center = plan.items().next().unwrap().0;
+    let audio = plan.items().find(|(role, _)| matches!(role, 25 | 26));
+    let arrows = || {
+        plan.items().filter_map(|(role, label)| {
+            let (x, icon, step, salt) = match role {
+                30 => (
+                    rect.left() + 24.,
+                    Icon::ChevronLeft,
+                    -1isize,
+                    "tiktok-previous",
+                ),
+                31 => (rect.right() - 24., Icon::ChevronRight, 1, "tiktok-next"),
+                _ => return None,
+            };
+            let disc = Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(32.));
+            Some((disc, icon, step, salt, label))
+        })
+    };
+    let controls = plan.has(23).then(|| {
+        let row = Rect::from_min_max(
+            pos2(rect.left() + 6.0, rect.bottom() - 34.0),
+            rect.max - vec2(6.0, 6.0),
+        );
+        let bar = Rect::from_min_max(
+            pos2(rect.left() + 12.0, row.top() - 12.0),
+            pos2(rect.right() - 12.0, row.top()),
+        );
+        let toggle = Rect::from_min_size(row.min, Vec2::splat(row.height()));
+        let mute = Rect::from_min_size(
+            pos2(row.right() - row.height(), row.top()),
+            Vec2::splat(row.height()),
+        );
+        (bar, toggle, mute)
     });
-    let is_video = clip.is_some_and(|clip| !clip.is_photos());
-    // Controls live inside the picture: shown while paused or hovered once the
-    // player has started, otherwise only a hairline of progress.
-    let controls = (is_video && active.is_some() && failed.is_none() && (!playing || hovered))
-        .then(|| {
-            let row = Rect::from_min_max(
-                pos2(rect.left() + 6.0, rect.bottom() - 34.0),
-                rect.max - vec2(6.0, 6.0),
-            );
-            let bar = Rect::from_min_max(
-                pos2(rect.left() + 12.0, row.top() - 12.0),
-                pos2(rect.right() - 12.0, row.top()),
-            );
-            let toggle = Rect::from_min_size(row.min, Vec2::splat(row.height()));
-            let mute = Rect::from_min_size(
-                pos2(row.right() - row.height(), row.top()),
-                Vec2::splat(row.height()),
-            );
-            (bar, toggle, mute)
-        });
-    let total = active.map_or(0.0, |active| active.duration);
     let position = active.map_or(0.0, |active| active.position);
     let fraction = if total > 0.0 {
         (position / total).clamp(0.0, 1.0)
@@ -3876,10 +3118,10 @@ fn tiktok_player(
         theme::paint_icon(ui, mark, badge, mark_size, Color32::WHITE);
         // A chip in the top right: the page of a photo post, or a video's length
         // until it starts.
-        let chip = if count > 1 {
+        let chip = if plan.has(32) {
             Some(format!("{} / {count}", page + 1))
         } else {
-            clip.filter(|clip| is_video && active.is_none() && clip.seconds > 0)
+            clip.filter(|_| plan.has(22))
                 .map(|clip| crate::util::duration(clip.seconds))
         };
         if let Some(chip) = chip {
@@ -3897,7 +3139,7 @@ fn tiktok_player(
         // Author and caption over a scrim fading up from the bottom edge, until
         // the controls take their place.
         let mut lines = Vec::new();
-        if let Some(clip) = clip.filter(|_| !playing && controls.is_none()) {
+        if let Some(clip) = clip.filter(|_| plan.has(28)) {
             if !clip.author.is_empty() {
                 // TikTok names a handle; Facebook a page or person.
                 let author = match site {
@@ -3952,17 +3194,10 @@ fn tiktok_player(
                 theme::medium(11.0),
                 Color32::WHITE,
             );
-            if active.is_some_and(|active| active.has_audio) {
-                let muted = active.is_some_and(|active| active.muted);
-                theme::paint_icon(
-                    ui,
-                    if muted { Icon::VolumeX } else { Icon::Volume2 },
-                    mute,
-                    16.0,
-                    Color32::WHITE,
-                );
+            if let Some((role, _)) = audio {
+                theme::paint_icon(ui, cards::glyph(role), mute, 16., Color32::WHITE);
             }
-        } else if is_video && active.is_some() && total > 0.0 {
+        } else if plan.has(29) {
             // While playing untouched, a hairline along the bottom edge.
             let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
             painter.rect_filled(line, 0.0, Color32::from_white_alpha(50));
@@ -3976,68 +3211,43 @@ fn tiktok_player(
             );
         }
         let disc = Rect::from_center_size(rect.center(), Vec2::splat(56.0));
-        if !playing {
-            // Photos need a disc only while their picture is missing.
-            let center = if photos.is_some() {
-                (picture.is_none() || failed.is_some()).then_some(if failed.is_some() {
-                    Icon::Refresh
-                } else {
-                    Icon::Download
-                })
-            } else {
-                Some(if failed.is_some() {
-                    Icon::Refresh
-                } else {
-                    Icon::Play
-                })
-            };
-            if let Some(icon) = center {
-                paint_disc(&painter, disc);
-                if loading {
-                    theme::paint_spinner(ui, disc, 26.0, Color32::WHITE);
-                } else {
-                    // Play's triangle sits a little right of centre to look centred.
-                    let nudge = if icon == Icon::Play {
-                        vec2(2.0, 0.0)
-                    } else {
-                        Vec2::ZERO
-                    };
-                    theme::paint_icon(ui, icon, disc.translate(nudge), 24.0, Color32::WHITE);
-                }
-                let note = match failed {
-                    Some(reason) => Some(format!("{reason} · click to retry")),
-                    None if photos.is_some() && !loading => Some("Click to load photos".into()),
-                    None => None,
-                };
-                if let Some(note) = note {
-                    let line = widgets::line(
-                        ui,
-                        &note,
-                        theme::regular(11.0),
-                        Color32::WHITE,
-                        side - 20.0,
-                        3,
-                    );
-                    let at = pos2(rect.center().x - line.size().x / 2.0, disc.bottom() + 10.0);
-                    line.paint(ui, at, Color32::WHITE);
-                }
-            }
-        } else if loading {
+        if center != 9 {
             paint_disc(&painter, disc);
-            theme::paint_spinner(ui, disc, 26.0, Color32::WHITE);
-        }
-        if let Some((left, right)) = arrows {
-            for (disc, icon, enabled) in [
-                (left, Icon::ChevronLeft, page > 0),
-                (right, Icon::ChevronRight, page + 1 < count),
-            ] {
-                if enabled {
-                    paint_disc(&painter, disc);
-                    theme::paint_icon(ui, icon, disc, 18.0, Color32::WHITE);
-                }
+            if center == 1 {
+                theme::paint_spinner(ui, disc, 26., Color32::WHITE);
+            } else {
+                let nudge = if center == 5 {
+                    vec2(2., 0.)
+                } else {
+                    Vec2::ZERO
+                };
+                theme::paint_icon(
+                    ui,
+                    cards::glyph(center),
+                    disc.translate(nudge),
+                    24.,
+                    Color32::WHITE,
+                );
+            }
+            if plan.has(18) {
+                let note = format!("{}{}", failed.unwrap_or_default(), plan.label(18));
+                let line = widgets::line(
+                    ui,
+                    &note,
+                    theme::regular(11.),
+                    Color32::WHITE,
+                    side - 20.,
+                    3,
+                );
+                let at = pos2(rect.center().x - line.size().x / 2., disc.bottom() + 10.);
+                line.paint(ui, at, Color32::WHITE);
             }
         }
-        if load.is_none() {
+        for (disc, icon, ..) in arrows() {
+            paint_disc(&painter, disc);
+            theme::paint_icon(ui, icon, disc, 18., Color32::WHITE);
+        }
+        if plan.has(35) {
             actions.push(Action::LoadTikTok {
                 link: link.to_owned(),
             });
@@ -4049,16 +3259,21 @@ fn tiktok_player(
         link: link.to_owned(),
     };
     let mut turn = None;
-    let mut handled = false;
-    // Overlays are registered after the frame, so they win its clicks.
-    if ui
-        .interact(badge, id.with("tiktok-open"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("Open in {}", site.name()))
-        .clicked()
-    {
+    // Register overlays after the frame so they win clicks.
+    let clicked = |ui: &mut egui::Ui, rect, salt: &str, tip: &str| {
+        ui.interact(rect, id.with(salt), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip)
+            .clicked()
+    };
+    let mut handled = clicked(
+        ui,
+        badge,
+        "tiktok-open",
+        &format!("Open in {}", site.name()),
+    );
+    if handled {
         actions.push(Action::OpenUrl(link.to_owned()));
-        handled = true;
     }
     if let Some((bar, toggle, mute)) = controls {
         let (bar, picked) = super::video_preview::timeline(
@@ -4078,73 +3293,38 @@ fn tiktok_player(
             });
         }
         handled |= bar.is_pointer_button_down_on() || bar.clicked();
-        if ui
-            .interact(toggle, id.with("tiktok-toggle"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(if playing { "Pause" } else { "Play" })
-            .clicked()
-        {
+        if clicked(ui, toggle, "tiktok-toggle", plan.label(23)) {
             actions.push(play.clone());
             handled = true;
         }
-        if active.is_some_and(|active| active.has_audio) {
-            let muted = active.is_some_and(|active| active.muted);
-            if ui
-                .interact(mute, id.with("tiktok-mute"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(if muted { "Unmute" } else { "Mute" })
-                .clicked()
-            {
-                actions.push(Action::MuteVideo {
-                    chat: message.chat.clone(),
-                    message: message.id.clone(),
-                });
-                handled = true;
-            }
+        if let Some((_, label)) = audio
+            && clicked(ui, mute, "tiktok-mute", label)
+        {
+            actions.push(Action::MuteVideo {
+                chat: message.chat.clone(),
+                message: message.id.clone(),
+            });
+            handled = true;
         }
     }
-    if let Some((left, right)) = arrows.filter(|_| !handled) {
-        for (disc, step, enabled, salt) in [
-            (left, -1isize, page > 0, "tiktok-previous"),
-            (right, 1, page + 1 < count, "tiktok-next"),
-        ] {
-            if enabled
-                && ui
-                    .interact(disc, id.with(salt), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(if step < 0 {
-                        "Previous photo"
-                    } else {
-                        "Next photo"
-                    })
-                    .clicked()
-            {
+    if !handled {
+        for (disc, _, step, salt, label) in arrows() {
+            if clicked(ui, disc, salt, label) {
                 turn = Some(step);
             }
         }
     }
+    let tip = plan.label(if plan.has(33) { 33 } else { 34 });
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if failed.is_some() {
-            "Try again"
-        } else if photos.is_some() {
-            if full_photo.is_some() {
-                "Open photo"
-            } else {
-                "Load photos"
-            }
-        } else if playing {
-            "Pause · double-click to enlarge"
-        } else {
-            "Play here · double-click to enlarge"
-        });
+        .on_hover_text(tip);
     if turn.is_none() && !handled && response.clicked() {
-        if photos.is_none() && response.double_clicked() {
+        if plan.has(15) && response.double_clicked() {
             actions.push(Action::PreviewVideo {
                 chat: message.chat.clone(),
                 message: message.id.clone(),
             });
-        } else if let Some(path) = full_photo.filter(|_| failed.is_none()) {
+        } else if let Some(path) = full_photo.filter(|_| plan.has(33)) {
             actions.push(Action::PreviewImage(path.clone()));
         } else {
             actions.push(play);
@@ -4210,276 +3390,6 @@ fn paint_scrim(painter: &egui::Painter, rect: Rect, corner: u8) {
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn attachment(
-    ui: &mut egui::Ui,
-    view: &View<'_>,
-    message: &Message,
-    media: &Media,
-    icon: Icon,
-    title: &str,
-    detail: &str,
-    width: f32,
-    actions: &mut Vec<Action>,
-) {
-    let palette = view.palette;
-    let response = Frame::new()
-        .fill(palette.window.gamma_multiply(0.35))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            // Include margins in the settled row width.
-            let card = width - 20.0;
-            ui.set_width(card);
-
-            let disc = |ui: &mut egui::Ui| {
-                let (disc, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                ui.painter().circle_filled(
-                    disc.center(),
-                    18.0,
-                    palette.accent.gamma_multiply(0.25),
-                );
-                theme::paint_icon(ui, icon, disc, 18.0, palette.accent);
-            };
-            let action = |ui: &mut egui::Ui| match (&media.path, &media.state) {
-                (Some(_), _) => {
-                    theme::icon(ui, Icon::ExternalLink, 18.0, palette.secondary);
-                }
-                (None, MediaState::Downloading) => {
-                    theme::spinner(ui, 18.0, palette.accent);
-                }
-                (None, _) => {
-                    theme::icon(ui, Icon::Download, 18.0, palette.secondary);
-                }
-            };
-            let column = |ui: &mut egui::Ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    // Reserve 70 points for the icon, action, and gaps.
-                    ui.set_width(card - 70.0);
-                    widgets::rich_text(ui, title, theme::medium(14.0), palette.text);
-                    let detail = match &media.state {
-                        MediaState::Failed(error) => format!("{error}. Click to retry."),
-                        _ => detail.to_owned(),
-                    };
-                    theme::text(ui, detail, theme::regular(12.0), palette.secondary);
-                });
-            };
-            // Fix the row left-to-right at the card width in own bubbles.
-            ui.allocate_ui_with_layout(
-                vec2(card, 52.0),
-                Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    disc(ui);
-                    column(ui);
-                    action(ui);
-                },
-            );
-        })
-        .response;
-    let auto = ui.is_rect_visible(response.rect)
-        && media.path.is_none()
-        && matches!(media.state, MediaState::Idle)
-        && view.auto_download
-        && media.size <= AUTO_DOWNLOAD_LIMIT;
-    if auto {
-        actions.push(Action::Download {
-            chat: view.chat.id.clone(),
-            message: message.id.clone(),
-        });
-    }
-    let response = ui
-        .interact(
-            response.rect,
-            ui.id().with(("attachment", &message.id)),
-            Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() && !auto {
-        match &media.path {
-            Some(path) => actions.push(Action::OpenFile(path.clone())),
-            None if !matches!(media.state, MediaState::Downloading) => {
-                actions.push(Action::Download {
-                    chat: view.chat.id.clone(),
-                    message: message.id.clone(),
-                })
-            }
-            None => {}
-        }
-    }
-}
-
-/// In-chat voice and audio player.
-#[allow(clippy::too_many_arguments)]
-fn voice_player(
-    ui: &mut egui::Ui,
-    view: &View<'_>,
-    message: &Message,
-    media: &Media,
-    seconds: Option<u32>,
-    waveform: &[u8],
-    width: f32,
-    actions: &mut Vec<Action>,
-) {
-    use crate::audio::State;
-    let palette = view.palette;
-    let status = view.player.status(&message.id);
-    let button = 36.0;
-    let bar_height = 30.0;
-    let wave_width = width - button - 10.0;
-    let bars: Vec<u8> = if !waveform.is_empty() {
-        waveform.to_vec()
-    } else if let Some(bars) = view.player.bars(&message.id) {
-        bars.to_vec()
-    } else {
-        vec![12; crate::voice::BARS]
-    };
-    let fill = palette.accent.gamma_multiply(0.22);
-    let hover = palette.accent.gamma_multiply(0.38);
-    let waiting = |ui: &mut egui::Ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(button), Sense::hover());
-        ui.painter()
-            .circle_filled(rect.center(), button / 2.0, fill);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            ui.centered_and_justified(|ui| {
-                theme::spinner(ui, 18.0, palette.accent);
-            });
-        });
-    };
-    // Force left-to-right layout at the player's width inside own bubbles.
-    ui.allocate_ui_with_layout(
-        vec2(width, button),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            match (&media.path, &media.state) {
-                (None, MediaState::Downloading) => waiting(ui),
-                (None, _) => {
-                    if theme::circle_button(
-                        ui,
-                        Icon::Download,
-                        button,
-                        fill,
-                        hover,
-                        palette.accent,
-                        "Download",
-                    )
-                    .clicked()
-                    {
-                        actions.push(Action::Download {
-                            chat: view.chat.id.clone(),
-                            message: message.id.clone(),
-                        });
-                    }
-                }
-                (Some(path), _) => match status.state {
-                    State::Loading => waiting(ui),
-                    State::Playing | State::Paused | State::Idle => {
-                        let (icon, tooltip) = if status.state == State::Playing {
-                            (Icon::Pause, "Pause")
-                        } else {
-                            (Icon::Play, "Play")
-                        };
-                        if theme::circle_button(
-                            ui,
-                            icon,
-                            button,
-                            fill,
-                            hover,
-                            palette.accent,
-                            tooltip,
-                        )
-                        .clicked()
-                        {
-                            actions.push(Action::PlayVoice {
-                                message: message.id.clone(),
-                                path: path.clone(),
-                            });
-                        }
-                    }
-                },
-            }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let (rect, response) =
-                    ui.allocate_exact_size(vec2(wave_width, bar_height), Sense::click());
-                let pitch = 3.0;
-                let count = ((rect.width() / pitch).floor() as usize).max(1);
-                let fraction = if status.total > Duration::ZERO {
-                    status.position.as_secs_f32() / status.total.as_secs_f32()
-                } else {
-                    0.0
-                };
-                let played_until = rect.left() + fraction * rect.width();
-                let quiet = palette.secondary.gamma_multiply(0.7);
-                for index in 0..count {
-                    let level = f32::from(bars[index * bars.len() / count]) / 100.0;
-                    let height = (2.0 + level * (bar_height - 4.0)).max(2.0);
-                    let x = rect.left() + index as f32 * pitch + 1.0;
-                    let colour = if status.state != State::Idle && x <= played_until {
-                        palette.accent
-                    } else {
-                        quiet
-                    };
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(egui::pos2(x, rect.center().y), vec2(2.0, height)),
-                        1.0,
-                        colour,
-                    );
-                }
-                if matches!(status.state, State::Playing | State::Paused) {
-                    let knob = played_until.clamp(rect.left() + 5.0, rect.right() - 5.0);
-                    ui.painter().circle_filled(
-                        egui::pos2(knob, rect.center().y),
-                        5.0,
-                        palette.accent,
-                    );
-                }
-                if let Some(path) = &media.path {
-                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if response.clicked()
-                        && let Some(pointer) = response.interact_pointer_pos()
-                    {
-                        let fraction = ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                        actions.push(Action::SeekVoice {
-                            message: message.id.clone(),
-                            path: path.clone(),
-                            fraction,
-                        });
-                    }
-                }
-                // Show playback position while active, otherwise total duration.
-                let shown = match status.state {
-                    State::Playing | State::Paused => {
-                        crate::util::duration(status.position.as_secs() as u32)
-                    }
-                    _ => seconds
-                        .or_else(|| {
-                            (status.total > Duration::ZERO).then_some(status.total.as_secs() as u32)
-                        })
-                        .map(crate::util::duration)
-                        .unwrap_or_else(|| crate::util::bytes(media.size)),
-                };
-                let text = match &media.state {
-                    MediaState::Failed(error) => format!("{error}. Click to retry."),
-                    _ => shown,
-                };
-                theme::text(ui, text, theme::regular(11.5), palette.secondary);
-            });
-        },
-    );
-    let auto = media.path.is_none()
-        && matches!(media.state, MediaState::Idle)
-        && view.auto_download
-        && media.size <= AUTO_DOWNLOAD_LIMIT;
-    if auto {
-        actions.push(Action::Download {
-            chat: view.chat.id.clone(),
-            message: message.id.clone(),
-        });
-    }
-}
-
 /// Voice-recording controls and live waveform.
 fn recording_strip(app: &mut App, ui: &mut egui::Ui, controls: &Controls) {
     let palette = app.palette;
@@ -4520,18 +3430,7 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui, controls: &Controls) {
             // Recent audio levels, newest on the right.
             let wave_width = (ui.available_width() - button - 10.0).max(40.0);
             let (rect, _) = ui.allocate_exact_size(vec2(wave_width, 28.0), Sense::hover());
-            let pitch = 3.0;
-            let count = (rect.width() / pitch).floor() as usize;
-            let start = levels.len().saturating_sub(count);
-            for (index, level) in levels[start..].iter().enumerate() {
-                let height = 2.0_f32 + (level * 4.0).min(1.0) * 24.0;
-                let x = rect.left() + index as f32 * pitch + 1.0;
-                ui.painter().rect_filled(
-                    Rect::from_center_size(egui::pos2(x, rect.center().y), vec2(2.0, height)),
-                    1.0,
-                    palette.accent,
-                );
-            }
+            cards::wave(ui, &palette, rect, &levels, None);
             if theme::circle_button(
                 ui,
                 Icon::Send,

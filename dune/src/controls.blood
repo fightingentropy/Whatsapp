@@ -154,6 +154,8 @@ fn message_menu(flags:u32,mut out:[u8])->u64{
 
 @export("desk_controls")
 pub fn rich_controls(surface:u32,flags:u32,mut out:[u8])->u64{
+    if surface>=41{return conversation_controls(surface,flags,mut out)}
+    if surface>=30{return media_controls(surface,flags,mut out)}
     if surface>=10{return dialog_controls(surface,flags,mut out)}
     if surface==1{return composer_blocks(flags,mut out)}
     if surface==2{return composer_buttons(flags,mut out)}

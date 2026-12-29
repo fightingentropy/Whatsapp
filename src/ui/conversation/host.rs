@@ -37,6 +37,8 @@ pub struct ConversationLayout {
         usize,
     ) -> u64,
     pub pull: extern "C" fn(u32, u32, f64, f32, f32, f32, f32, f32, *mut f32, usize) -> u32,
+    pub meter: extern "C" fn(u32, f32, f32, f32, *const f32, usize, *mut f32, usize) -> u64,
+    pub viewer: extern "C" fn(u32, *const f32, usize, *mut f32, usize) -> u32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -355,4 +357,9 @@ pub fn verify(delegate: ConversationLayout) {
             let _ = layout.edge(y, viewport, dt);
         }
     }
+}
+
+#[cfg(feature = "demo")]
+pub fn verify_cards() {
+    super::cards::verify();
 }

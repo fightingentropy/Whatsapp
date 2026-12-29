@@ -332,6 +332,9 @@ It schedules row layout using measured heights, preserves the reading position
 as history arrives, and decides which inactive chats can release memory.
 Blood also merges incoming and archived pages, follows jumps to earlier
 messages, and schedules retries after failed loads or empty phone responses.
+The two renderers share Blood rules for media cards, linked videos and photo
+galleries. Blood lays out voice waveforms, video timelines and expanded
+previews, including zooming around the pointer.
 The shared Rust library paints egui controls, shapes glyphs, caches selection
 geometry and retains the multiline input widget, media controls, archive, agent
 transport, device linking and messaging engine. Use `--renderer open-gl` for

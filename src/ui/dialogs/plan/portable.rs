@@ -46,9 +46,9 @@ pub(super) fn layout(op: u32, window: f32, spacing: f32, v: &mut [f32]) -> usize
     0
 }
 
-pub(super) fn sheet(kind: u32, f: u32) -> Sheet {
-    let mut out = Sheet {
-        bytes: [0; 2048],
+pub(super) fn sheet<const N: usize>(kind: u32, f: u32) -> Plan<N> {
+    let mut out = Plan {
+        bytes: [0; N],
         len: 0,
     };
     let mut put = |role: u8, label: &str| {
@@ -272,6 +272,59 @@ pub(super) fn sheet(kind: u32, f: u32) -> Sheet {
                 }
             }
         }
+        41 => {
+            match (f & 3, f & 4 != 0) {
+                (0, true) => put(4, "Group"),
+                (0, false) if f & 8 != 0 => put(5, "online"),
+                (0, false) if f & 16 != 0 => put(6, "last seen"),
+                (0, false) if f & 32 != 0 => put(7, ""),
+                (0, false) => put(8, ""),
+                (_, false) => put(1, "typing…"),
+                (1, true) => put(2, "is typing…"),
+                _ => put(3, "are typing…"),
+            }
+            if f & 3 != 0 || f & 12 == 8 {
+                put(9, "");
+            }
+            if f & 64 == 0 {
+                put(10, "Show the chat list (Ctrl+B)");
+            }
+            put(if f & 128 != 0 { 12 } else { 11 }, "Search this chat (⌘F)");
+            put(13, "More");
+        }
+        42 => {
+            put(24, "Info");
+            if f & 64 != 0 {
+                put(17, "Unpin");
+            } else {
+                put(16, "Pin to top");
+            }
+            if f & 128 != 0 {
+                put(19, "Unarchive");
+            } else {
+                put(18, "Archive");
+            }
+            put(23, "");
+            if phone {
+                put(13, "Copy number");
+            }
+            put(25, "Close chat");
+        }
+        43 => {
+            put(1, "Whatsapp");
+            put(
+                2,
+                if f & 1 != 0 {
+                    "Your chats appear on the left as they load."
+                } else {
+                    "Select a chat on the left."
+                },
+            );
+            if f & 2 != 0 {
+                put(3, "Ctrl+K to search · Ctrl+/ for shortcuts");
+            }
+        }
+        30..=40 => crate::ui::conversation::cards::portable::plan(kind, f, &mut put),
         _ => unreachable!(),
     }
     if (kind == 10 && f & 32 != 0) || matches!(kind, 14 | 15) {
@@ -318,8 +371,8 @@ pub(super) fn sheet(kind: u32, f: u32) -> Sheet {
 }
 
 #[cfg(feature = "demo")]
-pub(super) fn check(kind: u32, f: u32, actual: &Sheet) {
-    let expected = sheet(kind, f);
+pub(super) fn check<const N: usize>(kind: u32, f: u32, actual: &Plan<N>) {
+    let expected = sheet::<N>(kind, f);
     if matches!(kind, 12 | 13) {
         // Dune uses the same Mac-specific text in Metal and recovery.
         // The standalone harness has platform-specific key names.

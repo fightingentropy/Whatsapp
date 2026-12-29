@@ -95,7 +95,7 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 128 } else { 127 }
+    if cfg!(feature = "fixture") { 130 } else { 129 }
 }
 
 // Invoked before the host starts AppKit. The read-only archive agent and
@@ -190,6 +190,11 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
             Some("dune-inbox") => {
                 App::verify_directory();
                 whatsapp::ui::chats::verify_inbox();
+            }
+            Some("dune-media") => {
+                whatsapp::ui::conversation::host::verify_cards();
+                replay::media(layout, &dir);
+                whatsapp::demo::apply_flags(&mut app, Some("tiktok-photos"));
             }
             Some("dune-sheets") => {
                 whatsapp::ui::dialogs::verify_sheets();
