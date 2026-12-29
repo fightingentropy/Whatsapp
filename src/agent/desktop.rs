@@ -1,5 +1,5 @@
-//! Typed read-only archive boundary for the desktop program.
-//! Blood owns the request queue, stdio protocol and tool responses.
+//! Compatibility API for standalone Rust clients of the archive reader.
+//! The Dune app does not compile or load this module.
 use super::*;
 
 /// Only these operations can be selected by the desktop program.
@@ -15,7 +15,6 @@ pub enum Read {
     Attachment,
 }
 
-#[cfg(any(feature = "standalone", feature = "demo", test))]
 impl Read {
     // Reference path for the standalone CLI and the transport's tests.
     pub(super) fn named(name: &str) -> Self {

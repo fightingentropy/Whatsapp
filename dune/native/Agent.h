@@ -1,5 +1,5 @@
 #pragma once
 #import <Foundation/Foundation.h>
 
-// 0 continues to the GUI or command diagnostics, 254 selects Blood's agent.
-uint32_t WAAgentPrepare(NSArray<NSString *> *arguments);
+// 255 supplies a desktop plan, 254 selects Blood's agent. Otherwise exit.
+uint32_t WALaunch(NSArray<NSString *> *arguments, NSData **plan);

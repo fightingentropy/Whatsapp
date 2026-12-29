@@ -10,7 +10,6 @@ mod store;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-#[cfg(any(feature = "standalone", test))]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -51,12 +50,7 @@ enum AgentCommand {
     },
 }
 
-// The installed window and OpenGL recovery receive headless commands
-// through Blood before selecting the renderer. Cargo's own executable
-// retains its independent server and schema derivation.
-#[cfg(any(feature = "standalone", test))]
 mod standalone;
-#[cfg(feature = "standalone")]
 pub use standalone::run_cli;
 #[cfg(test)]
 use standalone::tools;
@@ -106,13 +100,11 @@ impl Reply {
     }
 }
 
-#[derive(Deserialize)]
-#[cfg_attr(any(feature = "standalone", test), derive(JsonSchema))]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(any(feature = "standalone", test), derive(JsonSchema))]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ChatQuery {
     /// Literal substring of the chat name, contact name or chat ID. ASCII case-insensitive.
@@ -124,8 +116,7 @@ struct ChatQuery {
     cursor: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(any(feature = "standalone", test), derive(JsonSchema))]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct MessageQuery {
     /// Exact ID from list_chats. Required for read_messages; optional for search_messages.
@@ -142,8 +133,7 @@ struct MessageQuery {
     cursor: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[cfg_attr(any(feature = "standalone", test), derive(JsonSchema))]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct MessageKey {
     /// Exact chat ID from list_chats.
@@ -152,8 +142,7 @@ struct MessageKey {
     message_id: String,
 }
 
-#[derive(Deserialize)]
-#[cfg_attr(any(feature = "standalone", test), derive(JsonSchema))]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AttachmentQuery {
     chat_id: String,
@@ -185,7 +174,6 @@ fn identifier(value: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(feature = "standalone", test))]
 fn execute(dirs: &AppDirs, tool: &str, args: Value) -> Result<Reply> {
     read(dirs, desktop::Read::named(tool), args, None)
 }

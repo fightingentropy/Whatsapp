@@ -3,53 +3,55 @@ namespace whatsapp
 // Parse the headless arguments after the outer executable and desktop flags.
 // Only argument indices cross back. Store the data directory exactly as given,
 // including --data-dir=PATH and the more specific subcommand override.
-// A zero result delegates invalid syntax, help and suggestions to Clap.
-@export("desk_agent_command")
-pub fn archive_command(src:[u8],mut chosen:[u64])->u64{
-    if chosen.len!=4{return 0}
-    let .Ok(words)=try std.json.decode_bytes<Vec<str>>(src) else{return 0}
+// The host ignores every index until a complete command returns 254.
+fn archive_command(words:Vec<str>,base:u64,mut chosen:[u64],help:bool=false)->LaunchResult{
     let n=words.len()
-    let at=0u64
+    let at=base
     let positional=false
     let scoped=false
+    let requested=help
     let cmd=""
     while at<n{
-        let .Ok(word)=try words.get(at) else{return 0}
+        let .Ok(word)=try words.get(at) else{return LaunchResult{}}
         at+=1
         if !positional&&word=="--"&&cmd!=""{
             positional=true
             continue
         }
+        if !positional&&(word=="--help"||word=="-h"){return agent_help(cmd)}
+        if word=="help"&&cmd==""{requested=true;continue}
         if !positional&&(word=="--data-dir"||std.text.starts_with(word,"--data-dir=")){
-            if scoped{return 0}
+            if scoped{return launch_error("the argument '--data-dir <PATH>' cannot be used multiple times",agent_usage(cmd))}
             scoped=true
             if word=="--data-dir"{
-                if at==n{return 0}
-                let .Ok(value)=try words.get(at) else{return 0}
-                if value==""||(value!="-"&&std.text.starts_with(value,"-")){return 0}
+                let .Ok(value)=try words.get(at) else{return launch_missing("--data-dir <PATH>")}
+                if value==""||(value!="-"&&std.text.starts_with(value,"-")){return launch_missing("--data-dir <PATH>")}
                 at+=1
                 chosen[1]=0
             }else{
-                if word.len==11{return 0}
+                if word.len==11{return launch_missing("--data-dir <PATH>")}
                 chosen[1]=11
             }
             chosen[0]=at
             continue
         }
-        if !positional&&word!="-"&&std.text.starts_with(word,"-"){return 0}
+        if !positional&&word!="-"&&std.text.starts_with(word,"-"){return launch_unknown(word,agent_usage(cmd))}
         if cmd==""{
-            if word!="status"&&word!="tools"&&word!="mcp"&&word!="call"{return 0}
+            if word!="status"&&word!="tools"&&word!="mcp"&&word!="call"{return launch_unknown(word,AGENT_USAGE)}
             cmd=word
             scoped=false
-        }else if cmd!="call"{return 0}
+        }else if cmd!="call"{return launch_unknown(word,agent_usage(cmd))}
         else if chosen[2]==0{chosen[2]=at}
         else if chosen[3]==0{chosen[3]=at}
-        else{return 0}
+        else{return launch_unknown(word,agent_usage(cmd))}
     }
-    if cmd=="status"||(cmd=="call"&&chosen[2]!=0){return 2}
-    if cmd=="tools"{return 3}
-    if cmd=="mcp"{return 4}
-    0
+    if requested{return agent_help(cmd)}
+    if cmd==""{return agent_help(cmd,2)}
+    if cmd=="call"&&chosen[2]==0{
+        return launch_error("the following required arguments were not provided:\n  <TOOL>","whatsapp agent call <TOOL> [ARGUMENTS]")
+    }
+    chosen[4]=if cmd=="tools"{3u64}else if cmd=="mcp"{4u64}else{2u64}
+    LaunchResult{status:254}
 }
 
 // The following operations run on the snapshot thread or the synchronous

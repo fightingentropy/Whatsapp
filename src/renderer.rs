@@ -3,7 +3,8 @@
 /// Native rendering backend. A build with the `metal` feature draws with Metal
 /// unless `--renderer open-gl` asks for OpenGL, which stays for comparison and
 /// recovery; other builds have only OpenGL.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(any(feature = "standalone", test), derive(clap::ValueEnum))]
 pub enum Backend {
     /// The OpenGL renderer.
     #[cfg_attr(not(feature = "metal"), default)]

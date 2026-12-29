@@ -95,7 +95,7 @@ static void profile(NSString *root) {
                  [state stringByAppendingPathComponent:@"stickers"]];
 }
 
-extern uint64_t desk_agent_command(const uint8_t *,size_t,uint64_t *,size_t);
+extern uint64_t desk_launch(const uint8_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t,uint64_t *,size_t);
 extern uint64_t desk_agent_cursor(uint64_t,const uint8_t *,size_t,uint8_t *,size_t);
 extern uint64_t desk_agent_chunk(const uint8_t *,size_t,uint64_t,uint64_t,uint64_t *,size_t);
 extern uint64_t desk_agent_kind(uint64_t,const uint8_t *,size_t,const uint8_t *,size_t,const uint8_t *,size_t);
@@ -109,51 +109,29 @@ static WARead *reply;
 static int wake[2];
 static BOOL running;
 
-// Parse the documented headless grammar before dlopen. Keep the original
-// parser for help, diagnostics and spelling suggestions. A rejected command
-// cannot start a read with a partially parsed or default data directory.
-uint32_t WAAgentPrepare(NSArray<NSString *> *args) {
-    NSUInteger i=1;
-    if (![args containsObject:@"agent"]) return 0;
-    BOOL demo=NO,verbose=NO,renderer=NO;
-    NSMutableSet *used=[NSMutableSet set];
-    while (i<args.count && ![args[i] isEqual:@"agent"]) {
-        NSString *s=args[i++];
-        if ([s isEqual:@"--demo"] && !demo) demo=YES;
-        else if (([s isEqual:@"--verbose"] || [s isEqual:@"-v"]) && !verbose) verbose=YES;
-        else if (([s isEqual:@"--renderer"] || [s hasPrefix:@"--renderer="]) && !renderer) {
-            NSString *v=[s isEqual:@"--renderer"] ? (i<args.count ? args[i++] : nil) : [s substringFromIndex:11];
-            if (![v isEqual:@"metal"] && ![v isEqual:@"open-gl"]) return 0;
-            renderer=YES;
-        } else if ([s hasPrefix:@"--demo-"]) {
-            NSString *flag=[s componentsSeparatedByString:@"="].firstObject;
-            if ([used containsObject:flag]) return 0;
-            [used addObject:flag];
-            if ([s isEqual:@"--demo-macos"]) continue;
-            if (![(@[@"--demo-shot",@"--demo-shot-delay",@"--demo-page",@"--demo-size"]) containsObject:flag]) return 0;
-            NSString *v=s.length>flag.length ? [s substringFromIndex:flag.length+1] : (i<args.count ? args[i++] : nil);
-            if (!v.length || ([flag isEqual:s] && [v hasPrefix:@"-"] && ![v isEqual:@"-"])) return 0;
-            if ([flag isEqual:@"--demo-shot-delay"]) {
-                char *end=NULL;
-                errno=0;
-                strtoull(v.UTF8String,&end,10);
-                if (errno || !end || *end || [v hasPrefix:@"-"]) return 0;
-            }
-            if ([flag isEqual:@"--demo-size"]) {
-                NSArray *a=[v componentsSeparatedByString:@"x"];
-                if (a.count!=2) return 0;
-                NSInteger w=[a[0] integerValue],h=[a[1] integerValue];
-                if (w<720||w>3840||h<480||h>2160) return 0;
-            }
-        } else return 0;
-    }
-    if (i>=args.count) return 0;
-    ++i;
-    NSArray<NSString *> *words=[args subarrayWithRange:NSMakeRange(i,args.count-i)];
+// The Blood parser selects exactly one path. Rejected syntax returns before
+// resolving a profile, creating a renderer, or attempting any database read.
+uint32_t WALaunch(NSArray<NSString *> *args,NSData **plan) {
+    if (!args.count || !plan) return 64;
+    NSArray *words=[args subarrayWithRange:NSMakeRange(1,args.count-1)];
     NSData *source=encode(words);
-    uint64_t idx[4]={0};
-    mode=desk_agent_command(source.bytes,source.length,idx,4);
-    if (!mode) return 0;
+    if (!source || source.length>(NSUIntegerMax-4096)/2) return 64;
+    NSMutableData *out=[NSMutableData dataWithLength:4096+2*source.length];
+    uint64_t idx[6]={0};
+    uint64_t rc=desk_launch(source.bytes,source.length,(const uint8_t *)WA_AGENT_VERSION,
+        sizeof(WA_AGENT_VERSION)-1,out.mutableBytes,out.length,idx,6);
+    if (idx[5]>out.length || rc>255) return 70;
+    if (rc==255) {
+        if (!idx[5]) return 70;
+        out.length=idx[5];
+        *plan=out;
+        return 255;
+    }
+    if (rc!=254) {
+        if (idx[5] && fwrite(out.bytes,1,idx[5],rc?stderr:stdout)!=idx[5]) return 1;
+        return (uint32_t)rc;
+    }
+    mode=idx[4];
     if (idx[0]>words.count || idx[2]>words.count || idx[3]>words.count || mode<2 || mode>4) return 64;
     NSString *path=idx[0] ? words[idx[0]-1] : nil;
     if (idx[1]) {

@@ -51,7 +51,7 @@ hkdf = "0.13"
 hmac = "0.13"
 # Reads .wastickers zip archives.
 zip = { version = "5", default-features = false, features = ["deflate"] }
-clap = { version = "4.5", features = ["derive"] }
+clap = { optional = true, version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Local read-only agent tools over stdio; no HTTP listener or hosted service.
@@ -134,7 +134,7 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["s
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVReturn", "CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
 objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "VTErrors", "VTDecompressionSession", "VTDecompressionProperties", "objc2-core-media", "objc2-core-video"] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVPlayerItemTrack", "AVAssetTrack", "AVMediaFormat", "objc2-core-media", "objc2-core-video", "objc2-core-graphics", "objc2-core-foundation"] }
-objc2-pdf-kit = { version = "0.3.2", default-features = false, features = ["std", "PDFDocument", "PDFPage"] }
+objc2-pdf-kit = { optional = true, version = "0.3.2", default-features = false, features = ["std", "PDFDocument", "PDFPage"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSGeometry", "NSObjCRuntime", "NSRunLoop", "NSString"] }
 
@@ -146,6 +146,8 @@ windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_System_
 cc = "1"
 
 [dev-dependencies]
+clap = { version = "4.5", features = ["derive"] }
+objc2-pdf-kit = { version = "0.3.2", default-features = false, features = ["std", "PDFDocument", "PDFPage"] }
 # The standalone schema tests also exercise library-only builds.
 rmcp = { version = "3.4.1", default-features = false, features = ["server", "transport-io"] }
 schemars = "1"
@@ -156,8 +158,8 @@ png = "0.18"
 [features]
 # Metal draws the window; `--renderer open-gl` keeps OpenGL for comparison and recovery.
 default = ["metal", "standalone"]
-# Only the recovery harness serves MCP without the Blood frontend.
-standalone = ["dep:rmcp", "dep:schemars"]
+# Only the independent Cargo harness parses arguments and serves MCP in Rust.
+standalone = ["dep:clap", "dep:objc2-pdf-kit", "dep:rmcp", "dep:schemars"]
 # Sample data, layout tests, and screenshots. Not used in release builds.
 demo = []
 # Optional compatibility fallback; macOS supplies Apple Color Emoji.

@@ -12,8 +12,8 @@ mod preferences;
 #[cfg(feature = "fixture")]
 mod replay;
 
-use clap::Parser;
 use paint::Hooks;
+use serde::Deserialize;
 use serde_json::{Value as V, json};
 use std::{
     cell::RefCell,
@@ -28,33 +28,16 @@ use whatsapp::{
     single_instance,
 };
 
-#[derive(Parser)]
-#[command(
-    name = "whatsapp",
-    version,
-    about = "Native WhatsApp companion for Apple Silicon"
-)]
-struct Options {
-    #[command(subcommand)]
-    command: Option<whatsapp::agent::CliCommand>,
-    #[arg(long,default_value="metal",value_parser=["metal","open-gl"])]
-    renderer: String,
-    #[arg(short, long)]
-    verbose: bool,
-    #[arg(long)]
-    demo: bool,
-    #[arg(long)]
-    demo_macos: bool,
-    #[arg(long)]
-    demo_size: Option<String>,
-    #[arg(long)]
-    demo_page: Option<String>,
-    #[arg(long)]
-    demo_shot: Option<std::path::PathBuf>,
-    #[arg(long)]
-    demo_shot_delay: Option<u64>,
+#[derive(Deserialize)]
+struct Launch {
+    fixture: bool,
+    recovery: bool,
+    #[serde(flatten)]
+    options: whatsapp::recovery::Cli,
 }
 
+#[cfg(feature = "fixture")]
+static PAGE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 #[cfg(not(feature = "fixture"))]
 static VERBOSE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
@@ -94,51 +77,41 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 138 } else { 137 }
+    if cfg!(feature = "fixture") { 140 } else { 139 }
 }
 
-// Invoked before the host starts AppKit. The read-only archive agent and
-// explicitly requested renderer-recovery path never construct a Dune window.
+/// Called before AppKit starts. The host selects the core and supplies
+/// a fully parsed launch plan. Help and agent commands never reach here.
+///
+/// # Safety
+/// The host borrows a readable launch buffer for the duration of this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn wa_prepare(text: whatsapp::desktop_text::Engine) -> u32 {
+pub unsafe extern "C" fn wa_prepare(
+    text: whatsapp::desktop_text::Engine,
+    data: *const u8,
+    len: usize,
+) -> u32 {
+    if data.is_null() || len == 0 || len > isize::MAX as usize {
+        return 64;
+    }
+    // SAFETY: The synchronous host owns the buffer until wa_prepare returns.
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    let Ok(Launch {
+        fixture,
+        recovery,
+        options,
+    }) = serde_json::from_slice(bytes)
+    else {
+        return 64;
+    };
+    if fixture != cfg!(feature = "fixture") || (recovery && fixture != options.offline()) {
+        return 64;
+    }
     if !whatsapp::desktop_text::install(text) {
         return 70;
     }
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let demo = args
-        .iter()
-        .take_while(|a| a.as_str() != "agent")
-        .any(|a| a == "--demo" || a.starts_with("--demo-"));
-    if cfg!(feature = "fixture") != demo && args.first().is_none_or(|s| s != "agent") {
-        return 64;
-    }
-    if !args.iter().any(|s| s == "agent")
-        && (args
-            .windows(2)
-            .any(|pair| pair[0] == "--renderer" && pair[1] == "open-gl")
-            || args.iter().any(|a| {
-                a == "--renderer=open-gl"
-                    || a.starts_with("--demo-tour")
-                    || a.starts_with("--demo-benchmark")
-            }))
-    {
-        if cfg!(feature = "fixture")
-            && !args.iter().any(|a| {
-                a == "--demo" || a == "--demo-tour" || a == "--demo-benchmark" || a == "--demo-shot"
-            })
-        {
-            return 64;
-        }
-        return u32::from(whatsapp::recovery::run().is_err());
-    }
-    let options = Options::parse();
-    // Headless reads bypass this library. Clap remains authoritative for
-    // diagnostics. Never turn an unrecognized headless invocation into a GUI.
-    if options.command.is_some() {
-        return 64;
-    }
-    if demo != cfg!(feature = "fixture") {
-        return 64;
+    if recovery {
+        return u32::from(whatsapp::recovery::run_with(options).is_err());
     }
     #[cfg(feature = "fixture")]
     if options.demo_page.as_deref() == Some("dune-history-db") {
@@ -166,6 +139,8 @@ pub extern "C" fn wa_prepare(text: whatsapp::desktop_text::Engine) -> u32 {
             }
         };
     }
+    #[cfg(feature = "fixture")]
+    let _ = PAGE.set(options.demo_page);
     #[cfg(not(feature = "fixture"))]
     let _ = VERBOSE.set(options.verbose);
     255
@@ -197,7 +172,7 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
         }
         let (mut app, events) = App::headless(dirs, Settings::default());
         whatsapp::demo::populate(&mut app);
-        let page = Options::parse().demo_page;
+        let page = PAGE.get().cloned().flatten();
         if page.as_deref() == Some("dune-markup") {
             whatsapp::markup::verify();
             whatsapp::transcript::verify();

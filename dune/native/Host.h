@@ -92,7 +92,7 @@ typedef struct {
 } WAHooks;
 static struct {
     uint32_t (*abi)(void);
-    uint32_t (*prepare)(WAEngine);
+    uint32_t (*prepare)(WAEngine,const uint8_t *,size_t);
     uint32_t (*start)(WAHooks);
     size_t (*index)(uint64_t *,size_t,uint32_t);
     size_t (*lookup)(uint64_t,uint64_t,uint8_t *,size_t);

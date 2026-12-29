@@ -2,6 +2,7 @@
 
 use crate::{app, backend, paths, settings, single_instance};
 
+#[cfg(any(feature = "standalone", test))]
 use clap::Parser;
 
 // env_logger uses target prefixes: `whatsapp=info` also matches the protocol
@@ -9,78 +10,102 @@ use clap::Parser;
 const DEFAULT_LOG_FILTER: &str = "warn,whatsapp=info,whatsapp_rust=warn";
 
 /// A fast, native WhatsApp client.
-#[derive(Debug, Parser)]
-#[command(name = "whatsapp", version, about)]
-struct Cli {
+#[derive(Debug)]
+#[cfg_attr(not(feature = "standalone"), derive(serde::Deserialize))]
+#[cfg_attr(any(feature = "standalone", test), derive(Parser))]
+#[cfg_attr(
+    any(feature = "standalone", test),
+    command(name = "whatsapp", version, about)
+)]
+pub struct Cli {
     #[cfg(feature = "standalone")]
-    #[command(subcommand)]
+    #[cfg_attr(any(feature = "standalone", test), command(subcommand))]
     command: Option<crate::agent::CliCommand>,
     /// Native rendering backend: Metal in a build with --features metal,
     /// otherwise OpenGL. `open-gl` stays available in either build.
-    #[arg(long, value_enum, default_value_t)]
+    #[cfg_attr(
+        any(feature = "standalone", test),
+        arg(long, value_enum, default_value_t)
+    )]
+    #[cfg_attr(not(feature = "standalone"), serde(skip))]
     renderer: crate::renderer::Backend,
     /// Log more from the WhatsApp library.
-    #[arg(short, long)]
-    verbose: bool,
+    #[cfg_attr(any(feature = "standalone", test), arg(short, long))]
+    pub verbose: bool,
 
     /// Start with offline sample chats.
     #[cfg(feature = "demo")]
-    #[arg(long)]
+    #[cfg_attr(any(feature = "standalone", test), arg(long))]
     demo: bool,
 
     /// Prepare an offline, scripted tour. Press Space to play or replay it.
     #[cfg(feature = "demo")]
-    #[arg(long, conflicts_with = "demo_page")]
+    #[cfg_attr(
+        any(feature = "standalone", test),
+        arg(long, conflicts_with = "demo_page")
+    )]
     demo_tour: bool,
 
     /// Start the tour automatically after this many milliseconds.
     #[cfg(feature = "demo")]
-    #[arg(long, requires = "demo_tour", value_name = "MS")]
+    #[cfg_attr(
+        any(feature = "standalone", test),
+        arg(long, requires = "demo_tour", value_name = "MS")
+    )]
     demo_tour_delay: Option<u64>,
 
     /// Save pointer and shortcut timing for video captions (demo tour only).
     #[cfg(feature = "demo")]
-    #[arg(long, requires = "demo_tour", value_name = "PATH")]
+    #[cfg_attr(
+        any(feature = "standalone", test),
+        arg(long, requires = "demo_tour", value_name = "PATH")
+    )]
     demo_tour_events: Option<std::path::PathBuf>,
 
     /// Preview macOS content layout on another platform (demo only).
     #[cfg(feature = "demo")]
-    #[arg(long, requires = "demo")]
+    #[cfg_attr(any(feature = "standalone", test), arg(long, requires = "demo"))]
     demo_macos: bool,
 
     /// Demo view: `chat`, `empty`, `settings`, `login`,
     /// `pair`, `shortcuts`, `about`, `info`, `mention`, `light`, `video`, or a comma-separated
     /// mix such as `chat,light`.
     #[cfg(feature = "demo")]
-    #[arg(long)]
-    demo_page: Option<String>,
+    #[cfg_attr(any(feature = "standalone", test), arg(long))]
+    pub demo_page: Option<String>,
 
     /// Save the demo window as a PNG and exit. Implies `--demo`.
     #[cfg(feature = "demo")]
-    #[arg(long, value_name = "PATH")]
+    #[cfg_attr(any(feature = "standalone", test), arg(long, value_name = "PATH"))]
     demo_shot: Option<std::path::PathBuf>,
 
     /// Measure continuous repaint of the offline demo, save JSON and exit.
     #[cfg(feature = "demo")]
-    #[arg(long, value_name = "PATH", conflicts_with_all = ["demo_shot", "demo_tour"])]
+    #[cfg_attr(any(feature = "standalone", test), arg(long, value_name = "PATH", conflicts_with_all = ["demo_shot", "demo_tour"]))]
     demo_benchmark: Option<std::path::PathBuf>,
 
     /// Disable offscreen row skipping for offline benchmark comparisons.
     #[cfg(feature = "demo")]
-    #[arg(long, requires = "demo")]
+    #[cfg_attr(any(feature = "standalone", test), arg(long, requires = "demo"))]
     demo_full_layout: bool,
 
     /// Scroll the offline conversation during a benchmark.
     #[cfg(feature = "demo")]
-    #[arg(long, requires = "demo_benchmark")]
+    #[cfg_attr(
+        any(feature = "standalone", test),
+        arg(long, requires = "demo_benchmark")
+    )]
     demo_benchmark_scroll: bool,
     /// Screenshot window size as WxH logical points.
-    #[arg(long, value_name = "WxH")]
+    #[cfg_attr(any(feature = "standalone", test), arg(long, value_name = "WxH"))]
     demo_size: Option<String>,
 
     /// Delay before taking the screenshot, in milliseconds.
     #[cfg(feature = "demo")]
-    #[arg(long, value_name = "MS", default_value_t = 1500)]
+    #[cfg_attr(
+        any(feature = "standalone", test),
+        arg(long, value_name = "MS", default_value_t = 1500)
+    )]
     demo_shot_delay: u64,
 }
 
@@ -110,25 +135,40 @@ pub fn init_desktop(dirs: &paths::AppDirs, verbose: bool, demo: bool) {
     crate::system_fonts::preload();
 }
 
-/// Run explicit OpenGL recovery or the developer harness with its own flags.
+/// Parse arguments only in the standalone Cargo application.
+#[cfg(feature = "standalone")]
 pub fn run() -> eframe::Result<()> {
-    #[cfg(feature = "demo")]
-    let launched = std::time::Instant::now();
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     // Agent reads never start a linked session, change read receipts, migrate
     // storage, touch the app log or participate in the GUI instance guard.
-    #[cfg(feature = "standalone")]
-    if let Some(command) = cli.command {
+    if let Some(command) = cli.command.take() {
         if crate::agent::run_cli(command).is_err() {
             std::process::exit(1);
         }
         return Ok(());
     }
-    let waker = backend::Waker::default();
+    run_with(cli)
+}
+
+impl Cli {
+    /// Detached renderer sessions may never open a linked account.
+    pub fn offline(&self) -> bool {
+        #[cfg(feature = "demo")]
+        return self.demo
+            || self.demo_shot.is_some()
+            || self.demo_tour
+            || self.demo_benchmark.is_some();
+        #[cfg(not(feature = "demo"))]
+        false
+    }
+}
+
+/// Open the explicit recovery renderer with the host's validated settings.
+pub fn run_with(cli: Cli) -> eframe::Result<()> {
     #[cfg(feature = "demo")]
-    let demo = cli.demo || cli.demo_shot.is_some() || cli.demo_tour || cli.demo_benchmark.is_some();
-    #[cfg(not(feature = "demo"))]
-    let demo = false;
+    let launched = std::time::Instant::now();
+    let waker = backend::Waker::default();
+    let demo = cli.offline();
     // Keep one linked instance. Demo runs do not participate.
     let instance = if demo {
         None
@@ -180,8 +220,10 @@ pub fn run() -> eframe::Result<()> {
             crate::demo::tour::prepare(&mut app);
         }
     }
+    let size = cli.demo_size.as_deref().and_then(demo_size);
     #[cfg(feature = "demo")]
     let shot = cli.demo_shot.clone().map(|path| Shot {
+        size,
         path,
         due: std::time::Instant::now() + std::time::Duration::from_millis(cli.demo_shot_delay),
         asked: false,
@@ -203,7 +245,7 @@ pub fn run() -> eframe::Result<()> {
         let benchmark_path = cli.demo_benchmark.clone();
         eframe::run_native(
             "Whatsapp",
-            native_options(demo_persistence.clone(), cli.renderer),
+            native_options(demo_persistence.clone(), cli.renderer, size),
             Box::new(move |cc| {
                 #[cfg(feature = "metal")]
                 if let Some(state) = &cc.wgpu_render_state {
@@ -334,10 +376,7 @@ fn log_panics(path: std::path::PathBuf) {
 }
 
 /// Parses `--demo-size WxH`.
-fn demo_size_arg() -> Option<[f32; 2]> {
-    let value = std::env::args()
-        .skip_while(|arg| arg != "--demo-size")
-        .nth(1)?;
+fn demo_size(value: &str) -> Option<[f32; 2]> {
     let (w, h) = value.split_once('x')?;
     Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?])
 }
@@ -345,8 +384,9 @@ fn demo_size_arg() -> Option<[f32; 2]> {
 fn native_options(
     demo_persistence: Option<std::path::PathBuf>,
     renderer: crate::renderer::Backend,
+    size: Option<[f32; 2]>,
 ) -> eframe::NativeOptions {
-    let demo_size = demo_size_arg().unwrap_or([1180.0, 780.0]);
+    let demo_size = size.unwrap_or([1180.0, 780.0]);
     let demo = demo_persistence.is_some();
     let viewport = egui::ViewportBuilder::default()
         .with_title(if demo { "Whatsapp Demo" } else { "Whatsapp" })
@@ -391,6 +431,7 @@ impl Drop for Shell {
 #[cfg(feature = "demo")]
 #[derive(Clone)]
 struct Shot {
+    size: Option<[f32; 2]>,
     path: std::path::PathBuf,
     due: std::time::Instant,
     asked: bool,
@@ -462,9 +503,7 @@ impl eframe::App for Shell {
         #[cfg(feature = "demo")]
         {
             // Keep requesting the configured screenshot size until it is applied.
-            if self.shot.is_some()
-                && let Some([w, h]) = demo_size_arg()
-            {
+            if let Some([w, h]) = self.shot.as_ref().and_then(|shot| shot.size) {
                 let now = ctx.input(|input| input.raw.screen_rect.map(|rect| rect.size()));
                 if now.is_none_or(|now| (now.x - w).abs() > 1.0 || (now.y - h).abs() > 1.0) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));

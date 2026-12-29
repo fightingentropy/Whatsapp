@@ -5,32 +5,17 @@
 // The production bundle never resolves helper code through PATH, cwd or
 // settings. There is no automatic fallback from an offline demo to a worker.
 static uint32_t Prepare(void){
-    NSArray<NSString *> *args=NSProcessInfo.processInfo.arguments;
-    uint32_t agent=WAAgentPrepare(args);
-    if(agent)return agent;
-    Host=[WAHost new];Host.events=[NSMutableArray array];Host.zoom=1;Host.shotDelay=1000;
-    Host.dimensions=NSMakeSize(1180,780);
-    for(NSUInteger i=1;i<args.count;i++){
-        NSString *a=args[i];
-        if([a isEqual:@"agent"])break;
-        if([a isEqual:@"--demo"]||[a hasPrefix:@"--demo-"])fixture=YES;
-        NSString *key=[a componentsSeparatedByString:@"="].firstObject;
-        if(![@[@"--demo-shot",@"--demo-shot-delay",@"--demo-page",@"--demo-size"] containsObject:key])continue;
-        NSString *v=nil;
-        if(a.length>key.length)v=[a substringFromIndex:key.length+1];
-        else if(i+1<args.count)v=args[++i];
-        if(!v.length)return 64;
-        if([key isEqual:@"--demo-shot"])Host.shot=v;
-        if([key isEqual:@"--demo-page"])Host.scene=v;
-        if([key isEqual:@"--demo-shot-delay"])Host.shotDelay=(NSUInteger)MAX(50,MIN(30000,v.integerValue));
-        if([key isEqual:@"--demo-size"]){
-            NSArray *parts=[v componentsSeparatedByString:@"x"];
-            if(parts.count!=2)return 64;
-            NSInteger w=[parts[0] integerValue],h=[parts[1] integerValue];
-            if(w<720||w>3840||h<480||h>2160)return 64;
-            Host.dimensions=NSMakeSize(w,h);
-        }
-    }
+    NSData *plan=nil;
+    uint32_t command=WALaunch(NSProcessInfo.processInfo.arguments,&plan);
+    if(command!=255)return command;
+    NSDictionary *options=[NSJSONSerialization JSONObjectWithData:plan options:0 error:NULL];
+    if(![options isKindOfClass:NSDictionary.class] || ![options[@"fixture"] isKindOfClass:NSNumber.class])return 70;
+    fixture=[options[@"fixture"] boolValue];
+    Host=[WAHost new];Host.events=[NSMutableArray array];Host.zoom=1;
+    Host.dimensions=NSMakeSize([options[@"width"] unsignedIntegerValue],[options[@"height"] unsignedIntegerValue]);
+    Host.shotDelay=[options[@"delay"] unsignedIntegerValue];
+    if([options[@"demo_shot"] isKindOfClass:NSString.class])Host.shot=options[@"demo_shot"];
+    if([options[@"demo_page"] isKindOfClass:NSString.class])Host.scene=options[@"demo_page"];
     NSBundle *bundle=NSBundle.mainBundle;
     NSString *base=[bundle.bundlePath.pathExtension isEqual:@"app"]?bundle.privateFrameworksPath:bundle.executablePath.stringByDeletingLastPathComponent;
     NSString *path=[base stringByAppendingPathComponent:fixture?@"libwhatsapp_fixture.dylib":@"libwhatsapp_core.dylib"];
@@ -45,14 +30,14 @@ static uint32_t Prepare(void){
     BIND(abi);BIND(prepare);BIND(start);BIND(input);BIND(step);BIND(stop);
     BIND(index);BIND(lookup);BIND(project);
 #undef BIND
-    if(core.abi()!=(fixture?138:137))return 70;
+    if(core.abi()!=(fixture?140:139))return 70;
     ConversationLayout layout={desk_window,desk_measure,desk_evict,desk_bubble_parts,desk_bubble_width,desk_card_width,desk_edge_scroll,desk_completion,desk_media_size,
         desk_controls,desk_compose_event,desk_choice,desk_field_layout,
         desk_body_layout,desk_footer_layout,desk_reactions,desk_dialog_layout,desk_directory,desk_archive_pull,desk_meter,desk_viewer};
     WAEngine engine={desk_markup,desk_copy,desk_selection,desk_suggestions,desk_draft,desk_page,desk_merge,layout,
         {WAStreamPreview,desk_clip_annex,desk_animation_tick,desk_animation_cache,desk_clip_canvas,desk_clip_size},
         desk_history_query,desk_history_terms};
-    uint32_t rc=core.prepare(engine);
+    uint32_t rc=core.prepare(engine,plan.bytes,plan.length);
     current=@{@"shot":Host.shot?:@"",@"scene":Host.scene?:@"",@"width":@(Host.dimensions.width),@"height":@(Host.dimensions.height),@"delay":@(Host.shotDelay)};
     return rc;
 }
