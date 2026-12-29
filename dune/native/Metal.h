@@ -132,7 +132,9 @@ static void End(void){
     [frame commit];last=frame;frame=nil;drawable=nil;
 }
 static BOOL Capture(void){
-    if(!fixture||!Host.shot.length||!snapshot)return NO;
+    if(!fixture||!Host.shot.length)return NO;
+    if(Host.pane.hidden)return YES;
+    if(!snapshot)return NO;
     [last waitUntilCompleted];
     NSImage *window=[[NSImage alloc] initWithContentsOfFile:Host.shot];if(!window)return NO;
     NSBitmapImageRep *result=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:Host.dimensions.width*2 pixelsHigh:Host.dimensions.height*2 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];

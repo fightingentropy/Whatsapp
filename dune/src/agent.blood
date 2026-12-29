@@ -1,0 +1,169 @@
+namespace whatsapp
+
+// Headless. This loop can reach only the bounded read interface. The transport
+// retains the original clap grammar, stdio framing, schemas and SQLite reader.
+extern service Archive {
+    fn receive()->u64 = "desk_receive"
+    fn request(field:u64,mut buf:[u8])->u64 = "desk_request"
+    fn answer(operation:u64,pattern:[u8],phrase:[u8]) = "desk_answer"
+}
+const INVALID:u64=0
+const UNKNOWN:u64=1
+const STATUS:u64=2
+const CHATS:u64=3
+const MESSAGES:u64=4
+const SEARCH:u64=5
+const MESSAGE:u64=6
+const ATTACHMENT:u64=7
+const DISCOVER:u64=8
+
+struct ReadPlan { operation:u64=INVALID,pattern:str="",phrase:str="" }
+fn operation(name:str)->u64{
+    if name=="status"{return STATUS}
+    if name=="list_chats"{return CHATS}
+    if name=="read_messages"{return MESSAGES}
+    if name=="search_messages"{return SEARCH}
+    if name=="get_message"{return MESSAGE}
+    if name=="read_attachment"{return ATTACHMENT}
+    UNKNOWN
+}
+fn allowed_key(op:u64,key:str)->bool{
+    if op==STATUS{return false}
+    if op==MESSAGE||op==ATTACHMENT{
+        if key=="message_id"||key=="chat_id"{return true}
+        return op==ATTACHMENT&&(key=="offset"||key=="page"||key=="max_chars")
+    }
+    if key=="query"||key=="cursor"||key=="limit"{return true}
+    op!=CHATS&&(key=="chat_id"||key=="since"||key=="before")
+}
+fn object_shape(op:u64,value:std.json.Value)->bool{
+    match value{
+        .Object{keys,..}=>{
+            for i in 0..keys.len(){if !allowed_key(op,keys.get(i)){return false}}
+            true
+        }
+        _=>false
+    }
+}
+fn member(value:std.json.Value,key:str)->std.json.Value{
+    match try value.get(key){
+        .Ok(v)=>move v
+        .Err(_)=>.Null
+    }
+}
+fn string_arg(value:std.json.Value)->str{
+    match value{
+        .Str{value:s}=>s.clone()
+        _=>""
+    }
+}
+fn numeric(value:std.json.Value)->Option<i64>{
+    match value{
+        .Number{value:n}=>{let result:Option<i64> = try std.num.parse_i64(n.text);result}
+        _=>.None
+    }
+}
+fn in_bounds(value:std.json.Value,first:i64,last:i64)->bool{
+    if value is .Null{return true}
+    match numeric(value){
+        .Some(i)=>i>=first&&i<=last
+        .None=>false
+    }
+}
+fn identifier(s:str)->bool{
+    if s.len==0||s.len>256{return false}
+    let bytes:[u8]=s
+    for i in 0..bytes.len{
+        if bytes[i]<32||bytes[i]==127{return false}
+        if bytes[i]==194&&i+1<bytes.len&&bytes[i+1]>=128&&bytes[i+1]<160{return false}
+    }
+    true
+}
+fn search_plan(op:u64,query:str)->ReadPlan{
+    if query.len>512||std.text.contains(query,"\x00"){return ReadPlan{}}
+    if op==SEARCH&&std.text.trim(query)==""{return ReadPlan{}}
+    // The SQLite trigram index uses ASCII folding. Keep accented characters
+    // intact. Short search strings use the literal substring predicate alone.
+    let term=if op==SEARCH{std.text.ascii_lower_str(query)}else{query.clone()}
+    let literal=std.text.replace(std.text.replace(std.text.replace(term,"\\","\\\\"),"%","\\%"),"_","\\_")
+    let phrase=""
+    if op==SEARCH&&std.text.char_count(term)>=3{
+        let quoted=std.text.replace(term,"\"","\"\"")
+        phrase="\"${quoted}\""
+    }
+    ReadPlan{operation:op,pattern:"%${literal}%",phrase:move phrase}
+}
+// The existing JSON CLI also accepts a complete positional representation
+// of each typed struct. Keep that compatibility. MCP always uses objects.
+fn named_arguments(op:u64,value:std.json.Value)->std.json.Value{
+    match value{
+        .List{items}=>{
+            let names:Vec<str> = []
+            if op==CHATS{names=["query","limit","cursor"]}
+            else if op==MESSAGES||op==SEARCH{names=["chat_id","query","since","before","limit","cursor"]}
+            else if op==MESSAGE{names=["chat_id","message_id"]}
+            else if op==ATTACHMENT{names=["chat_id","message_id","page","offset","max_chars"]}
+            if items.len()!=names.len(){return .Null}
+            let named=std.json.object()
+            for i in 0..items.len(){named.push(names[i],items.get(i))}
+            named.finish()
+        }
+        _=>value.clone()
+    }
+}
+fn plan(name:str,arguments:str)->ReadPlan{
+    let value=match try std.json.decode<std.json.Value>(arguments){
+        .Ok(v)=>move v
+        .Err(_)=>return ReadPlan{}
+    }
+    let op=operation(name)
+    if op==UNKNOWN{return ReadPlan{operation:UNKNOWN}}
+    if value is .List{..}{value=named_arguments(op,value)}
+    if !object_shape(op,value){return ReadPlan{}}
+    if op==STATUS{return ReadPlan{operation:STATUS}}
+    let chat=member(value,"chat_id")
+    if op==ATTACHMENT||op==MESSAGE{
+        if !identifier(string_arg(chat))||!identifier(string_arg(member(value,"message_id"))){return ReadPlan{}}
+        if op==ATTACHMENT{
+            if !in_bounds(member(value,"page"),1,4294967295)
+                ||!in_bounds(member(value,"offset"),0,8388608)
+                ||!in_bounds(member(value,"max_chars"),1,32000){return ReadPlan{}}
+        }
+        return ReadPlan{operation:op}
+    }
+    if !in_bounds(member(value,"limit"),1,100){return ReadPlan{}}
+    let cursor=member(value,"cursor")
+    if !(cursor is .Null)&&(!(cursor is .Str{..})||string_arg(cursor).len>4096){return ReadPlan{}}
+    let query=member(value,"query")
+    if op==CHATS{return search_plan(op,string_arg(query))}
+    if (op==MESSAGES||!(chat is .Null))&&!identifier(string_arg(chat)){return ReadPlan{}}
+    let start=member(value,"since")
+    let stop=member(value,"before")
+    if !(start is .Null)&&numeric(start) is .None{return ReadPlan{}}
+    if !(stop is .Null)&&numeric(stop) is .None{return ReadPlan{}}
+    if numeric(start) is .Some(a){
+        if numeric(stop) is .Some(b){if a>=b{return ReadPlan{}}}
+    }
+    if op==SEARCH{return search_plan(op,string_arg(query))}
+    if !(query is .Null){return ReadPlan{}}
+    ReadPlan{operation:MESSAGES}
+}
+fn handle_query() needs{Archive}{
+    provide{std.mem.Arena}{
+        let buf:[u8]=std.slice.new<u8>(16384,0u8)
+        let n=Archive.request(0,mut buf)
+        let name=if n<=buf.len{std.text.from_utf8_lossy(buf[0..n])}else{""}
+        let bytes=Archive.request(1,mut buf)
+        if bytes>buf.len{Archive.answer(INVALID,"","");return}
+        let p=plan(name,std.text.from_utf8_lossy(buf[0..bytes]))
+        Archive.answer(p.operation,p.pattern,p.phrase)
+    }
+}
+fn agent()->u8 needs{Archive}{
+    loop{
+        let event=Archive.receive()
+        if event==2{handle_query()}
+        else if event==3{Archive.answer(DISCOVER,"","")}
+        else{return event.to_u8()}
+    }
+}

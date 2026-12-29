@@ -9,7 +9,9 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{ChatQuery, Failure, MessageQuery, Result, bounded, content, identifier};
+use super::{
+    ChatQuery, Failure, MessageQuery, Result, bounded, content, desktop::Pattern, identifier,
+};
 use crate::{
     model::{Content, MentionRef, Quoted, Reaction},
     paths::AppDirs,
@@ -93,7 +95,7 @@ impl Store {
         Ok(id)
     }
 
-    pub(super) fn chats(&self, args: ChatQuery) -> Result<Value> {
+    pub(super) fn chats(&self, args: ChatQuery, pattern: Option<&Pattern>) -> Result<Value> {
         let limit = bounded(args.limit, 30, 100)?;
         check_query(&args.query, true)?;
         let scope = json!(["chats", args.query]);
@@ -104,7 +106,10 @@ impl Store {
         let mut values: Vec<SqlValue> = vec![];
         if !args.query.is_empty() {
             sql.push_str(" AND (c.name LIKE ? ESCAPE '\\' OR c.id LIKE ? ESCAPE '\\' OR n.full_name LIKE ? ESCAPE '\\' OR n.push_name LIKE ? ESCAPE '\\')");
-            values.extend(std::iter::repeat_n(SqlValue::Text(like(&args.query)), 4));
+            values.extend(std::iter::repeat_n(
+                SqlValue::Text(pattern.map_or_else(|| like(&args.query), |p| p.literal.clone())),
+                4,
+            ));
         }
         if let Some(cursor) = cursor {
             sql.push_str(" AND (c.last_activity, c.id) < (?, ?)");
@@ -140,7 +145,12 @@ impl Store {
         Ok(json!({"chats": chats, "next_cursor": next, "order": "newest_activity_first"}))
     }
 
-    pub(super) fn messages(&self, mut args: MessageQuery, search: bool) -> Result<Value> {
+    pub(super) fn messages(
+        &self,
+        mut args: MessageQuery,
+        search: bool,
+        pattern: Option<&Pattern>,
+    ) -> Result<Value> {
         let limit = bounded(args.limit, 30, 100)?;
         if args.since.zip(args.before).is_some_and(|(a, b)| a >= b)
             || (!search && (args.chat_id.is_none() || args.query.is_some()))
@@ -177,15 +187,21 @@ impl Store {
             values.push(before.into());
         }
         if let Some(query) = args.query.as_deref() {
-            // The archive index folds ASCII only. Do not lowercase Unicode here:
-            // that would make accented characters differ from the indexed text.
-            let query = query.to_ascii_lowercase();
-            if query.chars().count() >= 3 {
+            // Both text predicates are bound values. No SQL crosses the desktop ABI.
+            let fallback;
+            let pattern = match pattern {
+                Some(p) => p,
+                None => {
+                    fallback = Pattern::messages(query);
+                    &fallback
+                }
+            };
+            if let Some(phrase) = &pattern.trigram {
                 sql.push_str(" AND m.rowid IN (SELECT rowid FROM message_search WHERE message_search MATCH ?)");
-                values.push(format!("\"{}\"", query.replace('"', "\"\"")).into());
+                values.push(phrase.clone().into());
             }
             sql.push_str(" AND m.search_text LIKE ? ESCAPE '\\'");
-            values.push(like(&query).into());
+            values.push(pattern.literal.clone().into());
         }
         if let Some(cursor) = cursor {
             sql.push_str(" AND (m.timestamp, m.chat, m.id) < (?, ?, ?)");
@@ -299,7 +315,7 @@ fn check_query(query: &str, empty_ok: bool) -> Result<()> {
     Ok(())
 }
 
-fn like(query: &str) -> String {
+pub(super) fn like(query: &str) -> String {
     format!(
         "%{}%",
         query

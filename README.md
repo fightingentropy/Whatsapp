@@ -101,12 +101,10 @@ See [PERFORMANCE.md](PERFORMANCE.md) for measurements, remaining costs and valid
   frames; the protocol library also times out stalled keepalive writes.
   Recent history is copied to this computer after linking and stored here.
 - **Chats.** See pinned, unread, muted, and archived chats, typing indicators,
-  and message status. Archived stays hidden during normal scrolling. Once you
-  are at the top, make a separate downward pull with the trackpad, mouse wheel,
-  or by dragging the list to reveal it. The list follows the pull with resistance,
-  then smoothly settles open when pulled far enough or slides back after a short
-  pull. Scrolling away hides it again; returning to the top keeps it hidden until
-  another pull. Search chats, saved messages, and contacts; your own chat also
+  and message status. Open the archive directly from the sidebar button,
+  or pull down at the top of the list to reveal the Archived row. Large
+  inboxes use Previous chats and More chats to move between pages of 100.
+  Search chats, saved messages, and contacts; your own chat also
   answers to "me" and your profile name. Hover a cut-short or
   multiline last-message preview to see more of it, including the sender in groups
   (up to twelve lines). Unsent text drafts appear in the chat list; desktop drafts
@@ -313,10 +311,12 @@ The installer requires a stable Developer ID, verifies the app and library,
 and rolls back if its isolated checks fail. Quit the app first, including
 any menu-bar process. For a first installation supply CODESIGN_IDENTITY.
 
-The [Dune desktop](dune/README.md) draws the inbox and hosts the conversation
-and composer in the same window. Chat filtering, search, context actions and
-paging are in the new sidebar. Existing storage, device linking and read-only
-archive tools use the shared Rust library. Use `--renderer open-gl` for
+The [Dune desktop](dune/README.md) draws the inbox, conversation header,
+in-chat search, calendar and main Settings page. Blood handles chat matching,
+ordering and pagination, message layout decisions, inline styles, emoji ranking,
+and read-only agent query planning. The shared Rust library retains the rich
+message and composer widgets, media controls, archive, agent transport, device
+linking and messaging engine. Use `--renderer open-gl` for
 renderer recovery. The Cargo diagnostic harness and older measurements in
 [PERFORMANCE.md](PERFORMANCE.md) cover the compatibility renderer. Use the
 Dune test script above to check the packaged window.

@@ -19,11 +19,33 @@ use crate::backend::LinkStatus;
 use crate::model::{Action, Page, ToastKind};
 use crate::theme::{self, Icon};
 
+/// Regions drawn by an embedding desktop window. A standalone or recovery
+/// window always uses the full built-in layout.
+#[derive(Clone, Copy, Default)]
+pub enum Hosted {
+    #[default]
+    None,
+    Conversation(conversation::host::ConversationLayout),
+    Page,
+}
+
+pub fn host_regions(ctx: &egui::Context, regions: Hosted) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("desktop-regions"), regions));
+}
+
+pub(crate) fn hosted(ctx: &egui::Context) -> Hosted {
+    ctx.data(|data| data.get_temp::<Hosted>(egui::Id::new("desktop-regions")))
+        .unwrap_or_default()
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
     keys::handle(app, ctx);
-    titlebar_strip(app, ui);
+    let regions = hosted(ctx);
+    if matches!(regions, Hosted::None) {
+        titlebar_strip(app, ui);
+    }
     if !app.is_linked() {
         login::show(app, ui);
         dialogs::show(app, ctx);
@@ -37,15 +59,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if shows_sidebar(app, ctx) {
         chats::show(app, ui);
     }
-    if app.page == Page::Chats {
+    if app.page == Page::Chats && !matches!(regions, Hosted::Conversation(_)) {
         chat_search::show(app, ui);
     }
     let palette = app.palette;
     egui::CentralPanel::default()
         .frame(Frame::new().fill(palette.chat))
-        .show(ui, |ui| match app.page {
-            Page::Settings => settings::show(app, ui),
-            Page::Chats => conversation::show(app, ui),
+        .show(ui, |ui| match (regions, app.page.clone()) {
+            (Hosted::Page, _) => {}
+            (_, Page::Settings) => settings::show(app, ui),
+            (Hosted::Conversation(layout), Page::Chats) => conversation::embedded(app, ui, layout),
+            (_, Page::Chats) => conversation::show(app, ui),
         });
     picker::show(app, ctx);
     dialogs::show(app, ctx);

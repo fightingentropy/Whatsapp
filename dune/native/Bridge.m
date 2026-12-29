@@ -1,6 +1,7 @@
 #import "Host.h"
 #import "Pane.h"
 #import "Metal.h"
+#import "Preview.h"
 
 static void Send(Record request){
     if(!Host.ready||Host.closing)return;
@@ -36,6 +37,7 @@ static void Show(void){
     Host.hide=NO;Host.refresh=YES;Schedule(0);
 }
 static void Close(BOOL explicitHide){
+    HidePreview();
     if(Host.shot.length)return;
     if(explicitHide||[Host.inbox[@"keep"] boolValue]){
         Host.hide=YES;[Host.window orderOut:nil];[NSApp hide:nil];Schedule(0);
@@ -47,7 +49,8 @@ static void Message(const uint8_t *bytes,size_t n){
         Record r=[NSJSONSerialization JSONObjectWithData:copy options:0 error:nil];
         if(![r isKindOfClass:NSDictionary.class])return;
         NSString *kind=S(r[@"kind"]);
-        if([kind isEqual:@"inbox"]){
+        if([kind isEqual:@"catalog"])Host.catalog=YES;
+        else if([kind isEqual:@"inbox"]){
             Host.inbox=r;Host.zoom=[r[@"zoom"] floatValue]?:1;
             Layout();AlignWindow();Post(r);
         }else if([kind isEqual:@"caret"])Host.caret=NSMakePoint([r[@"x"] floatValue],[r[@"y"] floatValue]);
@@ -65,6 +68,7 @@ static void Message(const uint8_t *bytes,size_t n){
             NSURL *url=[NSURL URLWithString:S(r[@"url"])];
             if([@[@"https",@"http"] containsObject:url.scheme.lowercaseString]&&url.host.length&&!url.user&&!url.password)[NSWorkspace.sharedWorkspace openURL:url];
         }else if([kind isEqual:@"show"])Show();
+        else if([kind isEqual:@"preview"]||[kind isEqual:@"findPreferences"])Post(r);
         else if([kind isEqual:@"find"]){[Host.window makeFirstResponder:Host.metal];Post(r);}
         else if([kind isEqual:@"minimize"])[Host.window miniaturize:nil];
         else if([kind isEqual:@"drag"]&&Host.press)[Host.window performWindowDragWithEvent:Host.press];
@@ -82,6 +86,7 @@ static void Step(void){
         Host.scale=w?w.backingScaleFactor:2;
         Layout();
         unsigned flags=(Host.active?1:0)|((Host.active&&w.keyWindow)?2:0)|([[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua,NSAppearanceNameAqua]] isEqual:NSAppearanceNameDarkAqua]?4:0)|((Host.side>0||w.styleMask&NSWindowStyleMaskFullScreen)?8:0);
+        flags|=Host.surface==1?16:Host.surface==2?32:0;
         core.step(NSWidth(Host.pane.bounds),NSHeight(Host.pane.bounds),Host.scale,flags);
         Host.drawing=NO;
         if(Host.refresh)Schedule(0);
@@ -106,6 +111,7 @@ static void Item(NSMenu *menu,NSString *label,NSString *op,NSString *chat,NSInte
     item.target=Host;item.representedObject=@{@"op":op,@"key":chat,@"n":@(n)};
 }
 static void Menu(NSString *key){
+    HidePreview();
     if(Host.shot.length)return;
     NSMenu *menu=[NSMenu new];
     if(!key.length){
@@ -117,9 +123,12 @@ static void Menu(NSString *key){
     }else{
         Record chat=nil;
         for(Record r in A(Host.inbox[@"rows"]))if([r[@"id"] isEqual:key]&&[r[@"kind"] isEqual:@"chat"]){chat=r;break;}
+        Record open=D(Host.inbox[@"header"]);
+        BOOL current=[S(open[@"id"]) isEqual:key];
+        if(!chat&&current)chat=open;
         if(!chat)return;
         Item(menu,@"Chat info",@"info",key,0);
-        if([chat[@"phone"] boolValue])Item(menu,@"Copy number",@"number",key,0);
+        if(([chat[@"phone"] isKindOfClass:NSString.class]&&S(chat[@"phone"]).length)||([chat[@"phone"] isKindOfClass:NSNumber.class]&&[chat[@"phone"] boolValue]))Item(menu,@"Copy number",@"number",key,0);
         if([chat[@"unread"] integerValue])Item(menu,@"Mark as read",@"read",key,0);
         BOOL pinned=[chat[@"pinned"] boolValue],archived=[chat[@"archived"] boolValue];
         Item(menu,pinned?@"Unpin":@"Pin",@"pin",key,!pinned);
@@ -131,6 +140,7 @@ static void Menu(NSString *key){
             Item(menu,@"Mute for a week",@"mute",key,604800);
             Item(menu,@"Mute always",@"mute",key,0);
         }
+        if(current)Item(menu,@"Close chat",@"closeChat",key,0);
     }
     [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
 }
@@ -139,12 +149,13 @@ static void Menu(NSString *key){
 - (id)forwardingTargetForSelector:(SEL)s{return [_previous respondsToSelector:s]?_previous:[super forwardingTargetForSelector:s];}
 - (BOOL)windowShouldClose:(NSWindow *)w{Close(NO);return NO;}
 - (void)windowDidResize:(NSNotification *)n{
+    HidePreview();
     if([_previous respondsToSelector:_cmd])[_previous windowDidResize:n];
     Layout();AlignWindow();Schedule(0);
-    Post(@{@"kind":@"size",@"width":@(Host.side)});
+    Post(@{@"kind":@"size",@"width":@(Host.side),@"rail":@(Host.rail)});
 }
 - (void)windowDidBecomeKey:(NSNotification *)n{if([_previous respondsToSelector:_cmd])[_previous windowDidBecomeKey:n];Schedule(0);}
-- (void)windowDidResignKey:(NSNotification *)n{if([_previous respondsToSelector:_cmd])[_previous windowDidResignKey:n];Schedule(0);}
+- (void)windowDidResignKey:(NSNotification *)n{HidePreview();if([_previous respondsToSelector:_cmd])[_previous windowDidResignKey:n];Schedule(0);}
 - (void)windowDidMiniaturize:(NSNotification *)n{if([_previous respondsToSelector:_cmd])[_previous windowDidMiniaturize:n];Schedule(0);}
 - (void)windowDidDeminiaturize:(NSNotification *)n{if([_previous respondsToSelector:_cmd])[_previous windowDidDeminiaturize:n];Schedule(0);}
 - (void)choose:(NSMenuItem *)sender{

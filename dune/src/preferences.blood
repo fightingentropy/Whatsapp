@@ -1,0 +1,120 @@
+namespace whatsapp
+
+struct Preference {id:str,section:str,title:str,note:str,enabled:bool}
+struct Preferences {
+    theme:str="",query:str="",zoom:u64=100,details:bool=false
+    rows:Vec<Preference> = []
+}
+fn add_pref(mut p:Preferences,key:str,group:str,title:str,description:str="") needs{Host}{
+    p.rows.push(Preference{id:key.clone(),section:group.clone(),title:title.clone(),
+        note:description.clone(),enabled:yes("pref.${key}")})
+}
+fn sync_preferences(mut s:State) needs{Host}{
+    s.viewport=call("viewport").to_f32()
+    if !s.settings{s.prefs=Preferences{};return}
+    let p=Preferences{theme:text("pref.theme"),query:text("pref.query"),details:yes("pref.detail"),zoom:number("pref.zoom")}
+    add_pref(mut p,"theme","Appearance","Theme")
+    add_pref(mut p,"zoom","Appearance","Zoom","Use ⌘+ or ⌘− to change the conversation size.")
+    add_pref(mut p,"enter","Chats","Enter sends","Turn this off to add a new line with Enter and send with ⌘Enter.")
+    let receipts=if yes("pref.receipts_off"){
+        "Your account disables read receipts for direct chats. This switch applies to groups. Read state still syncs across devices."
+    }else{
+        "Let people see when you read messages or play voice messages. Account privacy settings still apply. Read state syncs across devices."
+    }
+    add_pref(mut p,"receipts","Chats","Send read receipts",receipts)
+    add_pref(mut p,"typing","Chats","Show when you are typing")
+    add_pref(mut p,"download","Chats","Download attachments automatically","Download photos, videos, voice messages and documents up to 64 MB when they enter view. Otherwise click a file to download it.")
+    add_pref(mut p,"tiktok","Chats","Play TikTok videos in chats","Send only the link to TikTok to load its cover when visible and its video on playback or automatic download. Turn this off to open links in your browser.")
+    add_pref(mut p,"facebook","Chats","Play Facebook videos in chats","Send only the link to Facebook’s public page to load its cover when visible and its video on playback or automatic download. Login-only videos open in a browser.")
+    add_pref(mut p,"pictures","Chats","Show sender pictures in every chat","Otherwise sender pictures appear only in groups.")
+    add_pref(mut p,"names","Chats","Names from your address book","Prefer saved contacts over public WhatsApp profile names throughout the app.")
+    add_pref(mut p,"contacts","Chats","Save contacts to the phone’s address book","Also add new contacts saved here to your phone. Names sync to linked devices either way.")
+    add_pref(mut p,"tips","Chats","Show shortcut hints","Show keyboard tips when no chat is open.")
+    add_pref(mut p,"keep","Window","Keep running when the window closes","Stay linked in the menu bar. Use ⌘Q to quit Whatsapp.")
+    add_pref(mut p,"notify","Window","Notify about new messages","Show desktop notifications when hidden, in the background or viewing another chat. Muted chats stay silent.")
+    add_pref(mut p,"updates","Window","Check for updates","Ask GitHub once a day for new releases. The request identifies only Whatsapp and its version.")
+    add_pref(mut p,"GIPHY","Window","GIPHY API key","Configure the key for GIF search in the dedicated editor.")
+    add_pref(mut p,"Account","Account",if s.name==""{"Linked device"}else{s.name},"View your profile, phone number or unlink this computer.")
+    add_pref(mut p,"Files","Files","Archive and downloads","Open the message archive folder, downloaded attachments or log of this run.")
+    let version=text("pref.version")
+    add_pref(mut p,"about","About","Whatsapp ${version}","Blood Dune for macOS")
+    s.prefs=move p
+}
+fn matches_pref(row:Preference,query:str)->bool{
+    query==""||std.text.contains(std.text.lower(row.title),query)
+        ||std.text.contains(std.text.lower(row.note),query)
+        ||std.text.contains(std.text.lower(row.section),query)
+}
+fn preference_control(row:Preference,p:Preferences,mut v:ui.View<Msg>,c:Colors){
+    if row.id=="theme"{
+        filter_button(mut v,c,"dark","Dark",p.theme=="dark",.Pref("theme","dark"))
+        filter_button(mut v,c,"light","Light",p.theme=="light",.Pref("theme","light"))
+        filter_button(mut v,c,"system","Follow system",p.theme=="system",.Pref("theme","system"))
+    }else if row.id=="zoom"{
+        tool(mut v,c,"smaller","Smaller","minus",.Pref("zoom","decrease"))
+        label(mut v,"value","${p.zoom}%",13.0,c.ink,true)
+        tool(mut v,c,"larger","Larger","plus",.Pref("zoom","increase"))
+    }else if row.id=="Account"||row.id=="Files"||row.id=="GIPHY"{
+        filter_button(mut v,c,"detail","Open",false,.Panel(row.id.clone()))
+    }else if row.id=="about"{
+        tool(mut v,c,"keys","Shortcuts","keyboard",.Action("shortcuts"))
+        tool(mut v,c,"info","About","info.circle",.Action("about"))
+    }else{
+        v.row("toggle",ui.Box{w:.Fixed(40.0),h:.Fixed(23.0),align:.Center,pad:ui.Insets.xy(2.0,0.0),
+            justify:if row.enabled{.End}else{.Start},style:fill(mut v,if row.enabled{c.good}else{c.dim},12.0)}){mut v=>
+            v.rect("knob",ui.Box{w:.Fixed(19.0),h:.Fixed(19.0),style:fill(mut v,0xffffff,10.0)})
+        }
+        let state=if row.enabled{"on"}else{"off"}
+        click(mut v,"${row.title} · ${state}",.Pref(row.id.clone(),if row.enabled{"off"}else{"on"}))
+    }
+}
+fn preferences(s:State,mut v:ui.View<Msg>,c:Colors){
+    let p=s.prefs
+    let needle=std.text.lower(std.text.trim(p.query))
+    let width=std.num.min(680.0,s.viewport-s.width-48.0)
+    v.col("settings",ui.Box{h:.Fill,align:.Center,style:fill(mut v,c.surface)}){mut v=>
+        v.row("toolbar",ui.Box{h:.Fixed(60.0),gap:9.0,pad:ui.Insets.xy(14.0,0.0),align:.Center}){mut v=>
+            sidebar_toggle(s,mut v,c)
+            tool(mut v,c,"back","Back to chats","chevron.left",.Action("chats"))
+            label(mut v,"title","Settings",20.0,c.ink,true)
+        }
+        v.row("search",ui.Box{w:.Fixed(width),h:.Fixed(38.0),gap:6.0,pad:ui.Insets.xy(10.0,0.0),align:.Center,style:fill(mut v,c.base,10.0)}){mut v=>
+            icon(mut v,"lens","magnifyingglass",14.0,c.muted)
+            let st=v.style(ui.Style{bg:.Some(rgb(c.base)),color:.Some(rgb(c.ink)),font:ui.Font.sized(14.0,ui.FACE_REGULAR)})
+            v.field("query","Search settings",p.query,ui.FieldSpec{h:.Fixed(32.0),style:st},|move q| .SettingsQuery(move q))
+            if p.query!=""{icon(mut v,"clear","xmark.circle.fill",14.0,c.muted);click(mut v,"Clear",.SettingsQuery(""))}
+        }
+        v.spacer("padding",.Fill,.Fixed(6.0))
+        v.scroll("options",ui.Box{h:.Fill,w:.Fixed(width)}){mut v=>
+            let group=""
+            for i in 0..p.rows.len(){
+                let r=p.rows[i]
+                if !matches_pref(r,needle){continue}
+                if group!=r.section{
+                    group=r.section.clone()
+                    v.row_at("section",i,ui.Box{align:.Center,h:.Fixed(40.0)}){mut v=>
+                        label(mut v,"name",group,14.0,c.ink,true)
+                    }
+                }
+                let text_width=width-if r.id=="zoom"{167.0}else{128.0}
+                let title_size=v.measure_text(r.title,ui.Font.sized(14.0,ui.FACE_SEMIBOLD))
+                let note_size=v.measure_text(r.note,ui.Font.sized(12.5,ui.FACE_REGULAR))
+                let title_h=if title_size>text_width{38.0}else{20.0}
+                let note_h=if r.note==""{0.0}else{(1u64+(note_size/(text_width*0.87)).to_u64()).to_f32()*17.0+2.0}
+                v.row_at("pref",i,ui.Box{h:.Fixed(title_h+note_h+30.0),gap:6.0,align:.Center,pad:ui.Insets.xy(14.0,0.0),style:fill(mut v,c.base,10.0)}){mut v=>
+                    v.col("description",ui.Box{gap:3.0}){mut v=>
+                        v.text_box("label",r.title,.Fill,.Fixed(title_h),font(mut v,14.0,c.ink,true))
+                        if r.note!=""{v.text_box("hint",r.note,.Fill,.Fixed(note_h),font(mut v,12.5,c.muted))}
+                    }
+                    preference_control(r,p,mut v,c)
+                }
+                v.row_at("gap",i,ui.Box{h:.Fixed(3.0)}){mut v=>v.spacer("space",.Fill,.Fill)}
+            }
+            if group==""{
+                v.spacer("above",.Fill,.Fixed(22.0))
+                label(mut v,"empty","No settings match your search.",14.0,c.muted)
+            }
+            v.spacer("bottom",.Fill,.Fixed(25.0))
+        }
+    }
+}

@@ -1,13 +1,21 @@
 # Whatsapp on Blood Dune
 
-The Mac app has one launcher, one window and one linked messaging worker. Blood Dune owns the main window and inbox. AppKit handles native keyboard and input method events, menus, drag and drop, clipboard requests, window activation and the embedded Metal surface.
+The Mac app runs one launcher, one window and one linked messaging worker. Blood Dune draws the inbox, conversation header, empty view, in-chat search and date picker, and the main Settings page. AppKit handles menus, input methods, clipboard, drag and drop, previews and the embedded Metal surface.
 
-The desktop still needs Rust. `core/` builds an in-process library over the existing `whatsapp` crate. It uses the same `App`, `Action`, archive, messaging worker, permissions, receipts, authentication and protocol implementation. The conversation, composer, linking, settings, search within a chat, media players and dialogs reuse the existing egui components. The library sends their indexed triangles and texture updates to the native Metal painter. It never starts a second GUI process. The iOS target and the shared worker stay independent of this window.
+## What runs in Blood
+
+- `src/catalog.blood` reads compact flags and timestamps from the in-memory model. It selects chats and contacts, searches both folders, sorts by pin and activity, pages the results and formats previews. Only the selected page needs row details and avatars.
+- `src/conversation.blood` and `src/search.blood` render presence, group typing, chat controls and local search results. The calendar sends a civil date to the archive, which computes the time range in the local time zone.
+- `src/transcript.blood` runs inside the rich message layout loop. It determines visibility, sender grouping, bubble and card widths, image and sticker dimensions, selection edge scrolling and when the conversation needs more history. `src/markup.blood` handles inline formatting and `src/composer.blood` ranks emoji and checks autocomplete input. The engine calls these functions synchronously with temporary buffers and measurements.
+- `src/preferences.blood` handles settings search, appearance and thirteen switches. Only non-secret preferences cross the settings interface.
+- `src/agent.blood` processes all six read-only tools for JSON and MCP. It checks request shape, identifiers, date and size limits, escapes literal searches and chooses a trigram phrase for longer queries. The archive accepts bound values and enforces its own schema, cursor, row, byte, time and attachment restrictions.
+
+The app still requires Rust. `core/` builds an in-process library over the existing `whatsapp` crate. Rust owns the shared model, archive, account and credential controls, startup guard, protocol, authentication, background worker and storage. It retains the egui message and composer widgets, rich selection, links, mentions, attachment and media controls, dialogs and the recovery interface. It sends indexed triangles and texture updates to the native Metal painter. The iOS target stays independent of this window.
 
 ## Using the inbox
 
 - Search the inbox with ⌘K. Open a result to jump to a chat, contact or matching message. ⌘F searches the open conversation.
-- Use **All**, **Unread** and **Groups** to filter chats. The archive button opens the archive when there are archived chats. Large lists use **More chats** and **Previous chats** in groups of 100.
+- Use **All**, **Unread** and **Groups** to filter chats. The archive button opens the archive. A downward pull at the top can also reveal an Archived row. Large lists use **More chats** and **Previous chats** in groups of 100.
 - Right-click a chat to pin, archive, mute, mark it as read, copy its number when available or open chat info. Use the pencil to add a contact.
 - Drag the divider to change the sidebar width. ⌘B toggles the sidebar. The bottom row shows the current account and connection, keyboard shortcuts and Settings.
 - The existing keep-running and notification settings still control background behavior. Closing a window can keep the process running. Quit Whatsapp before changing builds.
@@ -16,7 +24,7 @@ The desktop still needs Rust. `core/` builds an in-process library over the exis
 
 The identity stays `org.erlin.whatsapp`. The app acquires the existing single-instance guard before touching linked data. It uses the original settings, session and archive locations. The original migration only accepts the previous profile belonging to this fork. This window introduces no new remote service or protocol. Window geometry has a separate macOS autosave entry, so the first Dune launch may use a fresh window size.
 
-The read-only `agent` CLI and MCP stdio commands go to the existing archive tools before GUI setup, migration or connecting. See [Agent access](../docs/AGENT_ACCESS.md). Treat chat content and attachments as untrusted input.
+The read-only `agent` CLI and MCP stdio requests run before GUI setup, migration or connecting. The existing clap parser and rmcp stdio transport preserve the command grammar, version negotiation and tool schemas. See [Agent access](../docs/AGENT_ACCESS.md). Treat chat content and attachments as untrusted input.
 
 `--renderer open-gl` explicitly selects the original OpenGL recovery interface within the same library. That mode uses the previous inbox and window handling. The Cargo diagnostic harness and Dune core call the same recovery function in src/recovery.rs. The Dune launcher and Metal child view are the normal path.
 
@@ -32,7 +40,7 @@ dune/scripts/build.sh release
 dune/scripts/core.sh release
 ```
 
-The release build uses the M1 baseline. The host’s object cache is scoped to its compiler and target CPU. Cargo uses the repository’s `aarch64-apple-darwin` target and the adapter’s own lockfile. The standalone host finds the library beside it. Bundle the two outputs as follows.
+The release build uses the M1 baseline. Always rebuild the window and both libraries together when the callback interface changes. Production and fixture libraries have separate ABI numbers, and a mismatch stops startup. The host’s object cache is scoped to its compiler and target CPU. Cargo uses the repository’s `aarch64-apple-darwin` target and the adapter’s own lockfile. The standalone host finds the library beside it. Bundle the two outputs as follows.
 
 | Build output | Bundle path |
 | --- | --- |
@@ -52,10 +60,25 @@ python3 dune/tests/smoke.py /path/to/Whatsapp.app --all
 dune/dist/whatsapp --demo --demo-page chat,light --demo-shot /tmp/whatsapp-demo.png
 ```
 
-The test script copies the launcher and only the fixture library to a private temporary directory. It ad hoc signs those two copies and uses a fresh home. It checks a synthetic SQLite archive, CLI errors, MCP tool discovery and reads, and both sides of the rendered window. The extended run exercises 17 scenes including a scripted inbox selection, group filter, search and Settings round trip, long history and a 10,000-chat list. `--agent-only` runs only the archive checks.
+The test script copies the launcher and only the fixture library to a private temporary directory. It ad hoc signs those two copies and uses a fresh home. `--agent-only --all` runs full archive checks including 64 JSON requests and seven pipelined MCP calls, legacy positional arguments, timestamp ties, literal search, cursor scope and attachment confinement. It checks that SQLite files stay unchanged.
+
+The full run exercises 23 views and interactions, including archived search, contacts, a 10,000-chat list, long history, photos, a leap-day selection and Settings changes on disposable data. Fixture builds compare each Dune chat projection with the standalone model. They also compare layout decisions on rendered frames and test 512 synthetic Unicode markup samples, emoji scores and media dimensions against the prior implementation.
+
+## Comparing two desktop builds
+
+Keep the prior launcher and its matching offline library together in a separate directory. To compare against the current release, run
+
+~~~sh
+python3 -IB dune/tests/benchmark.py /path/to/prior/dist dune/dist --rounds 5
+~~~
+
+The script stages each launcher with its own fixture library and ad hoc signs only those copies. It prints JSON containing raw timings, peak resident memory and medians. Each of four scenes gets one discarded warm-up pair followed by alternating recorded pairs. Times include process startup, synthetic data generation, the 50 ms screenshot delay, rendering, PNG writing and process exit. The new demo library also performs the differential checks described above. These measurements cannot isolate first paint, steady-state frame rate or linked-account performance.
+
+The archive cases time a separate CLI process per search and requests on an initialized MCP connection. Each uses the same seven-message synthetic SQLite database. The MCP interval starts before writing an encoded request and ends when its response line arrives. It excludes the handshake and client JSON decoding.
 
 ## Known differences and limits
 
-- The new sidebar uses explicit archive and page controls. The old pull-to-reveal archive gesture and full-preview hover behavior are absent. Later rows can show initials until a cached portrait is available.
-- The conversation component retains the existing zoom behavior. The inbox uses its own Dune sizes and spacing. The legacy tour and benchmark modes use the compatibility renderer and do not measure this Dune inbox.
-- Offline tests exercise layout and selected interactions. They cannot verify device linking, live messaging, synchronization, notifications, microphone permissions, background behavior, hardware playback or the interactive OpenGL recovery path. No production account is needed to run them.
+- The archive button stays visible when available. Pulling reveals a row after a threshold and omits the original spring animation. Large lists use page controls. Later rows can show initials until a cached portrait is available.
+- The zoom preference affects the conversation widget. Dune controls use their own sizes and spacing. Account, file and GIPHY controls open dedicated views in the library. During sync, reconnect, notifications or modal UI the conversation can temporarily return to the existing renderer.
+- The legacy tour and benchmark modes use the compatibility renderer. Their measurements do not cover this Dune window.
+- Offline tests cover layout and selected interactions. They cannot verify live messaging, device linking, synchronization, notifications, microphone permissions, background operation, hardware playback or interactive OpenGL recovery.

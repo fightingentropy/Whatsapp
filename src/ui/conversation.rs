@@ -20,6 +20,7 @@ use crate::theme::{self, Icon, Palette};
 
 use super::widgets;
 
+pub mod host;
 pub mod rows;
 
 /// Maximum automatic attachment download size.
@@ -29,6 +30,15 @@ const SENDER_AVATAR: f32 = 28.0;
 const BODY_SIZE: f32 = 14.5;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    body(app, ui, host::Layout::default());
+}
+
+/// The host draws the conversation title, presence and search rail.
+pub(super) fn embedded(app: &mut App, ui: &mut egui::Ui, layout: host::ConversationLayout) {
+    body(app, ui, host::Layout(Some(layout)));
+}
+
+fn body(app: &mut App, ui: &mut egui::Ui, layout: host::Layout) {
     let Some(chat) = app.current_chat().cloned() else {
         super::standalone_header(app, ui);
         if theme::macos_chrome(ui.ctx()) {
@@ -37,12 +47,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         empty(app, ui);
         return;
     };
-    header(app, ui, &chat);
+    if layout.0.is_none() {
+        header(app, ui, &chat);
+    }
     if theme::macos_chrome(ui.ctx()) {
         super::banner(app, ui);
     }
-    composer(app, ui, &chat);
-    messages(app, ui, &chat);
+    composer(app, ui, &chat, layout);
+    messages(app, ui, &chat, layout);
 }
 
 fn empty(app: &mut App, ui: &mut egui::Ui) {
@@ -416,7 +428,7 @@ fn emoji_suggestion(emoji: &'static emojis::Emoji) -> EmojiSuggestion {
     }
 }
 
-fn emoji_candidates(app: &App, query: &str) -> Vec<EmojiSuggestion> {
+fn emoji_candidates(app: &App, query: &str, layout: host::Layout) -> Vec<EmojiSuggestion> {
     const LIMIT: usize = 6;
     let query = query.to_lowercase();
     let mut seen = HashSet::new();
@@ -438,7 +450,9 @@ fn emoji_candidates(app: &App, query: &str) -> Vec<EmojiSuggestion> {
         .enumerate()
         .filter(|(_, emoji)| emoji.skin_tone().is_none())
         .filter_map(|(order, emoji)| {
-            emoji_match_score(emoji, &query).map(|score| (score, order, emoji))
+            layout
+                .emoji(emoji, &query)
+                .map(|score| (score, order, emoji))
         })
         .collect();
     found.sort_by_key(|(score, order, _)| (*score, *order));
@@ -475,17 +489,17 @@ fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
 
 /// Slack-style emoji suggestions above the composer. The composer keeps
 /// focus, so ordinary typing continues refining the query.
-fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
+fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id, layout: host::Layout) {
     let cursor = egui::TextEdit::load_state(ui.ctx(), field)
         .and_then(|state| state.cursor.char_range())
         .map(|range| range.primary.index.0)
         .unwrap_or_else(|| app.composer.chars().count());
-    let Some((end, query)) = active_emoji(&app.composer, app.emoji_start, cursor) else {
+    let Some((end, query)) = layout.completion(&app.composer, app.emoji_start, cursor, true) else {
         app.emoji_start = None;
         return;
     };
     let start = app.emoji_start.expect("checked above");
-    let candidates = emoji_candidates(app, query);
+    let candidates = emoji_candidates(app, query, layout);
     if candidates.is_empty() {
         return;
     }
@@ -588,12 +602,19 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
 }
 
 /// Group-member suggestions above the composer.
-fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id) {
+fn mention_picker(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    chat: &Chat,
+    field: egui::Id,
+    layout: host::Layout,
+) {
     let cursor = egui::TextEdit::load_state(ui.ctx(), field)
         .and_then(|state| state.cursor.char_range())
         .map(|range| range.primary.index.0)
         .unwrap_or_else(|| app.composer.chars().count());
-    let Some((end, query)) = active_mention(&app.composer, app.mention_start, cursor) else {
+    let Some((end, query)) = layout.completion(&app.composer, app.mention_start, cursor, false)
+    else {
         app.mention_start = None;
         return;
     };
@@ -710,7 +731,7 @@ fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id
     }
 }
 
-fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
+fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout) {
     let palette = app.palette;
     egui::Panel::bottom("composer")
         .show_separator_line(false)
@@ -771,8 +792,8 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
                 recording_strip(app, ui);
                 return;
             }
-            emoji_suggestions(app, ui, id);
-            mention_picker(app, ui, chat, id);
+            emoji_suggestions(app, ui, id,layout);
+            mention_picker(app, ui, chat, id,layout);
             // `consume_key(NONE, Enter)` also matches Shift+Enter. Check the
             // event modifiers directly. An active suggestion list consumes
             // plain Enter first when it has a selection.
@@ -966,12 +987,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
                                     .map(|range| range.primary.index.0)
                                     .unwrap_or_else(|| app.composer.chars().count());
                                 if app.emoji_start.is_some()
-                                    && active_emoji(&app.composer, app.emoji_start, cursor).is_none()
+                                    && layout.completion(&app.composer,app.emoji_start,cursor,true).is_none()
                                 {
                                     app.emoji_start = None;
                                 }
                                 if app.mention_start.is_some()
-                                    && active_mention(&app.composer, app.mention_start, cursor)
+                                    && layout.completion(&app.composer,app.mention_start,cursor,false)
                                         .is_none()
                                 {
                                     app.mention_start = None;
@@ -1132,6 +1153,7 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
 
 /// App data needed while drawing a checked-out conversation.
 struct View<'a> {
+    layout: host::Layout,
     palette: Palette,
     chat: &'a Chat,
     me: Option<&'a str>,
@@ -1157,7 +1179,7 @@ struct View<'a> {
     selection: &'a std::cell::RefCell<Option<rows::Selection>>,
 }
 
-fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
+fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout) {
     let palette = app.palette;
     // Check out the conversation while drawing rows and collecting actions.
     let mut conversation = app.conversations.remove(&chat.id).unwrap_or_default();
@@ -1185,6 +1207,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
     let mention_names = |id: &str| app.mention_name(id);
     let view = View {
+        layout,
         palette,
         chat,
         me: app.me.as_deref(),
@@ -1273,7 +1296,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
             let selecting = selecting || held_inside;
             if held_inside && let Some(pointer) = ui.input(|input| input.pointer.latest_pos()) {
                 let dt = ui.input(|input| input.stable_dt);
-                let delta = edge_scroll_step(pointer.y, viewport.top(), viewport.bottom(), dt);
+                let delta = layout.edge(pointer.y,viewport,dt);
                 if delta != 0.0 {
                     if delta < 0.0 {
                         edge_scrolled_up = true;
@@ -1322,20 +1345,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
                         }
                         // Lay a downloaded photo out a viewport ahead, so one
                         // that `photo_memory` dropped is decoded before it shows.
-                        let margin = match &message.content {
-                            Content::Image { media, .. } if media.path.is_some() => {
-                                viewport.height().max(200.0)
-                            }
-                            _ => 100.0,
-                        };
-                        let offscreen = !full_layout
-                            && view.anchor != Some(message.id.as_str())
-                            && cached.is_some_and(|height| {
-                                top + height < viewport.top() - margin
-                                    || top > viewport.bottom() + margin
-                            });
-                        let skip =
-                            offscreen && (!selecting || heights.selection(&message.id).is_some());
+                        let skip=!layout.visible(host::Row{
+                            top,height:cached,viewport,full:full_layout,
+                            anchor:view.anchor==Some(message.id.as_str()),
+                            photo:matches!(&message.content,Content::Image{media,..} if media.path.is_some()),
+                            selecting,selection:selecting&&heights.selection(&message.id).is_some(),
+                        });
                         if skip {
                             if heights.mark_skipped(&message.id) {
                                 ui.ctx().data_mut(|data| {
@@ -1378,15 +1393,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
                                         });
                                         ui.add_space(4.0);
                                     }
-                                    let show_sender = (chat.is_group() || app_pictures)
-                                        && !message.from_me
-                                        && (new_day
-                                            || previous.is_none_or(|previous| {
-                                                previous.sender != message.sender
-                                                    || previous.from_me
-                                            }));
+                                    let parts=layout.bubble(ui.available_width(),chat.is_group(),app_pictures,new_day,message,previous);
                                     if let Some(response) =
-                                        bubble(ui, &view, message, show_sender, &mut actions)
+                                        bubble(ui, &view, message, parts, &mut actions)
                                         && view.anchor == Some(message.id.as_str())
                                     {
                                         response.scroll_to_me(Some(Align::Center));
@@ -1477,12 +1486,14 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
             output.state.offset.y,
         )
     });
-    let at_bottom =
-        output.state.offset.y + output.inner_rect.height() >= output.content_size.y - 24.0;
-    let complete = conversation.complete;
+    let (at_bottom, need_more) = layout.history(
+        output.state.offset.y,
+        output.inner_rect.height(),
+        output.content_size.y,
+        &conversation,
+    );
     let loading = conversation.loading_older;
     let fetching = conversation.fetching_phone;
-    let exhausted = conversation.phone_exhausted;
     // The reader left the old top while the phone was loading: keep their
     // place when the answer arrives instead of centring the old top again.
     if fetching
@@ -1528,9 +1539,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     }
     // At the top, load more from the archive and then the phone. Short chats
     // request more immediately.
-    let fits = output.content_size.y <= output.inner_rect.height() + 1.0;
-    let near_top = output.state.offset.y < 80.0;
-    if (near_top || fits) && ((!complete && !loading) || (complete && !fetching && !exhausted)) {
+    if need_more {
         actions.push(Action::LoadOlder(chat.id.clone()));
     }
     if !video_visible.get()
@@ -1699,17 +1708,13 @@ fn bubble(
     ui: &mut egui::Ui,
     view: &View<'_>,
     message: &Message,
-    show_sender: bool,
+    parts: host::Bubble,
     actions: &mut Vec<Action>,
 ) -> Option<egui::Response> {
     let own = message.from_me;
-    let with_avatar = !own && (view.chat.is_group() || view.pictures);
-    let max_width = (ui.available_width() * 0.72).min(560.0)
-        - if with_avatar {
-            SENDER_AVATAR + 8.0
-        } else {
-            0.0
-        };
+    let with_avatar = parts.avatar;
+    let show_sender = parts.sender;
+    let max_width = parts.width;
     let mut response = None;
     ui.with_layout(
         Layout::top_down(if own { Align::Max } else { Align::Min }),
@@ -1744,7 +1749,7 @@ fn bubble(
                             ui,
                             view,
                             message,
-                            show_sender,
+                            parts.label,
                             max_width,
                             actions,
                         ));
@@ -1755,7 +1760,7 @@ fn bubble(
                     ui,
                     view,
                     message,
-                    show_sender,
+                    parts.label,
                     max_width,
                     actions,
                 ));
@@ -1980,7 +1985,7 @@ fn bubble_frame(
         .show(ui, |ui| {
             ui.set_max_width(max_width);
             ui.spacing_mut().item_spacing.y = 4.0;
-            if show_sender && view.chat.is_group() {
+            if show_sender {
                 let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
                 let response = widgets::rich_text(
                     ui,
@@ -2097,8 +2102,8 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
             _ => false,
         };
     card.then(|| {
-        let floor = CARD_WIDTH.min(cap);
-        natural_text_width(ui, view, message, cap).map_or(floor, |width| width.clamp(floor, cap))
+        view.layout
+            .card(cap, natural_text_width(ui, view, message, cap))
     })
 }
 
@@ -3236,7 +3241,8 @@ fn picture(
             .ctx()
             .data(|data| data.get_temp::<Vec2>(decoded_size_id(path)));
         let predicted =
-            predicted_picture_size(remembered, media, sticker.is_some(), max_width, max_height);
+            view.layout
+                .predicted(remembered, media, sticker.is_some(), max_width, max_height);
         // Rows without a settled height are laid out even far offscreen (on
         // open, paging and invalidation). Reserve their known size there
         // rather than decoding and uploading the full picture; the row is laid
@@ -3258,7 +3264,7 @@ fn picture(
         let playing = animated.then(|| animation::frame(ui.ctx(), path));
         if let Some(animation::Frame::Ready(texture)) = &playing {
             let size = texture.size_vec2();
-            let size = fit_sticker(size.x, size.y);
+            let size = view.layout.texture(size, true, max_width, max_height);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             if ui.is_rect_visible(rect) {
                 ui.painter().image(
@@ -3295,7 +3301,9 @@ fn picture(
                 {
                     crate::photo_memory::drawn(ui.ctx(), path, uri, texture.size);
                 }
-                let size = fit_texture(texture.size, sticker.is_some(), max_width, max_height);
+                let size =
+                    view.layout
+                        .texture(texture.size, sticker.is_some(), max_width, max_height);
                 let response = ui.add(
                     image
                         .fit_to_exact_size(size)
@@ -3328,7 +3336,7 @@ fn picture(
                     if sticker.is_some() {
                         Vec2::splat(STICKER_SIDE)
                     } else {
-                        frame_size(media, None, max_width)
+                        view.layout.frame(media, None, max_width)
                     }
                 });
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -3345,7 +3353,7 @@ fn picture(
                 let size = if sticker.is_some() {
                     Vec2::splat(STICKER_SIDE)
                 } else {
-                    frame_size(media, None, max_width)
+                    view.layout.frame(media, None, max_width)
                 };
                 let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                 if ui.is_rect_visible(rect) {
@@ -3366,7 +3374,7 @@ fn picture(
             }
         };
     }
-    let size = frame_size(media, None, max_width);
+    let size = view.layout.frame(media, None, max_width);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let thumbnail = message
@@ -3485,7 +3493,9 @@ fn video(
         return width;
     };
     let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, thumbnail);
-    let size = frame_size(media, Some((16, 9)), width.min(PICTURE_WIDTH));
+    let size = view
+        .layout
+        .frame(media, Some((16, 9)), width.min(PICTURE_WIDTH));
     // Play downloaded GIFs in place; keep a poster for other videos.
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let playing = match (&media.path, gif && ui.is_rect_visible(rect)) {
@@ -3596,7 +3606,9 @@ fn inline_video(
     actions: &mut Vec<Action>,
 ) -> f32 {
     let palette = view.palette;
-    let size = frame_size(media, Some((16, 9)), width.min(PICTURE_WIDTH));
+    let size = view
+        .layout
+        .frame(media, Some((16, 9)), width.min(PICTURE_WIDTH));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let active = view.video.for_message(&message.chat, &message.id);
     let playing = active.is_some_and(crate::video::Playback::is_playing);

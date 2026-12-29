@@ -4,6 +4,10 @@ extern service Host {
     fn cmd(op:[u8],key:[u8],value:[u8],index:u64) -> u64 = "desk_cmd"
     fn text(name:[u8],i:u64,mut out:[u8]) -> u64 = "desk_text"
     fn val(name:[u8],i:u64) -> u64 = "desk_val"
+    fn index(mut words:[u64]) -> u64 = "desk_index"
+    fn lookup(field:u64,i:u64,mut out:[u8]) -> u64 = "desk_lookup"
+    fn surface(mode:u64,header:u64,rail:u64) = "desk_surface"
+    fn project(words:[u64]) = "desk_project"
     fn avatar(index:u64,mut out:[u8]) -> u64 = "desk_avatar"
 }
 
@@ -35,13 +39,18 @@ struct Row {
 }
 struct State {
     id:str="",name:str="",account:str="",rows:Vec<Row> = []
+    page:Conversation=Conversation{},prefs:Preferences=Preferences{},viewport:f32=1180.0
     dark:bool=true,linked:bool=false,connected:bool=false,settings:bool=false,side:bool=true,blocked:bool=false
     width:f32=320.0,archived:bool=false,archives:u64=0,more:u64=0,previous:bool=false
-    query:str="",cursor:u64=0,filter:str="",status:str="Starting",ready:bool=false
+    query:str="",offset:u64=0,cursor:u64=0,filter:str="",status:str="Starting",ready:bool=false
+    rail_focus:bool=false,pending_find:bool=false,
+    hover_id:str="",hover_no:u64=0,pull:f32=0.0,reveal:bool=false,wheel:u64=0,
     host:u64=0,shot:str="",scene:str="",delay:u64=0
 }
 enum Msg {
-    Tick, Search(str), Select(u64), Action(str), Menu(str), Filter(str), Resize(f32), Find, Move(bool), Escape
+    Hover(str), Preview(str,u64), Pull(f32,bool),
+    Pref(str,str), Panel(str), SettingsQuery(str), FindSettings,
+    Tick, Query(str), Choose(str), Calendar, Month(bool), Day(u64), Rail(f32), FocusSearch, Search(str), Select(u64), Action(str), Menu(str), Filter(str), Resize(f32), Find, Move(bool), Escape
 }
 
 fn inbox(mut s:State) needs {Host,ui.WindowHost}{
@@ -49,7 +58,7 @@ fn inbox(mut s:State) needs {Host,ui.WindowHost}{
     provide {std.mem.Arena}{
         let buf:[u8]=std.slice.new<u8>(16384,0u8)
         for i in 0..number("count"){
-            next.push(Row{id:field("id",i,mut buf),name:field("name",i,mut buf),line:field("line",i,mut buf),
+            next.push(Row{id:field("id",i,mut buf),name:field("name",i,mut buf),line:preview(i,mut buf),
                 initial:field("initial",i,mut buf),kind:field("kind",i,mut buf),message:field("message",i,mut buf),
                 stamp:field("stamp",i,mut buf),portrait:field("avatar",i,mut buf),
                 pinned:yes("pinned",i),unread:number("unread",i),draft:yes("draft",i),hue:number("hue",i),
@@ -70,33 +79,49 @@ fn inbox(mut s:State) needs {Host,ui.WindowHost}{
             }
         }
     }
+    if s.hover_id!=""{
+        s.hover_id=""
+        act("tip")
+    }
     s.rows=move next
     s.side=yes("side")
     s.blocked=yes("blocked")
     s.width=call("size").to_f32()
     s.id=text("id")
     s.status=text("status")
-    s.filter=text("filter")
     s.name=text("self")
     s.account=text("account")
     s.connected=yes("connected")
     s.archived=yes("archived")
-    s.archives=number("archives")
-    s.more=number("more")
-    s.previous=yes("previous")
     s.settings=yes("settings")
     s.linked=yes("linked")
+    sync_preferences(mut s)
+    sync_page(mut s)
     s.ready=true
     if s.cursor>=s.rows.len(){s.cursor=0}
     let dark=yes("dark")
     if dark!=s.dark{s.dark=dark;let _=ui.WindowHost.set_theme(s.host,if dark{0u64}else{1u64})}
 }
 fn receive(mut s:State,mut cmds:ui.Cmds<Msg>) needs {Host,ui.WindowHost}{
+    if call("catalog")!=0{project(mut s)}
     while call("poll")!=0{
         let kind=text("kind")
-        if kind=="inbox"{inbox(mut s)}
+        if kind=="inbox"{
+            let was=s.page.find.id.clone()
+            inbox(mut s)
+            if s.pending_find&&s.side&&s.width>0.0{cmds.send(.Find)}
+            else if s.page.mode==1&&s.page.find.id!=""&&s.page.find.id!=was{cmds.send(.FocusSearch)}
+        }
         else if kind=="quit"{cmds.quit()}
-        else if kind=="size"{s.width=number("width").to_f32()}
+        else if kind=="preview"{
+            if !s.blocked&&s.hover_id!=""&&s.hover_id==text("id"){
+                let full=text("text")
+                let sender=text("sender")
+                if sender!=""{act("tip","","${sender}: ${full}")}else{act("tip","",full)}
+            }
+        }
+        else if kind=="findPreferences"{cmds.send(.FindSettings)}
+        else if kind=="size"{s.viewport=call("viewport").to_f32();s.width=number("width").to_f32();s.page.rail=number("rail").to_f32()}
         else if kind=="find"{cmds.send(.Find)}
     }
 }

@@ -8,19 +8,103 @@ fn on(mut s:State,move msg:Msg,move cmds:ui.Cmds<Msg>)->ui.Cmds<Msg> needs{Host,
             cmds.after(std.time.millis(if active==0{260i64}else if s.query!=""{35i64}else{85i64}),.Tick)
         }
         .Action(name)=>{
-            if name=="folder"{s.query="";s.cursor=0}
-            if name=="profile"{act("settings")}else{act(name)}
+            if name=="folder"&&!s.blocked{s.reveal=false;s.pull=0.0;s.query="";s.cursor=0;s.offset=0;s.filter=""}
+            if (name=="previous"||name=="next"){
+                if !s.blocked{
+                    if name=="previous"&&s.offset>=PAGE_SIZE{s.offset-=PAGE_SIZE}
+                    if name=="next"&&s.more>0{s.offset+=PAGE_SIZE}
+                    s.cursor=0
+                    project(mut s)
+                    receive(mut s,mut cmds)
+                }
+            }else if name=="info"{act("info",s.id)}
+            else if name=="chatFind"&&s.page.find.id!=""{cmds.send(.FocusSearch)}
+            else if name=="closeFind"{act("closeFind");act("focus")}
+            else if name=="profile"{act("settings")}else{act(name)}
+        }
+        .Hover(id)=>{
+            if id!=s.hover_id{
+                s.hover_no+=1
+                s.hover_id=move id
+                act("tip")
+                if s.hover_id!=""&&!s.blocked{
+                    cmds.after(std.time.millis(550),.Preview(s.hover_id.clone(),s.hover_no))
+                }
+            }
+        }
+        .Preview(id,epoch)=>{
+            if id==s.hover_id&&epoch==s.hover_no&&!s.blocked{act("preview",id)}
+        }
+        .Pull(delta,drag)=>{
+            if !s.blocked&&!s.archived&&s.query==""&&s.offset==0&&s.archives>0{
+                let now=call("clock")
+                if drag||now>s.wheel+200{s.pull=0.0}
+                s.wheel=now
+                s.pull=std.num.max(0.0,s.pull+delta)
+                if s.pull>=37.0{s.reveal=true;s.pull=0.0}
+                if delta<0.0{s.reveal=false;s.pull=0.0}
+            }
         }
         .Menu(id)=>act("menu",id)
-        .Filter(kind)=>{s.cursor=0;act("filter",kind)}
+        .Filter(kind)=>{
+            if !s.blocked{
+                s.cursor=0
+                s.offset=0
+                s.reveal=false
+                s.filter=move kind
+                project(mut s)
+                receive(mut s,mut cmds)
+            }
+        }
         .Resize(dx)=>act("width","","",std.num.max(280.0,s.width+dx).to_u64())
         .Search(query)=>{
-            s.query=move query
-            s.cursor=0
-            act("search","",s.query)
+            if !s.blocked{
+                s.reveal=false
+                s.pull=0.0
+                s.rail_focus=false
+                s.query=move query
+                s.cursor=0
+                s.offset=0
+                s.filter=""
+                act("search","",s.query)
+            }
+        }
+        .Pref(key,value)=>act("preference",key,value)
+        .Panel(section)=>act("details",section)
+        .FindSettings=>{
+            act("field")
+            cmds.focus(ui.key("workspace").child("settings").child("search").child("query"))
+        }
+        .SettingsQuery(q)=>{
+            s.prefs.query=move q
+            act("settingsQuery","",s.prefs.query)
+        }
+        .FocusSearch=>{
+            s.rail_focus=true
+            act("field")
+            cmds.focus(ui.key("workspace").child("find").child("input").child("text"))
+        }
+        .Rail(dx)=>{
+            s.page.preferred=std.num.max(240.0,std.num.min(420.0,s.page.rail-dx))
+            layout(mut s)
+        }
+        .Query(query)=>{
+            if !s.blocked{
+                s.rail_focus=true
+                s.page.find.query=move query
+                act("findText",s.page.find.id,s.page.find.query)
+            }
+        }
+        .Choose(id)=>act("findHit",s.page.find.id,id)
+        .Calendar=>{s.page.find.calendar=!s.page.find.calendar}
+        .Month(forward)=>{s.page.find.month=shift_month(s.page.find.month,forward)}
+        .Day(date)=>{
+            s.page.find.calendar=false
+            act("findDay",s.page.find.id,"",date)
         }
         .Move(down)=>{
-            if down&&s.cursor+1<s.rows.len(){s.cursor+=1}
+            if s.rail_focus&&s.page.find.id!=""{act("findStep",s.page.find.id,"",if down{1u64}else{0u64})}
+            else if down&&s.cursor+1<s.rows.len(){s.cursor+=1}
             else if !down&&s.cursor>0{s.cursor-=1}
         }
         .Select(index)=>{
@@ -32,12 +116,22 @@ fn on(mut s:State,move msg:Msg,move cmds:ui.Cmds<Msg>)->ui.Cmds<Msg> needs{Host,
             }
         }
         .Find=>{
-            if !s.side{act("sidebar")}
-            act("field")
-            cmds.focus(ui.key("workspace").child("inbox").child("search").child("query"))
+            s.rail_focus=false
+            if !s.side||s.width<1.0{
+                s.pending_find=true
+                if s.page.find.id!=""{act("closeFind")}
+                if !s.side{act("sidebar")}
+            }else{
+                s.pending_find=false
+                act("field")
+                cmds.focus(ui.key("workspace").child("inbox").child("search").child("query"))
+            }
         }
         .Escape=>{
-            if s.query!=""{cmds.send(.Search(""))}
+            if s.page.find.calendar{s.page.find.calendar=false}
+            else if s.rail_focus&&s.page.find.id!=""{cmds.send(.Action("closeFind"))}
+            else if s.settings{cmds.send(.Action("chats"))}
+            else if s.query!=""{cmds.send(.Search(""))}
             else if s.archived{cmds.send(.Action("folder"))}
             else{act("compose")}
         }
@@ -49,62 +143,26 @@ fn draw(s:State,mut v:ui.View<Msg>){
     let cmd=ui.Mods{cmd:true}
     v.key(.Char{ch:107u32},cmd,.Find)
     v.key(.Char{ch:102u32},ui.Mods{cmd:true,shift:true},.Find)
-    v.key(.Char{ch:102u32},cmd,.Action("chatFind"))
+    if s.settings{v.key(.Char{ch:102u32},cmd,.FindSettings)}
+    else{v.key(.Char{ch:102u32},cmd,.Action("chatFind"))}
     v.key(.Char{ch:44u32},cmd,.Action("settings"))
     v.key(.Char{ch:98u32},cmd,.Action("sidebar"))
     v.key(.Char{ch:119u32},cmd,.Action("close"))
     v.key(.Escape,ui.Mods{},.Escape)
     v.key(.Down,ui.Mods{},.Move(true))
     v.key(.Up,ui.Mods{},.Move(false))
-    v.key(.Enter,ui.Mods{},.Select(s.cursor))
+    if s.rail_focus&&s.page.find.id!=""{v.key(.Enter,ui.Mods{},.Move(true))}
+    else{v.key(.Enter,ui.Mods{},.Select(s.cursor))}
+    v.key(.Char{ch:47u32},cmd,.Action("shortcuts"))
     v.row("workspace",ui.Box{h:.Fill,style:fill(mut v,c.base)}){mut v=>
         if s.side&&s.width>0.0{sidebar(s,mut v,c)}
-        v.spacer("conversation",.Fill,.Fill)
+        conversation(s,mut v,c)
     }
-}
-fn capture(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->u8 needs{Host,ui.WindowHost,std.sys.Stdio}{
-    w.prefer(.Instant)
-    let start=call("clock")
-    let steps=0u64
-    let stage=0u64
-    loop{
-        act("service")
-        let cmds=ui.Cmds.new<Msg>()
-        receive(mut s,mut cmds)
-        if s.ready&&s.scene=="dune-flow"{
-            if stage==0{
-                if s.rows.len()<2{return 4u8}
-                ui.dispatch_with(mut w,mut s,.Select(1),draw,|mut a,move b,move c|on(mut a,move b,move c))
-            }else if stage==1{
-                if s.id!=s.rows[1].id{return 5u8}
-                ui.dispatch_with(mut w,mut s,.Filter("groups"),draw,|mut a,move b,move c|on(mut a,move b,move c))
-            }else if stage==2{
-                if s.filter!="groups"||s.rows.is_empty(){return 6u8}
-                ui.dispatch_with(mut w,mut s,.Search("Berlin"),draw,|mut a,move b,move c|on(mut a,move b,move c))
-            }else if stage==3{
-                if s.query!="Berlin"||s.rows.is_empty(){return 7u8}
-                ui.dispatch_with(mut w,mut s,.Action("settings"),draw,|mut a,move b,move c|on(mut a,move b,move c))
-            }else if stage==4{
-                if !s.settings{return 8u8}
-                ui.dispatch_with(mut w,mut s,.Action("chats"),draw,|mut a,move b,move c|on(mut a,move b,move c))
-            }else if s.settings{return 9u8}
-            stage+=1
-            if stage<6{continue}
-        }
-        let elapsed=call("clock")-start
-        steps+=1
-        if s.ready&&steps>3&&elapsed>s.delay{break}
-        if elapsed>35000{return 1u8}
-    }
-    w.invalidate()
-    let frame=w.step_host_with(s,mut sh,draw)
-    let _=sh.flush_offscreen(w.slab.v.decl.bytes.view_of(),frame,false)
-    if !sh.screenshot(s.shot)||call("capture")==0{return 1u8}
-    0u8
 }
 pub fn main()->u8{
-    provide{Host,ui.WindowHost,std.sys.SystemStdio}{
+    provide{Host,Archive,ui.WindowHost,std.sys.SystemStdio}{
         let result=call("prepare")
+        if result==254{return agent()}
         if result!=255{return result.to_u8()}
         let s=State{shot:text("shot"),scene:text("scene"),delay:number("delay")}
         let width=number("width").to_f32()

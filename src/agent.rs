@@ -4,6 +4,7 @@
 //! those can migrate storage, connect to WhatsApp and change read receipts.
 
 mod content;
+pub mod desktop;
 mod store;
 
 use std::{path::PathBuf, sync::Arc};
@@ -65,26 +66,7 @@ pub fn run_cli(command: CliCommand) -> anyhow::Result<()> {
         .as_deref()
         .map_or_else(AppDirs::discover, AppDirs::under);
     if matches!(args.command, AgentCommand::Mcp) {
-        let result = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()?
-            .block_on(async {
-                Server {
-                    dirs,
-                    gate: Arc::new(tokio::sync::Semaphore::new(1)),
-                }
-                .serve(rmcp::transport::stdio())
-                .await?
-                .waiting()
-                .await?;
-                anyhow::Ok(())
-            });
-        // Errors may contain request payloads; never print them to logs/stderr.
-        if result.is_err() {
-            eprintln!("Whatsapp agent transport closed with an error.");
-        }
-        return result;
+        return serve(dirs, None);
     }
     let result = match args.command {
         AgentCommand::Tools => Ok(json!({"instructions": INSTRUCTIONS, "tools": tools()})),
@@ -109,6 +91,30 @@ pub fn run_cli(command: CliCommand) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn serve(dirs: AppDirs, route: Option<desktop::Route>) -> anyhow::Result<()> {
+    let result = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(async {
+            Server {
+                dirs,
+                route,
+                gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            }
+            .serve(rmcp::transport::stdio())
+            .await?
+            .waiting()
+            .await?;
+            anyhow::Ok(())
+        });
+    // Errors may contain request payloads; never print them to logs/stderr.
+    if result.is_err() {
+        eprintln!("Whatsapp agent transport closed with an error.");
+    }
+    result
 }
 
 #[derive(Debug)]
@@ -231,6 +237,16 @@ fn identifier(value: &str) -> Result<()> {
 }
 
 fn execute(dirs: &AppDirs, tool: &str, args: Value) -> Result<Reply> {
+    read(dirs, desktop::Read::named(tool), args, None)
+}
+
+fn read(
+    dirs: &AppDirs,
+    operation: desktop::Read,
+    args: Value,
+    pattern: Option<&desktop::Pattern>,
+) -> Result<Reply> {
+    use desktop::Read;
     if serde_json::to_vec(&args)
         .map_err(|_| Failure::invalid())?
         .len()
@@ -238,26 +254,29 @@ fn execute(dirs: &AppDirs, tool: &str, args: Value) -> Result<Reply> {
     {
         return Err(Failure::invalid());
     }
-    let value = match tool {
-        "status" => {
+    let value = match operation {
+        Read::Status => {
             let _: Empty = parse(args)?;
             store::status(dirs)?
         }
-        "list_chats" => store::Store::open(dirs)?.chats(parse(args)?)?,
-        "read_messages" | "search_messages" => {
-            store::Store::open(dirs)?.messages(parse(args)?, tool == "search_messages")?
-        }
-        "get_message" => {
+        Read::Chats => store::Store::open(dirs)?.chats(parse(args)?, pattern)?,
+        Read::Messages | Read::Search => store::Store::open(dirs)?.messages(
+            parse(args)?,
+            matches!(operation, Read::Search),
+            pattern,
+        )?,
+        Read::Message => {
             let key: MessageKey = parse(args)?;
             store::Store::open(dirs)?.message(&key.chat_id, &key.message_id)?
         }
-        "read_attachment" => {
+        Read::Attachment => {
             let args: AttachmentQuery = parse(args)?;
             // Drop the SQLite reader before opening/decoding a potentially large file.
             let message = store::Store::open(dirs)?.message(&args.chat_id, &args.message_id)?;
             return content::read(dirs, &message, &args).map(envelope);
         }
-        _ => {
+        Read::Invalid => return Err(Failure::invalid()),
+        Read::Unknown => {
             return Err(Failure::new(
                 "unknown_tool",
                 "Use agent tools or MCP tools/list to discover the available read-only tools.",
@@ -343,6 +362,7 @@ fn tools() -> Vec<Tool> {
 }
 
 struct Server {
+    route: Option<desktop::Route>,
     dirs: AppDirs,
     gate: Arc<tokio::sync::Semaphore>,
 }
@@ -375,6 +395,7 @@ impl ServerHandler for Server {
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, McpError> {
         let dirs = self.dirs.clone();
+        let route = self.route.clone();
         let permit = self
             .gate
             .clone()
@@ -383,11 +404,12 @@ impl ServerHandler for Server {
             .map_err(|_| McpError::internal_error("Archive reader unavailable", None))?;
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            execute(
-                &dirs,
-                &request.name,
-                Value::Object(request.arguments.unwrap_or_default()),
-            )
+            let args = Value::Object(request.arguments.unwrap_or_default());
+            if let Some(route) = route {
+                desktop::forward(&route, &request.name, args)
+            } else {
+                execute(&dirs, &request.name, args)
+            }
         })
         .await;
         let reply = match result {

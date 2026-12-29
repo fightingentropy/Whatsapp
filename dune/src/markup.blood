@@ -1,0 +1,77 @@
+namespace whatsapp
+
+// One byte per Unicode scalar. The renderer supplies character classes only,
+// preserving Unicode boundary semantics without copying text or sender data.
+// The output mask is bold=1, italic=2, strike=4, mono=8 or delimiter=128.
+const STAR:u8=1
+const LOW_LINE:u8=2
+const TILDE:u8=4
+const TICK:u8=8
+const WORD:u8=16
+const SPACE:u8=32
+const SKIP:u8=128
+
+fn marker(c:u8)->bool{c==STAR||c==LOW_LINE||c==TILDE}
+fn closes(chars:[u8],i:u64)->bool{
+    i>0&&chars[i-1]!=SPACE&&chars[i-1]!=chars[i]&&(i+1==chars.len||chars[i+1]!=WORD)
+}
+fn opens(chars:[u8],i:u64)->bool{
+    (i==0||chars[i-1]!=WORD)&&i+1<chars.len&&chars[i+1]!=SPACE&&chars[i+1]!=chars[i]
+}
+fn triple(chars:[u8],i:u64)->bool{
+    i+2<chars.len&&chars[i]==TICK&&chars[i+1]==TICK&&chars[i+2]==TICK
+}
+fn mono_end(chars:[u8],i:u64,width:u64)->u64{
+    let j=i+width
+    while j<chars.len{
+        if chars[j]==TICK&&(width==1||triple(chars,j)){return j}
+        j+=1
+    }
+    NONE
+}
+@export("desk_inline")
+pub fn inline_pass(chars:[u8],mut style:[u8])->u64{
+    if style.len!=chars.len{return 0}
+    // Index possible closing markers once. Long malformed messages with
+    // repeated openers stay linear even when a matching closer never comes.
+    let stars=0u64
+    let italics=0u64
+    let strikes=0u64
+    for at in 0..chars.len{
+        let c=chars[at]
+        if marker(c)&&closes(chars,at){
+            if c==STAR{stars=at}
+            else if c==LOW_LINE{italics=at}
+            else{strikes=at}
+        }
+    }
+    let flags=0u8
+    let i=0u64
+    while i<chars.len{
+        let c=chars[i]
+        if c==TICK{
+            let width=if triple(chars,i){3u64}else{1u64}
+            let stop=mono_end(chars,i,width)
+            if stop!=NONE&&stop>i+width{
+                for j in i..(i+width){style[j]=SKIP}
+                for j in (i+width)..stop{style[j]=TICK}
+                for j in stop..(stop+width){style[j]=SKIP}
+                i=stop+width
+                continue
+            }
+        }
+        if marker(c){
+            let last=if c==STAR{stars}else if c==LOW_LINE{italics}else{strikes}
+            let change=if (flags&c)!=0{closes(chars,i)}else{i<last&&opens(chars,i)}
+            if change{
+                flags=flags^c
+                style[i]=SKIP
+                i+=1
+                continue
+            }
+        }
+        style[i]=flags
+        i+=1
+    }
+    chars.len
+}

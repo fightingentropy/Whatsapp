@@ -80,7 +80,11 @@ pub fn layout(
     let mut placements = Vec::new();
     let mut links = Vec::new();
     let mut characters = 0;
-    for span in parse(text, mentions) {
+    let pass = match crate::ui::hosted(ui.ctx()) {
+        crate::ui::Hosted::Conversation(layout) => Some(layout.markup),
+        _ => None,
+    };
+    for span in parse_using(text, mentions, pass) {
         let font_id = if span.mono {
             FontId::monospace(size * 0.95)
         } else if span.bold || span.mention {
@@ -193,6 +197,10 @@ pub fn plain(text: &str, mentions: &[Mention]) -> String {
 }
 
 fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
+    parse_using(text, mentions, None)
+}
+
+fn parse_using(text: &str, mentions: &[Mention], pass: Option<InlinePass>) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut in_block = false;
     let mut first = true;
@@ -245,7 +253,11 @@ fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
             });
             content = rest;
         }
-        for mut span in inline(content) {
+        let runs = match pass {
+            Some(callback) => hosted_inline(content, callback),
+            None => inline(content),
+        };
+        for mut span in runs {
             span.quote = quote;
             if span.mono {
                 spans.push(span);
@@ -255,6 +267,85 @@ fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
         }
     }
     spans
+}
+
+/// Classify a line and return a style mask per Unicode scalar. Both buffers
+/// are valid only during the callback and have exactly the same length.
+pub type InlinePass = extern "C" fn(*const u8, usize, *mut u8, usize) -> u64;
+
+fn hosted_inline(line: &str, pass: InlinePass) -> Vec<Span> {
+    if line.is_empty() {
+        return Vec::new();
+    }
+    let classes: Vec<u8> = line
+        .chars()
+        .map(|c| match c {
+            '*' => 1,
+            '_' => 2,
+            '~' => 4,
+            '`' => 8,
+            _ if c.is_alphanumeric() => 16,
+            _ if c.is_whitespace() => 32,
+            _ => 0,
+        })
+        .collect();
+    let mut styles = vec![0u8; classes.len()];
+    if pass(
+        classes.as_ptr(),
+        classes.len(),
+        styles.as_mut_ptr(),
+        styles.len(),
+    ) != styles.len() as u64
+    {
+        return inline(line);
+    }
+    let mut spans = Vec::new();
+    let mut begin = 0;
+    let mut previous = 128;
+    for ((at, _), style) in line
+        .char_indices()
+        .zip(styles)
+        .chain(std::iter::once(((line.len(), '\0'), 128)))
+    {
+        if previous == style {
+            continue;
+        }
+        if previous != 128 {
+            spans.push(Span {
+                text: line[begin..at].to_owned(),
+                bold: previous & 1 != 0,
+                italic: previous & 2 != 0,
+                strike: previous & 4 != 0,
+                mono: previous & 8 != 0,
+                ..Default::default()
+            });
+        }
+        begin = at;
+        previous = style;
+    }
+    #[cfg(feature = "demo")]
+    assert!(spans == inline(line), "Hosted message markup diverged");
+    spans
+}
+
+/// Compare the two parsers on synthetic nested, incomplete and Unicode syntax.
+#[cfg(feature = "demo")]
+pub fn verify_inline(pass: InlinePass) {
+    let tokens = [
+        "*", "_", "~", "a", "é", "猫", " ", "\t", "🦊", "AB", "`", "```", "(", ")",
+    ];
+    let mut state = 83u32;
+    for n in 0..512 {
+        let mut line = String::new();
+        for _ in 0..n % 80 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            line.push_str(tokens[(state >> 16) as usize % tokens.len()]);
+        }
+        assert!(
+            hosted_inline(&line, pass) == inline(&line),
+            "Synthetic inline layout mismatch at case {n}"
+        );
+    }
 }
 
 /// Inline markers within one line.

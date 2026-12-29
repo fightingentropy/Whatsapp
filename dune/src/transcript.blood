@@ -1,0 +1,84 @@
+namespace whatsapp
+
+// This synchronous interface runs inside the renderer's layout pass. It uses
+// only dimensions and flags. No text, message IDs or session handles cross it.
+// Keep the signatures paired with ConversationLayout in Host.h and the
+// independent fixture comparisons in ui/conversation/host.rs.
+@export("desk_row_visible")
+pub fn row_visible(top:f32,height:f32,start:f32,end:f32,flags:u32)->u32{
+    let force=(flags&1)!=0
+    let anchor=(flags&2)!=0
+    let photo=(flags&4)!=0
+    let selecting=(flags&8)!=0
+    let selection=(flags&16)!=0
+    if force||anchor||height<0.0||(selecting&&!selection){return 1u32}
+    // Prefetch pictures one viewport ahead. Preserve selectable text while
+    // dragging even when its source bubble has left the viewport.
+    let margin=if photo{std.num.max(end-start,200.0)}else{100.0}
+    if top+height<start-margin||top>end+margin{0u32}else{1u32}
+}
+@export("desk_bubble_parts")
+pub fn bubble_parts(flags:u32)->u32{
+    let group=(flags&1)!=0
+    let own=(flags&2)!=0
+    let pictures=(flags&4)!=0
+    let new_day=(flags&8)!=0
+    let sender_changed=(flags&16)!=0
+    let previous_outgoing=(flags&32)!=0
+    let avatar_column=!own&&(group||pictures)
+    let sender=avatar_column&&(new_day||sender_changed||previous_outgoing)
+    let parts=0u32
+    if avatar_column{parts=parts|1u32}
+    if sender{parts=parts|2u32}
+    if sender&&group{parts=parts|4u32}
+    parts
+}
+@export("desk_bubble_width")
+pub fn bubble_width(width:f32,parts:u32)->f32{
+    let indent=if (parts&1)!=0{36.0}else{0.0}
+    std.num.min(width*0.72,560.0)-indent
+}
+@export("desk_card_width")
+pub fn card_width(cap:f32,measured:f32)->f32{
+    let floor=std.num.min(cap,320.0)
+    std.num.min(cap,std.num.max(floor,measured))
+}
+@export("desk_edge_scroll")
+pub fn edge_scroll(pointer:f32,top:f32,bottom:f32,seconds:f32)->f32{
+    let delta=if pointer<top+36.0{-std.num.min(top+36.0-pointer,54.0)}
+        else if pointer>bottom-36.0{std.num.min(pointer-(bottom-36.0),54.0)}
+        else{0.0}
+    delta*0.3*std.num.max(0.0,std.num.min(0.05,seconds))*60.0
+}
+@export("desk_history")
+pub fn history(offset:f32,viewport:f32,height:f32,state:u32)->u32{
+    let complete=(state&1)!=0
+    let loading=(state&2)!=0
+    let fetching=(state&4)!=0
+    let exhausted=(state&8)!=0
+    let near_top=offset<80.0||height<=viewport+1.0
+    let at_bottom=offset+viewport>=height-24.0
+    let more=near_top&&if complete{!fetching&&!exhausted}else{!loading}
+    let result=if at_bottom{1u32}else{0u32}
+    if more{result=result|2u32}
+    result
+}
+
+// Reserve the same area before and after a texture becomes available. Tiny
+// images retain a readable size. Stickers always fit inside their own square.
+@export("desk_media_size")
+pub fn media_size(w:f32,h:f32,max_w:f32,max_h:f32,sticker:u32,mut out:[f32])->u64{
+    if out.len!=2{return 0}
+    let valid=w>0.0&&h>0.0
+    let width=if valid{w}else if sticker!=0{1.0}else{4.0}
+    let height=if valid{h}else if sticker!=0{1.0}else{3.0}
+    let scale=std.num.min(max_w/width,max_h/height)
+    if sticker!=0{scale=std.num.min(180.0/width,180.0/height)}
+    else{
+        scale=std.num.min(scale,1.0)
+        if width*scale<120.0{scale=std.num.min(120.0/width,max_w/width)}
+    }
+    out[0]=width*scale
+    out[1]=if sticker!=0{height*scale}else{std.num.max(90.0,height*scale)}
+    2u64
+}

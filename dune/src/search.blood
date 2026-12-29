@@ -1,0 +1,120 @@
+namespace whatsapp
+
+// The calendar chooses civil dates. The archive converts them to local
+// half-open time ranges, including transitions to and from daylight time.
+fn shift_month(value:u64,forward:bool)->u64{
+    let month=value%100
+    if forward{
+        if value==999912{return value}
+        return if month==12{value+89}else{value+1}
+    }
+    if value<=101{return value}
+    if month==1{value-89}else{value-1}
+}
+fn month_name(month:u64)->str{
+    let names:[str;12]=["January","February","March","April","May","June","July","August","September","October","November","December"]
+    if month<1||month>12{return ""}
+    names[month-1].clone()
+}
+fn days_in_month(value:u64)->u64{
+    let year=value/100
+    let month=value%100
+    if month==2{
+        let leap=year%4==0&&(year%100!=0||year%400==0)
+        return if leap{29u64}else{28u64}
+    }
+    if month==4||month==6||month==9||month==11{30u64}else{31u64}
+}
+fn monday_offset(value:u64)->u64{
+    let shifts:[u64;12]=[0,3,2,5,0,3,5,1,4,6,2,4]
+    let m=value%100
+    if m==0||m>12||value<101{return 0}
+    let y=if m<=2{value/100-1}else{value/100}
+    (y+y/4-y/100+y/400+shifts[m-1])%7
+}
+fn calendar(p:SearchPanel,mut v:ui.View<Msg>,c:Colors){
+    let first=monday_offset(p.month)
+    let last=first+days_in_month(p.month)
+    let year=p.month/100
+    let title=month_name(p.month%100)
+    let days:[str;7]=["Mo","Tu","We","Th","Fr","Sa","Su"]
+    v.col("calendar",ui.Box{gap:3.0,pad:ui.Insets.xy(4.0,6.0),style:fill(mut v,c.surface,10.0)}){mut v=>
+        v.row("month",ui.Box{h:.Fixed(33.0),align:.Center,justify:.SpaceBetween}){mut v=>
+            tool(mut v,c,"earlier","Previous month","chevron.left",.Month(false))
+            label(mut v,"month","${title} ${year}",13.0,c.ink,true)
+            tool(mut v,c,"later","Next month","chevron.right",.Month(true))
+        }
+        v.row("week",ui.Box{h:.Fixed(20.0)}){mut v=>
+            for i in 0..7{
+                v.row_at("label",i,ui.Box{align:.Center,justify:.Center}){mut v=>label(mut v,"dow",days[i],11.0,c.dim)}
+            }
+        }
+        for i in 0..((last+6)/7){
+            v.row_at("week",i,ui.Box{h:.Fixed(25.0)}){mut v=>
+                for j in 0..7{
+                    let slot=7*i+j
+                    let valid=slot>=first&&slot<last
+                    let day=if valid{slot-first+1}else{0u64}
+                    let date=p.month*100+day
+                    let selected=p.date==date
+                    v.row_at("cell",j,ui.Box{h:.Fill,align:.Center,justify:.Center,style:hover(mut v,
+                        if selected{c.good}else{c.surface},if valid{c.selection}else{c.surface})}){mut v=>
+                        if valid{label(mut v,"date","${day}",12.5,if selected{c.base}else{c.ink})}
+                    }
+                    if valid{click(mut v,"${day} ${title} ${year}",.Day(date))}
+                }
+            }
+        }
+    }
+}
+fn find_status(p:SearchPanel)->str{
+    if p.error!=""{return p.error.clone()}
+    if p.pending{return "Searching…"}
+    if p.date==0&&std.text.trim(p.query)==""{return "Search messages or choose a day."}
+    let count=p.hits.len()
+    if count==0{return "No messages found."}
+    if p.truncated{return "Newest ${count} matches · narrow your search for more"}
+    if count==1{"1 message"}else{"${count} messages"}
+}
+fn find_panel(s:State,mut v:ui.View<Msg>,c:Colors){
+    let p=s.page.find
+    v.col("railGrip",ui.Box{w:.Fixed(5.0),h:.Fill,align:.Center,style:hover(mut v,c.base,c.outline,0.0)}){mut v=>
+        v.rect("rule",ui.Box{w:.Fixed(1.0),h:.Fill,style:fill(mut v,c.outline)})
+    }
+    v.on_drag{e=>if e.kind is .End{return .Some(.Rail(e.dx))};.None}
+    v.col("find",ui.Box{w:.Fixed(s.page.rail-5.0),h:.Fill,gap:8.0,pad:ui.Insets.xy(12.0,10.0)}){mut v=>
+        v.row("header",ui.Box{h:.Fixed(36.0),align:.Center}){mut v=>
+            line(mut v,"title","Search this chat",16.0,c.ink,true)
+            tool(mut v,c,"close","Close search","xmark",.Action("closeFind"))
+        }
+        v.row("input",ui.Box{h:.Fixed(36.0),gap:5.0,pad:ui.Insets.xy(8.0,0.0),align:.Center,style:fill(mut v,c.surface,9.0)}){mut v=>
+            icon(mut v,"lens","magnifyingglass",14.0,c.muted)
+            let st=v.style(ui.Style{bg:.Some(rgb(c.surface)),color:.Some(rgb(c.ink)),font:ui.Font.sized(14.0,ui.FACE_REGULAR)})
+            v.field("text","Search messages",p.query,ui.FieldSpec{h:.Fixed(31.0),style:st},|move q| .Query(move q))
+            if p.query!=""{icon(mut v,"clear","xmark.circle.fill",14.0,c.muted);click(mut v,"Clear",.Query(""))}
+        }
+        v.row("date",ui.Box{h:.Fixed(30.0),align:.Center,gap:5.0}){mut v=>
+            let stamp=if p.date==0{"Any date"}else{"${p.date%100} ${month_name((p.date/100)%100)} ${p.date/10000}"}
+            filter_button(mut v,c,"calendar",stamp,p.date!=0||p.calendar,.Calendar)
+            if p.date!=0{tool(mut v,c,"reset","Clear date","xmark.circle",.Day(0))}
+        }
+        if p.calendar{calendar(p,mut v,c)}
+        line(mut v,"count",find_status(p),12.0,c.muted)
+        v.scroll("matches",ui.Box{h:.Fill}){mut v=>
+            if !p.pending&&p.error==""{
+                for i in 0..p.hits.len(){
+                    let hit=p.hits[i]
+                    let active=p.selected==i+1
+                    let bg=if active{c.selection}else{c.base}
+                    v.row_at("result",i,ui.Box{h:.Fixed(76.0),align:.Center,pad:ui.Insets.xy(7.0,0.0),style:hover(mut v,bg,if active{bg}else{c.hover})}){mut v=>
+                        v.col("body",ui.Box{gap:4.0}){mut v=>
+                            line(mut v,"stamp","${hit.author} · ${hit.stamp}",11.5,c.muted)
+                            v.text_box("preview",hit.body,.Fill,.Fixed(38.0),font(mut v,13.0,c.ink))
+                        }
+                    }
+                    click(mut v,"${hit.author}: ${hit.body}",.Choose(hit.id.clone()))
+                }
+            }
+        }
+    }
+}

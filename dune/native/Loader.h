@@ -40,8 +40,10 @@ static uint32_t Prepare(void){
     }
 #define BIND(name) core.name=dlsym(lib,"wa_" #name); if(!core.name)return 70
     BIND(abi);BIND(prepare);BIND(start);BIND(input);BIND(step);BIND(stop);
+    BIND(receive);BIND(request);BIND(answer);
+    BIND(index);BIND(lookup);BIND(project);
 #undef BIND
-    if(core.abi()!=(fixture?102:101))return 70;
+    if(core.abi()!=(fixture?110:109))return 70;
     uint32_t rc=core.prepare();
     current=@{@"shot":Host.shot?:@"",@"scene":Host.scene?:@"",@"width":@(Host.dimensions.width),@"height":@(Host.dimensions.height),@"delay":@(Host.shotDelay)};
     return rc;
@@ -61,8 +63,9 @@ static uint32_t Attach(void){
         if(!fixture){[w setFrameUsingName:@"org.erlin.whatsapp.dune"];[w setFrameAutosaveName:@"org.erlin.whatsapp.dune"];}
         [content addSubview:Host.pane];[Host.pane registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         Host.previous=w.delegate;w.delegate=Host;
-        Host.monitor=[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e){
-            if(e.window!=Host.window||!(e.modifierFlags&NSEventModifierFlagCommand))return e;
+        Host.monitor=[NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown|NSEventMaskScrollWheel|NSEventMaskLeftMouseDown|NSEventMaskRightMouseDown) handler:^NSEvent *(NSEvent *e){
+            HidePreview();
+            if(e.type!=NSEventTypeKeyDown||e.window!=Host.window||!(e.modifierFlags&NSEventModifierFlagCommand))return e;
             if(Host.window.firstResponder==Host.pane){
                 NSString *key=KeyName(e);
                 if([@[@"H",@"M",@"Tab",@"Space"] containsObject:key])return e;
@@ -74,14 +77,15 @@ static uint32_t Attach(void){
         [w makeFirstResponder:Host.pane];
     }
     AlignWindow();Layout();
-    WAHooks hooks={Schedule,Message,Texture,Begin,Mesh,End};
+    ConversationLayout layout={desk_row_visible,desk_bubble_parts,desk_bubble_width,desk_card_width,desk_edge_scroll,desk_history,desk_inline,desk_emoji_rank,desk_completion,desk_media_size};
+    WAHooks hooks={Schedule,Message,Texture,Begin,Mesh,End,layout};
     uint32_t result=core.start(hooks);
     if(result)return result==2?1:70;
     Host.ready=YES;Step();return 0;
 }
 static void Stop(void){
     if(Host.closing)return;
-    Host.closing=YES;
+    Host.closing=YES;HidePreview();
     [Host.timer invalidate];Host.timer=nil;
     if(Host.monitor)[NSEvent removeMonitor:Host.monitor];
     if(Host.notification)[NSNotificationCenter.defaultCenter removeObserver:Host.notification];

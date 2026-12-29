@@ -2,9 +2,13 @@
 //! Existing App actions, background loop and rich conversation renderer share
 //! one state object and one worker for the entire lifetime of the process.
 //! No protocol types, pairing strings or message histories cross the ABI.
+mod agent;
+mod catalog;
+mod conversation;
 mod events;
 mod inbox;
 mod paint;
+mod preferences;
 
 use clap::Parser;
 use paint::Hooks;
@@ -62,8 +66,8 @@ struct Session {
     visible: bool,
     sidebar: bool,
     blocked: bool,
-    filter: String,
-    shown: usize,
+    details: bool,
+    contacts: Vec<String>,
     state: V,
     refresh: Instant,
     deferred_refresh: bool,
@@ -87,7 +91,7 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 102 } else { 101 }
+    if cfg!(feature = "fixture") { 110 } else { 109 }
 }
 
 // Invoked before the host starts AppKit. The read-only archive agent and
@@ -123,7 +127,7 @@ pub extern "C" fn wa_prepare() -> u32 {
     }
     let options = Options::parse();
     if let Some(command) = options.command {
-        return u32::from(whatsapp::agent::run_cli(command).is_err());
+        return agent::prepare(command);
     }
     if demo != cfg!(feature = "fixture") {
         return 64;
@@ -155,7 +159,12 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
         }
         let (mut app, events) = App::headless(dirs, Settings::default());
         whatsapp::demo::populate(&mut app);
-        whatsapp::demo::apply_flags(&mut app, Options::parse().demo_page.as_deref());
+        let page = Options::parse().demo_page;
+        if page.as_deref() == Some("dune-markup") {
+            whatsapp::markup::verify_inline(hooks.layout.markup);
+            whatsapp::ui::conversation::host::verify(hooks.layout);
+        }
+        whatsapp::demo::apply_flags(&mut app, page.as_deref());
         (app, None, events)
     };
     #[cfg(not(feature = "fixture"))]
@@ -204,8 +213,8 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
         sidebar,
         visible: true,
         blocked: false,
-        filter: String::new(),
-        shown: 100,
+        details: false,
+        contacts: Vec::new(),
         state: V::Null,
         refresh: Instant::now(),
         deferred_refresh: false,
@@ -284,14 +293,24 @@ impl Session {
         }
         self.navigation();
         if visible {
+            let regions = if flags & 32 != 0 {
+                whatsapp::ui::Hosted::Page
+            } else if flags & 16 != 0 {
+                whatsapp::ui::Hosted::Conversation(self.hooks.layout)
+            } else {
+                whatsapp::ui::Hosted::None
+            };
+            whatsapp::ui::host_regions(&self.ctx, regions);
             let output = self.ctx.run_ui(raw, |ui| self.app.frame_ui(ui));
+            // Process texture deltas even on host-rendered pages. A dialog
+            // can take over this same Metal surface on the next frame.
             self.hooks.draw(&self.ctx, output);
             self.navigation();
         } else {
             (self.hooks.wake)(self.app.background_wait().as_millis().min(500) as u64);
         }
         if self.dirty || Instant::now() >= self.refresh {
-            self.update_inbox();
+            self.hooks.emit(json!({"kind":"catalog"}));
             self.refresh = Instant::now() + Duration::from_millis(160);
             self.dirty = false;
             self.deferred_refresh = false;
@@ -315,6 +334,14 @@ impl Session {
         if self.app.wants_show {
             self.app.wants_show = false;
             self.hooks.emit(json!({"kind":"show"}));
+        }
+        if self.details && self.app.page != Page::Settings {
+            self.app.settings_search.clear();
+            self.details = false;
+        }
+        if self.app.focus_settings_search && !self.details {
+            self.app.focus_settings_search = false;
+            self.hooks.emit(json!({"kind":"findPreferences"}));
         }
         if self.app.focus_search {
             self.app.focus_search = false;

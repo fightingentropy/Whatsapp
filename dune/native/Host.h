@@ -6,11 +6,35 @@
 #import <dlfcn.h>
 
 typedef NSDictionary *Record;
+static Record D(id r){return [r isKindOfClass:NSDictionary.class]?r:nil;}
 static NSString *S(id s){return [s isKindOfClass:NSString.class]?s:@"";}
 static NSArray *A(id a){return [a isKindOfClass:NSArray.class]?a:@[];}
 static NSString *Decode(const uint8_t *bytes,uintptr_t len){
     return len?[[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding]?:@"":@"";
 }
+// Pure Blood functions used by the embedded rich-widget layout pass.
+extern uint32_t desk_row_visible(float,float,float,float,uint32_t);
+extern uint32_t desk_bubble_parts(uint32_t);
+extern float desk_bubble_width(float,uint32_t);
+extern float desk_card_width(float,float);
+extern float desk_edge_scroll(float,float,float,float);
+extern uint32_t desk_emoji_rank(const uint8_t *,size_t,const uint8_t *,size_t,uint32_t);
+extern uint32_t desk_completion(const uint8_t *,size_t,uint32_t);
+extern uint64_t desk_media_size(float,float,float,float,uint32_t,float *,size_t);
+extern uint64_t desk_inline(const uint8_t *,size_t,uint8_t *,size_t);
+extern uint32_t desk_history(float,float,float,uint32_t);
+typedef struct {
+    uint32_t (*row)(float,float,float,float,uint32_t);
+    uint32_t (*parts)(uint32_t);
+    float (*width)(float,uint32_t);
+    float (*card)(float,float);
+    float (*edge)(float,float,float,float);
+    uint32_t (*history)(float,float,float,uint32_t);
+    uint64_t (*markup)(const uint8_t *,size_t,uint8_t *,size_t);
+    uint32_t (*rank)(const uint8_t *,size_t,const uint8_t *,size_t,uint32_t);
+    uint32_t (*completion)(const uint8_t *,size_t,uint32_t);
+    uint64_t (*media)(float,float,float,float,uint32_t,float *,size_t);
+} ConversationLayout;
 typedef struct {
     void (*wake)(uint64_t);
     void (*message)(const uint8_t *,size_t);
@@ -18,11 +42,18 @@ typedef struct {
     void (*begin)(float);
     void (*mesh)(uint64_t,float,float,float,float,const uint8_t *,size_t,const uint32_t *,size_t);
     void (*end)(void);
+    ConversationLayout layout;
 } WAHooks;
 static struct {
     uint32_t (*abi)(void);
     uint32_t (*prepare)(void);
     uint32_t (*start)(WAHooks);
+    uint64_t (*receive)(void);
+    size_t (*request)(uint64_t,uint8_t *,size_t);
+    void (*answer)(uint64_t,const uint8_t *,size_t,const uint8_t *,size_t);
+    size_t (*index)(uint64_t *,size_t);
+    size_t (*lookup)(uint64_t,uint64_t,uint8_t *,size_t);
+    void (*project)(const uint64_t *,size_t);
     void (*input)(const uint8_t *,size_t);
     void (*step)(float,float,float,uint32_t);
     void (*stop)(void);
@@ -36,8 +67,9 @@ static struct {
 @property WAPane *pane;
 @property Record inbox;
 @property NSPoint caret;
-@property BOOL active,drawing,refresh,closing,hide,ready,failed;
-@property float side,zoom,scale;
+@property BOOL catalog,active,drawing,refresh,closing,hide,ready,failed;
+@property float side,zoom,scale,header,rail,desiredRail;
+@property NSUInteger surface;
 @property NSSize dimensions;
 @property NSMutableArray *events;
 @property NSMutableSet *pending;
@@ -72,6 +104,9 @@ static void Layout(void){
     NSView *root=Host.window.contentView;
     CGFloat w=root?NSWidth(root.bounds):Host.dimensions.width,h=root?NSHeight(root.bounds):Host.dimensions.height;
     Host.side=(!Host.inbox||[Host.inbox[@"side"] boolValue])?MAX(260,MIN(w-420,round([Host.inbox[@"width"] doubleValue]?:320))):0;
-    NSRect area=NSMakeRect(Host.side,0,w-Host.side,h);
+    Host.rail=Host.surface==1&&Host.desiredRail?MIN(420,MAX(240,Host.desiredRail)):0;
+    if(Host.rail>0&&w<Host.side+Host.rail+390)Host.side=0;
+    if(Host.rail>0)Host.rail=MIN(Host.rail,w-Host.side-360);
+    NSRect area=NSMakeRect(Host.side,root.isFlipped?Host.header:0,w-Host.side-Host.rail,h-Host.header);
     if(!NSEqualRects(Host.pane.frame,area)){Host.pane.frame=area;Host.refresh=YES;}
 }

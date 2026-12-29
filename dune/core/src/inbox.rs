@@ -1,5 +1,5 @@
 use super::*;
-use whatsapp::{backend::LinkStatus, model::Delivery, util};
+use whatsapp::{backend::LinkStatus, util};
 
 fn snippet(value: &str) -> String {
     value
@@ -12,68 +12,37 @@ fn snippet(value: &str) -> String {
 }
 
 impl Session {
-    pub fn update_inbox(&mut self) {
+    pub fn update_inbox(&mut self, chats: &[u64], contacts: &[u64]) {
         let app = &mut self.app;
         let now = util::now();
         let linked = app.is_linked();
         let settings = app.page == Page::Settings;
         let mut rows = Vec::new();
-        let mut total = 0usize;
         let query = app.search.trim();
         let mut avatars = Vec::new();
         if linked && self.sidebar {
-            for i in app.visible_chat_indices() {
-                let chat = &app.chats[i];
-                if (self.filter == "unread" && chat.unread == 0)
-                    || (self.filter == "groups" && !chat.is_group())
-                {
-                    continue;
-                }
-                total += 1;
-                if total <= self.shown.saturating_sub(100) || total > self.shown {
-                    continue;
-                }
+            for &i in chats {
+                let chat = &app.chats[i as usize];
                 let name = app.chat_title(chat);
                 let draft = app.draft_for(&chat.id).filter(|d| !d.trim().is_empty());
                 let typing = !app.typing_in(&chat.id).is_empty();
-                let preview = if typing {
-                    "typing…".to_string()
-                } else if let Some(draft) = draft {
-                    format!("Draft: {}", snippet(draft))
-                } else if let Some(last) = &chat.last {
-                    let prefix = if last.from_me {
-                        match last.status {
-                            Delivery::Read | Delivery::Played | Delivery::Delivered => {
-                                "✓✓ ".to_string()
-                            }
-                            Delivery::Failed => "Failed · ".to_string(),
-                            Delivery::Pending => "Sending · ".to_string(),
-                            Delivery::Sent => "✓ ".to_string(),
-                            _ => String::new(),
-                        }
-                    } else if chat.is_group() {
-                        format!(
-                            "{}: ",
-                            app.display_name_or(&last.sender, last.sender_name.as_deref())
-                        )
-                    } else {
-                        String::new()
-                    };
-                    format!(
-                        "{prefix}{}",
-                        snippet(&app.resolve_mention_tokens(&last.summary))
-                    )
-                } else {
-                    String::new()
-                };
+                let last = chat.last.as_ref();
+                let sender = last
+                    .filter(|m| chat.is_group() && !m.from_me)
+                    .map(|m| app.display_name_or(&m.sender, m.sender_name.as_deref()));
+                let summary = last.map(|m| snippet(&app.resolve_mention_tokens(&m.summary)));
+                let delivery = last.filter(|m| m.from_me).map(|m| m.status);
                 avatars.push((rows.len(), chat.id.clone()));
-                rows.push(json!({"id":chat.id,"kind":"chat","name":name,"initial":util::initials(&name),"line":preview,
+                rows.push(json!({"id":chat.id,"kind":"chat","name":name,"initial":util::initials(&name),"line":summary,"sender":sender,"delivery":delivery,"draftText":draft.map(snippet),
                     "phone":chat.phone().is_some(),"stamp":if chat.last_activity>0{util::chat_stamp(chat.last_activity)}else{String::new()},
                     "unread":chat.unread,"archived":chat.archived,"muted":chat.muted(now),"pinned":chat.pinned,
                     "typing":typing,"draft":draft.is_some(),"hue":(util::hue(&chat.id)*100.) as u32}));
             }
             if !query.is_empty() {
-                for contact in app.matching_contacts() {
+                for &i in contacts {
+                    let Some(contact) = app.contacts.get(&self.contacts[i as usize]) else {
+                        continue;
+                    };
                     let name = contact.display_name().unwrap_or(&contact.id);
                     rows.push(json!({"id":contact.id,"kind":"contact","name":name,"initial":util::initials(name),"line":"Start a conversation"}));
                 }
@@ -95,12 +64,9 @@ impl Session {
                 };
                 rows[ix]["avatar"] = json!(file);
             }
-            if total <= self.shown.saturating_sub(100) && self.shown > 100 {
-                self.shown -= 100;
-                self.update_inbox();
-                return;
-            }
         }
+        let header = conversation::header(app);
+        let find = conversation::search(app);
         let status = match &app.link {
             LinkStatus::Starting => "Starting",
             LinkStatus::Unlinked { .. } => "Link a device",
@@ -111,11 +77,14 @@ impl Session {
             LinkStatus::LoggedOut => "Signed out",
             LinkStatus::Failed(_) => "Connection failed",
         };
-        let state = json!({"kind":"inbox","linked":linked,"side":self.sidebar&&linked,"settings":settings,
-            "blocked":self.blocked,"search":app.search,"archived":app.show_archived,"archives":app.archived_count(),
+        let state = json!({"kind":"inbox","linked":linked,
+            "pref":preferences::snapshot(app,self.details),
+            "header":header,"find":find,"hints":app.settings.show_shortcut_hints,
+            "empty":app.chats.is_empty(),"syncing":app.syncing,"updating":app.update.is_some(),"notices":!app.toasts.is_empty(),"side":self.sidebar&&linked,"settings":settings,
+            "blocked":self.blocked,"search":app.search,"archived":app.show_archived,
             "dark":app.palette.dark,"zoom":app.settings.zoom,"width":app.settings.sidebar_width,
-            "connected":app.is_connected(),"status":status,"filter":self.filter,
-            "keep":app.hides_to_tray(),"previous":self.shown>100,"more":total.saturating_sub(self.shown),"id":app.open_chat,
+            "connected":app.is_connected(),"status":status,
+            "keep":app.hides_to_tray(),"id":app.open_chat,
             "self":app.me_name,"account":app.me,"rows":rows});
         if state != self.state {
             self.state = state;
@@ -139,20 +108,9 @@ impl Session {
                 id,
                 name: value.into(),
             },
-            "search" => {
-                self.filter.clear();
-                self.shown = 100;
-                Action::Search(value.into())
-            }
-            "filter" => {
-                self.shown = 100;
-                self.filter = id;
-                return;
-            }
+            "search" => Action::Search(value.into()),
             "folder" => {
                 app.show_archived = !app.show_archived;
-                self.filter.clear();
-                self.shown = 100;
                 Action::Search(String::new())
             }
             "sidebar" => {
@@ -163,14 +121,6 @@ impl Session {
                 app.settings.sidebar_width = (n as f32).clamp(280., 520.);
                 Action::SettingsChanged
             }
-            "next" => {
-                self.shown = self.shown.saturating_add(100);
-                return;
-            }
-            "previous" => {
-                self.shown = self.shown.saturating_sub(100).max(100);
-                return;
-            }
             "number" => Action::CopyText(format!(
                 "+{}",
                 match app.chat(&id).and_then(|chat| chat.phone()) {
@@ -178,7 +128,30 @@ impl Session {
                     None => return,
                 }
             )),
-            "settings" => Action::Open(Page::Settings),
+            "settings" => {
+                if self.details {
+                    self.details = false;
+                    app.settings_search.clear();
+                }
+                Action::Open(Page::Settings)
+            }
+            "preference" => {
+                let Some(action) = preferences::change(app, key, value) else {
+                    return;
+                };
+                action
+            }
+            "details"
+                if app.page == Page::Settings && matches!(key, "GIPHY" | "Account" | "Files") =>
+            {
+                self.details = true;
+                app.settings_search = key.to_owned();
+                return;
+            }
+            "settingsQuery" if app.page == Page::Settings && !self.details => {
+                app.settings_search = value.to_owned();
+                return;
+            }
             "chats" => Action::Open(Page::Chats),
             "shortcuts" => Action::ShowDialog(Dialog::Shortcuts),
             "about" => Action::ShowDialog(Dialog::About),
@@ -197,6 +170,53 @@ impl Session {
             ),
             "read" => Action::MarkRead(id),
             "chatFind" => Action::OpenChatSearch,
+            "closeChat" => Action::CloseChat,
+            "closeFind" => Action::CloseChatSearch,
+            "findText" if app.chat_search.chat.as_ref() == Some(&id) => {
+                Action::SearchChat(value.to_owned())
+            }
+            "findDay" if app.chat_search.chat.as_ref() == Some(&id) => {
+                let date = if n == 0 {
+                    None
+                } else {
+                    if !(10101..=99991231).contains(&n) {
+                        return;
+                    }
+                    let Ok(date) = jiff::civil::Date::new(
+                        (n / 10000) as i16,
+                        ((n / 100) % 100) as i8,
+                        (n % 100) as i8,
+                    ) else {
+                        return;
+                    };
+                    Some(date)
+                };
+                Action::SearchChatDay(date)
+            }
+            "findStep" if app.chat_search.chat.as_ref() == Some(&id) => {
+                Action::StepChatSearch(if n == 0 { -1 } else { 1 })
+            }
+            "findHit" if app.chat_search.chat.as_ref() == Some(&id) => {
+                let Some(i) = app.chat_search.hits.iter().position(|hit| hit.id == value) else {
+                    return;
+                };
+                app.chat_search.selected = Some(i);
+                Action::ScrollTo(value.to_owned())
+            }
+            "preview" => {
+                if let Some(c) = app.chat(&id)
+                    && let Some(last) = &c.last
+                {
+                    let full = last.full.chars().take(2000).collect::<String>();
+                    let plain = whatsapp::markup::plain(&app.resolve_mention_tokens(&full), &[]);
+                    let sender = (c.is_group() && !last.from_me)
+                        .then(|| app.display_name_or(&last.sender, last.sender_name.as_deref()));
+                    self.hooks.emit(
+                        json!({"kind":"preview","id":id,"text":plain.trim_end(),"sender":sender}),
+                    );
+                }
+                return;
+            }
             "compose" => Action::FocusComposer,
             "show" => Action::ShowWindow,
             "hide" => Action::HideWindow,

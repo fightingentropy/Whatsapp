@@ -1,0 +1,146 @@
+namespace whatsapp
+
+struct Hit {id:str,author:str,stamp:str,body:str}
+struct SearchPanel {
+    id:str="",query:str="",date:u64=0,month:u64=0,calendar:bool=false
+    pending:bool=false,truncated:bool=false,error:str="",selected:u64=0
+    hits:Vec<Hit> = []
+}
+struct Conversation {
+    mode:u64=0,title:str="",subtitle:str="",initial:str="",active:bool=false
+    portrait:str="",photo:ui.ImageId=ui.ImageId.none(),empty:bool=false,hints:bool=true
+    rail:f32=0.0,preferred:f32=310.0,find:SearchPanel=SearchPanel{}
+}
+fn presence(mut page:Conversation) needs{Host}{
+    let typing=number("header.typing")
+    let group=yes("header.group")
+    page.active=typing>0||(!group&&yes("header.online"))
+    if typing>0{
+        if !group{page.subtitle="typing…";return}
+        let people=text("header.typing",0)
+        for i in 1..typing{
+            let name=text("header.typing",i)
+            if i+1==typing{people="${people} and ${name}"}
+            else{people="${people}, ${name}"}
+        }
+        page.subtitle=if typing==1{"${people} is typing…"}else{"${people} are typing…"}
+    }else if group{
+        let names=text("header.members")
+        page.subtitle=if names==""{"Group"}else{move names}
+    }else if page.active{page.subtitle="online"}
+    else{
+        let seen=text("header.seen")
+        if seen!=""{page.subtitle="last seen ${seen}"}
+        else if !yes("header.saved"){page.subtitle=text("header.phone")}
+        else{page.subtitle=""}
+    }
+}
+fn sync_find(mut p:SearchPanel) needs{Host}{
+    let id=text("find.id")
+    if id==""{p=SearchPanel{};return}
+    let date=number("find.day")
+    if id!=p.id||date!=p.date{
+        p.calendar=false
+        p.month=if date==0{number("find.today")/100}else{date/100}
+    }
+    p.id=move id
+    p.date=date
+    p.pending=yes("find.pending")
+    p.truncated=yes("find.truncated")
+    p.query=text("find.query")
+    p.error=text("find.error")
+    p.selected=number("find.selected")
+    let hits:Vec<Hit> = []
+    for i in 0..number("find.count"){
+        let author=if yes("find.own",i){"You"}else{text("find.name",i)}
+        hits.push(Hit{id:text("find.id",i),author:move author,stamp:text("find.stamp",i),body:text("find.text",i)})
+    }
+    p.hits=move hits
+}
+fn layout(mut s:State) needs{Host}{
+    let header=if s.page.mode==1{60u64}else{0u64}
+    let rail=if s.page.mode==1&&s.page.find.id!=""{s.page.preferred.to_u64()}else{0u64}
+    Host.surface(s.page.mode,header,rail)
+    s.width=call("size").to_f32()
+    s.page.rail=call("rail").to_f32()
+}
+fn sync_page(mut s:State) needs{Host,ui.WindowHost}{
+    let render=s.linked&&!s.blocked&&s.connected&&!yes("syncing")&&!yes("updating")&&!yes("notices")
+    s.page.mode=if !render||s.prefs.details{0u64}else if s.settings{2u64}else if text("header.id")!=""{1u64}else{2u64}
+    s.page.title=text("header.title")
+    s.page.initial=text("header.initial")
+    s.page.empty=yes("empty")
+    s.page.hints=yes("hints")
+    presence(mut s.page)
+    sync_find(mut s.page.find)
+    let portrait=text("header.avatar")
+    if portrait!=s.page.portrait{
+        s.page.portrait=move portrait
+        if !s.page.photo.is_none(){let _=ui.WindowHost.release_image(s.host,s.page.photo.raw.to_u64())}
+        s.page.photo=ui.ImageId.none()
+        if s.page.portrait!=""{
+            provide{std.mem.Arena}{
+                let buf:[u8]=std.slice.new<u8>(16384,0u8)
+                if Host.avatar(NONE,mut buf)!=0{
+                    s.page.photo=ui.ImageId{raw:ui.WindowHost.image(s.host,0,buf,64,64).to_u32()}
+                }
+            }
+        }
+    }
+    layout(mut s)
+}
+fn sidebar_toggle(s:State,mut v:ui.View<Msg>,c:Colors){
+    if s.width<1.0{
+        if s.shot==""{v.spacer("lights",.Fixed(68.0),.Hug)}
+        tool(mut v,c,"list","Show chats","sidebar.left",.Action("sidebar"))
+    }
+}
+fn conversation(s:State,mut v:ui.View<Msg>,c:Colors){
+    let page=s.page
+    if page.mode==0{v.spacer("component",.Fill,.Fill);return}
+    if page.mode==2&&s.settings{preferences(s,mut v,c);return}
+    if page.mode==2{
+        v.col("home",ui.Box{h:.Fill,align:.Center,style:fill(mut v,c.surface)}){mut v=>
+            v.row("bar",ui.Box{h:.Fixed(60.0),align:.Center,pad:ui.Insets.xy(14.0,0.0)}){mut v=>sidebar_toggle(s,mut v,c)}
+            v.spacer("top",.Fill,.Fill)
+            icon(mut v,"art","bubble.left.and.bubble.right.fill",62.0,c.good)
+            v.spacer("gap",.Fill,.Fixed(14.0))
+            label(mut v,"title","Whatsapp",24.0,c.ink,true)
+            v.spacer("after",.Fill,.Fixed(10.0))
+            label(mut v,"body",if page.empty{"Your chats appear here as they load."}else{"Select a chat to start reading."},14.0,c.muted)
+            if page.hints{
+                v.spacer("hints",.Fill,.Fixed(16.0))
+                v.row("actions",ui.Box{w:.Hug,gap:10.0}){mut v=>
+                    filter_button(mut v,c,"search","⌘K  Search chats",true,.Find)
+                    filter_button(mut v,c,"keys","⌘/  Shortcuts",false,.Action("shortcuts"))
+                }
+            }
+            v.spacer("bottom",.Fill,.Fill)
+            v.spacer("footer",.Fill,.Fixed(98.0))
+        }
+        return
+    }
+    v.col("chat",ui.Box{h:.Fill}){mut v=>
+        v.row("bar",ui.Box{h:.Fixed(59.0),gap:6.0,align:.Center,pad:ui.Insets.xy(13.0,0.0)}){mut v=>
+            sidebar_toggle(s,mut v,c)
+            v.row("info",ui.Box{h:.Fixed(50.0),align:.Center,gap:10.0,pad:ui.Insets.xy(5.0,0.0),style:hover(mut v,c.base,c.hover)}){mut v=>
+                if page.photo.is_none(){
+                    v.col("avatar",ui.Box{w:.Fixed(40.0),h:.Fixed(40.0),align:.Center,justify:.Center,style:fill(mut v,0x446d61,20.0)}){mut v=>
+                        label(mut v,"initial",page.initial,14.0,0xffffff,true)
+                    }
+                }else{v.image("photo",ui.Size{w:40.0,h:40.0},page.photo)}
+                v.col("titles",ui.Box{gap:2.0}){mut v=>
+                    line(mut v,"title",page.title,15.5,c.ink,true)
+                    if page.subtitle!=""{line(mut v,"subtitle",page.subtitle,12.5,if page.active{c.good}else{c.muted})}
+                }
+            }
+            click(mut v,"Chat info",.Action("info"))
+            if page.find.id==""{tool(mut v,c,"search","Search this chat","magnifyingglass",.Action("chatFind"))}
+            else{tool(mut v,c,"end","Close search","xmark.circle",.Action("closeFind"))}
+            tool(mut v,c,"menu","More chat actions","ellipsis",.Menu(s.id.clone()))
+        }
+        v.rect("hairline",ui.Box{h:.Fixed(1.0),style:fill(mut v,c.outline)})
+        v.spacer("messages",.Fill,.Fill)
+    }
+    if page.rail>0.0{find_panel(s,mut v,c)}
+}

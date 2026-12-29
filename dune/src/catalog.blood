@@ -1,0 +1,106 @@
+namespace whatsapp
+
+// The core owns chat IDs, normalized text and avatar handles. Read two words
+// per chat on an ordinary refresh. Search text is fetched only while filtering.
+const ARCHIVED:u64=1
+const UNREAD:u64=2
+const GROUP:u64=4
+const PINNED:u64=8
+const OWN_CHAT:u64=16
+const PAGE_SIZE:u64=100
+const PEOPLE_SIZE:u64=15
+
+struct Person { index:u64, name:str }
+
+fn lookup(field:u64,i:u64,mut buf:[u8])->str needs{Host}{
+    let n=Host.lookup(field,i,mut buf)
+    if n<=buf.len{return std.text.from_utf8_lossy(buf[0..n])}
+    provide {std.mem.Arena}{
+        let big:[u8]=std.slice.new<u8>(n,0u8)
+        if Host.lookup(field,i,mut big)==n{return std.text.from_utf8_lossy(big)}
+    }
+    ""
+}
+fn chat_matches(flags:u64,i:u64,needle:str,own:bool,archived:bool,mut buf:[u8])->bool needs{Host}{
+    if needle==""{return ((flags&ARCHIVED)!=0)==archived}
+    // A search always spans both folders. Match plain text, never patterns.
+    ((flags&OWN_CHAT)!=0&&own)
+        || std.text.contains(lookup(2,i,mut buf),needle)
+        || std.text.contains(lookup(3,i,mut buf),needle)
+        || std.text.contains(lookup(4,i,mut buf),needle)
+}
+fn contacts(meta:[u64],needle:str,mut buf:[u8])->Vec<Person> needs{Host}{
+    let people:Vec<Person> = []
+    if needle!=""{
+        for i in 0..meta[1]{
+            // Only a phone contact, excluding self and existing chats.
+            if meta[3+2*meta[0]+i]!=1{continue}
+            let name=lookup(5,i,mut buf)
+            if std.text.contains(name,needle)||std.text.contains(lookup(6,i,mut buf),needle){
+                if name==""{name=lookup(7,i,mut buf)}
+                people.push(Person{index:i,name:move name})
+            }
+        }
+        people.sort_by_key(|p:Person|->str{p.name.clone()})
+    }
+    move people
+}
+fn project(mut s:State) needs{Host}{
+    provide{std.mem.Arena}{
+        let small:[u64]=std.slice.new<u64>(0,0u64)
+        let words=Host.index(mut small)
+        if words<3{return}
+        let meta:[u64]=std.slice.new<u64>(words,0u64)
+        if Host.index(mut meta)!=words{return}
+        let buf:[u8]=std.slice.new<u8>(2048,0u8)
+        let needle=lookup(0,0,mut buf)
+        let own=needle!=""&&(std.text.contains("me",needle)||std.text.contains(lookup(1,0,mut buf),needle))
+        let mode=if s.filter=="unread"{1u64}else if s.filter=="groups"{2u64}else{0u64}
+        let chats:Vec<u64> = []
+        let archives=0u64
+        for i in 0..meta[0]{
+            let flags=meta[3+2*i]
+            if (flags&ARCHIVED)!=0{archives+=1}
+            if mode==1&&(flags&UNREAD)==0{continue}
+            if mode==2&&(flags&GROUP)==0{continue}
+            if chat_matches(flags,i,needle,own,meta[2]!=0,mut buf){chats.push(i)}
+        }
+        // Stable passes keep incoming order on ties, newest pinned chats first.
+        chats.sort_by_key(|i:u64|->u64{NONE-meta[4+2*i]})
+        chats.sort_by_key(|i:u64|->u64{PINNED-(meta[3+2*i]&PINNED)})
+        let people=contacts(meta,needle,mut buf)
+        if chats.is_empty(){s.offset=0}
+        else if s.offset>=chats.len(){s.offset=((chats.len()-1)/PAGE_SIZE)*PAGE_SIZE}
+        let size=std.num.min(PAGE_SIZE,chats.len()-s.offset)
+        let extra=std.num.min(PEOPLE_SIZE,people.len())
+        s.archives=archives
+        s.more=chats.len()-s.offset-size
+        s.previous=s.offset>0
+        let request:[u64]=std.slice.new<u64>(5+size+extra,0u64)
+        request[0]=size
+        request[1]=s.offset
+        request[2]=s.more
+        request[3]=archives
+        request[4]=mode
+        for i in 0..size{request[5+i]=chats[s.offset+i]}
+        for i in 0..extra{request[5+size+i]=people[i].index}
+        Host.project(request)
+    }
+}
+fn preview(i:u64,mut buf:[u8])->str needs{Host}{
+    if field("kind",i,mut buf)=="contact"{return "Start a conversation"}
+    if yes("typing",i){return "typing…"}
+    if yes("draft",i){
+        let draft=field("draftText",i,mut buf)
+        return "Draft: ${draft}"
+    }
+    let body=field("line",i,mut buf)
+    let delivery=field("delivery",i,mut buf)
+    if delivery=="read"||delivery=="played"||delivery=="delivered"{return "✓✓ ${body}"}
+    if delivery=="failed"{return "Failed · ${body}"}
+    if delivery=="pending"{return "Sending · ${body}"}
+    if delivery=="sent"{return "✓ ${body}"}
+    let sender=field("sender",i,mut buf)
+    if sender!=""{return "${sender}: ${body}"}
+    move body
+}

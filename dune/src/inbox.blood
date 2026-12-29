@@ -61,8 +61,21 @@ fn row(s:State,mut v:ui.View<Msg>,c:Colors,i:u64){
     click(mut v,r.name,.Select(i))
     if r.kind=="chat"{
         let key=r.id.clone()
+        let can_pull=s.offset==0&&!s.archived&&s.archives>0&&s.query==""
+        let at_top=143.0+67.0*i.to_f32()
+        let can_peek=!r.draft&&!r.typing&&r.line!=""
+        let open=s.reveal
+        if can_pull{
+            v.on_drag{e=>
+                if e.kind is .End&&std.f32.abs(e.dx)<std.f32.abs(e.dy)&&(e.rect.y>=at_top-0.5||open){return .Some(.Pull(e.dy,true))}
+                .None
+            }
+        }
         v.on_input{move e=>match move e.kind{
             .Down{button:.Right,..}=>.Send(.Menu(key.clone()))
+            .Move=>if can_peek&&e.x>=e.rect.x+55.0&&e.y>=e.rect.y+31.0{.Send(.Hover(key.clone()))}else{.Send(.Hover(""))}
+            .Leave|.Cancel=>.Send(.Hover(""))
+            .Wheel{dx,dy,..}=>if can_pull&&std.f32.abs(dy)>std.f32.abs(dx)&&((dy<0.0&&!open&&e.rect.y>=at_top-0.5)||(open&&dy>0.0)){.Send(.Pull(-dy,false))}else{.Pass}
             _=>.Pass
         }}
     }
@@ -71,6 +84,14 @@ fn sidebar(s:State,mut v:ui.View<Msg>,c:Colors){
     v.col("inbox",ui.Box{h:.Fill,w:.Fixed(s.width-5.0),pad:ui.Insets.xy(10.0,0.0)}){mut v=>
         title(s,mut v,c)
         v.scroll(if s.archived{"archived"}else{"list"},ui.Box{h:.Fill}){mut v=>
+            if s.reveal&&s.previous==false&&s.archives>0&&!s.archived&&s.query==""{
+                v.row("folder",ui.Box{h:.Fixed(48.0),pad:ui.Insets.xy(14.0,0.0),gap:12.0,align:.Center,style:hover(mut v,c.base,c.hover,10.0)}){mut v=>
+                    icon(mut v,"archive","archivebox",20.0,c.good)
+                    line(mut v,"label","Archived",14.0,c.ink,true)
+                    label(mut v,"count","${s.archives}",12.0,c.good)
+                }
+                click(mut v,"Archived",.Action("folder"))
+            }
             if s.previous{filter_button(mut v,c,"previous","Previous chats",false,.Action("previous"))}
             for i in 0..s.rows.len(){
                 if s.rows[i].kind!="chat"&&(i==0||s.rows[i-1].kind!=s.rows[i].kind){

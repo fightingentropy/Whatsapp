@@ -8,6 +8,7 @@ import argparse
 import json
 from pathlib import Path
 from queue import Queue
+import runpy
 import shutil
 import sqlite3
 import struct
@@ -19,7 +20,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 SCENES = ("chat", "chat,light", "settings", "settings-search", "empty", "dune-flow", "shortcuts",
           "about", "info", "draft", "chat-search", "chat-search-day", "mention",
-          "image-preview", "photos", "long", "many-chats")
+          "image-preview", "photos", "long", "many-chats", "dune-archive", "many-chats,dune-pages", "dune-markup",
+          "chat-search,dune-calendar","settings,dune-settings","dune-pull")
 
 def store(home):
     folder = home / "offline-archive" / "state"
@@ -136,6 +138,9 @@ def main():
             subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", copy],
                            check=True, capture_output=True, env=env, cwd=home)
         archive_test(binary,home,env)
+        if args.all:
+            exercise = runpy.run_path(str(ROOT/"tests/archive_checks.py"))["exercise"]
+            exercise(binary,home,env,home/"offline-archive/state/archive.db")
         if args.agent_only:
             return
         shots = {}

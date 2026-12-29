@@ -1,0 +1,38 @@
+namespace whatsapp
+
+// Pure composer logic. No input events, messages or transport actions are
+// emitted by these routines. Query bytes are borrowed for the call only.
+fn prefix_at(candidate:[u8],query:[u8],at:u64)->bool{
+    if at>candidate.len||query.len>candidate.len-at{return false}
+    for i in 0..query.len{if candidate[at+i]!=query[i]{return false}}
+    true
+}
+@export("desk_emoji_rank")
+pub fn emoji_rank(query:[u8],candidate:[u8],kind:u32)->u32{
+    // Shortcodes outrank display names. :P is an exact tongue-face match.
+    if kind==2&&query.len==1&&query[0]==112{return 0u32}
+    if query.len==0||query.len>candidate.len{return 6u32}
+    if prefix_at(candidate,query,0){
+        if kind==0{return if query.len==candidate.len{0u32}else{1u32}}
+        return if query.len==candidate.len{2u32}else{3u32}
+    }
+    let result=6u32
+    for i in 1..(candidate.len-query.len+1){
+        if candidate[i]!=query[0]||!prefix_at(candidate,query,i){continue}
+        if kind==0{return 4u32}
+        let before=candidate[i-1]
+        if before==32||before==45||before==95{return 3u32}
+        result=5u32
+    }
+    result
+}
+
+// Character classes for autocomplete. A mention may contain spaces while an
+// emoji query accepts only letters, digits and the three shortcode symbols.
+@export("desk_completion")
+pub fn completion(classes:[u8],emoji:u32)->u32{
+    for c in classes{
+        if c==2||(emoji!=0&&c!=1){return 0u32}
+    }
+    1u32
+}
