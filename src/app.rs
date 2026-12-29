@@ -21,6 +21,8 @@ use crate::theme::Palette;
 use crate::tray::{TrayCommand, TrayService};
 
 mod cache;
+mod directory;
+pub use directory::Directory;
 pub mod chat_search;
 mod identities;
 mod members;
@@ -882,14 +884,11 @@ impl App {
         {
             return results.clone();
         }
+        let rows = self.directory(0);
         let results = std::sync::Arc::new(SearchResults {
             query: self.search.clone(),
-            chats: self.visible_chat_indices(),
-            contacts: self
-                .matching_contacts()
-                .iter()
-                .map(|c| c.id.clone())
-                .collect(),
+            chats: rows.chats,
+            contacts: rows.people.into_iter().map(|c| c.id.clone()).collect(),
         });
         self.search_results = Some(results.clone());
         results
@@ -903,74 +902,13 @@ impl App {
             .collect()
     }
 
-    /// Indices into `chats` in display order. Only valid until the next state
-    /// update; views apply actions after drawing and clone only the rows needed.
+    /// Selection is shared with the desktop inbox and keyboard navigation.
     pub fn visible_chat_indices(&self) -> Vec<usize> {
-        let needle = self.search.trim().to_lowercase();
-        let mut chats: Vec<usize> = self
-            .chats
-            .iter()
-            .enumerate()
-            .filter(|(_, chat)| chat.archived == self.show_archived || !needle.is_empty())
-            .filter(|(_, chat)| {
-                needle.is_empty()
-                    || chat.name.to_lowercase().contains(&needle)
-                    || self.own_chat_matches(chat, &needle)
-                    || chat.phone().is_some_and(|phone| phone.contains(&needle))
-                    || chat
-                        .last
-                        .as_ref()
-                        .is_some_and(|last| last.summary.to_lowercase().contains(&needle))
-            })
-            .map(|(index, _)| index)
-            .collect();
-        chats.sort_by(|a, b| {
-            let (a, b) = (&self.chats[*a], &self.chats[*b]);
-            b.pinned
-                .cmp(&a.pinned)
-                .then(b.last_activity.cmp(&a.last_activity))
-        });
-        chats
+        self.directory(0).chats
     }
 
-    /// Our own chat is titled "You"; searching "me" or our name finds it too.
-    fn own_chat_matches(&self, chat: &Chat, needle: &str) -> bool {
-        self.me.as_deref() == Some(chat.id.as_str())
-            && std::iter::once("me")
-                .chain(self.me_name.as_deref())
-                .any(|name| name.to_lowercase().contains(needle))
-    }
-
-    /// Matching individual contacts without an existing chat, sorted by name.
     pub fn matching_contacts(&self) -> Vec<&Contact> {
-        let needle = self.search.trim().to_lowercase();
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let chat_ids: std::collections::HashSet<&str> =
-            self.chats.iter().map(|chat| chat.id.as_str()).collect();
-        let mut contacts: Vec<&Contact> = self
-            .contacts
-            .values()
-            .filter(|contact| crate::model::phone_of(&contact.id).is_some())
-            .filter(|contact| self.me.as_deref() != Some(contact.id.as_str()))
-            .filter(|contact| {
-                contact
-                    .display_name()
-                    .is_some_and(|name| name.to_lowercase().contains(&needle))
-                    || contact
-                        .id
-                        .split('@')
-                        .next()
-                        .is_some_and(|phone| phone.contains(&needle))
-            })
-            .filter(|contact| !chat_ids.contains(contact.id.as_str()))
-            .collect();
-        contacts.sort_by_cached_key(|contact| {
-            contact.display_name().unwrap_or(&contact.id).to_lowercase()
-        });
-        contacts.truncate(15);
-        contacts
+        self.directory(0).people
     }
 
     pub fn archived_count(&self) -> usize {

@@ -1,0 +1,83 @@
+namespace whatsapp
+
+// One projection for the paged inbox, full-window list, keyboard and
+// forwarding picker. Modes select all, unread, groups or writable targets.
+// No query means two words per chat and zero strings. With a query,
+// byte ranges address a single borrowed Unicode-normalized buffer. Matching
+// never spans fields. Only the case-sensitive navigation ID is fetched later.
+const DIRECTORY_FORWARD:u64=3
+const BROADCAST:u64=64
+const READ_ONLY:u64=128
+
+fn listed(mode:u64,flags:u64)->bool{
+    if mode==DIRECTORY_FORWARD{return (flags&(BROADCAST|READ_ONLY))==0}
+    if mode==1&&(flags&UNREAD)==0{return false}
+    if mode==2&&(flags&GROUP)==0{return false}
+    true
+}
+
+@export("desk_directory")
+pub fn directory(meta:[u64],data:[u8],q:[u8],mut out:[u64])->u64{
+    if meta.len<4||out.len<3{return NONE}
+    let mode=meta[0]
+    let n=meta[1]
+    let archive=meta[2]!=0
+    let stride=if q.len==0{2u64}else{6u64}
+    if mode>DIRECTORY_FORWARD||n>(meta.len-4)/stride||meta[3]>data.len||n>out.len-3{return NONE}
+    let start=4+n*stride
+    if (meta.len-start)%5!=0{return NONE}
+    let own=mode!=DIRECTORY_FORWARD&&q.len!=0&&
+        (term_contains("me",q)||term_contains(data[0..meta[3]],q))
+    let chats:Vec<u64> = []
+    let archives=0u64
+    for i in 0..n{
+        let k=4+i*stride
+        let flags=meta[k]
+        if (flags&ARCHIVED)!=0{archives+=1}
+        if !listed(mode,flags){continue}
+        if q.len==0{
+            if mode!=DIRECTORY_FORWARD&&((flags&ARCHIVED)!=0)!=archive{continue}
+        }else if !own||(flags&OWN_CHAT)==0{
+            let a=meta[k+2]
+            let b=meta[k+3]
+            let c=meta[k+4]
+            let d=meta[k+5]
+            if a>b||b>c||c>d||d>data.len{return NONE}
+            if !term_contains(data[a..b],q)&&!term_contains(data[b..c],q)&&
+                (mode==DIRECTORY_FORWARD||!term_contains(data[c..d],q)){continue}
+        }
+        chats.push(i)
+    }
+    // Newest first, preserving model order on ties. Forwarding ignores pins.
+    chats.sort_by_key(|i:u64|->u64{NONE-meta[5+i*stride]})
+    if mode!=DIRECTORY_FORWARD{chats.sort_by_key(|i:u64|->u64{PINNED-(meta[4+i*stride]&PINNED)})}
+    out[0]=chats.len()
+    out[1]=archives
+    out[2]=NONE
+    for i in 0..chats.len(){
+        let index=chats[i]
+        if (meta[4+index*stride]&ACTIVE_CHAT)!=0&&out[2]==NONE{out[2]=i}
+        out[3+i]=index
+    }
+    let used=3+chats.len()
+    if mode==DIRECTORY_FORWARD||q.len==0{return used}
+    let people:Vec<Person> = []
+    for i in 0..((meta.len-start)/5){
+        let k=start+5*i
+        // Individual phone contacts only, excluding self and existing chats.
+        if meta[k]!=1{continue}
+        let a=meta[k+1]
+        let b=meta[k+2]
+        let c=meta[k+3]
+        let d=meta[k+4]
+        if a>b||b>c||c>d||d>data.len{return NONE}
+        if !term_contains(data[a..b],q)&&!term_contains(data[b..c],q){continue}
+        let name=if a==b{std.text.from_utf8_lossy(data[c..d])}else{std.text.from_utf8_lossy(data[a..b])}
+        people.push(Person{index:i,name:move name})
+    }
+    people.sort_by_key(|p:Person|->str{p.name.clone()})
+    let count=std.num.min(PEOPLE_SIZE,people.len())
+    if count>out.len-used{return NONE}
+    for i in 0..count{out[used+i]=people[i].index}
+    used+count
+}

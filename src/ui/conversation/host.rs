@@ -25,6 +25,18 @@ pub struct ConversationLayout {
     pub body_layout: extern "C" fn(f32, f32, f32, f32, f32, *mut f32, usize) -> u64,
     pub footer_layout: extern "C" fn(f32, f32, u32, *mut f32, usize) -> u64,
     pub reactions: extern "C" fn(*const u64, usize, *mut u64, usize) -> u64,
+    pub dialog: extern "C" fn(u32, f32, f32, *mut f32, usize) -> u64,
+    pub directory: extern "C" fn(
+        *const u64,
+        usize,
+        *const u8,
+        usize,
+        *const u8,
+        usize,
+        *mut u64,
+        usize,
+    ) -> u64,
+    pub pull: extern "C" fn(u32, u32, f64, f32, f32, f32, f32, f32, *mut f32, usize) -> u32,
 }
 
 #[derive(Clone, Copy, Default)]

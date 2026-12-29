@@ -1,0 +1,212 @@
+namespace whatsapp
+
+// Shared by the native chat menu and both desktop renderers. The only
+// inputs are display facts. The model binds a clicked role to the current
+// chat after drawing. No contacts, message contents or routes cross here.
+const D_GROUP:u32=1
+const D_MEMBERS:u32=2
+const D_MINE:u32=4
+const D_PHONE:u32=8
+const D_NAMED:u32=16
+const D_CHAT:u32=32
+const D_PIN:u32=64
+const D_ARCHIVE:u32=128
+const D_MUTED:u32=256
+const D_EDIT:u32=512
+const D_ONLINE:u32=1024
+const D_SEEN:u32=2048
+const D_ALWAYS:u32=4096
+const D_TIMED:u32=8192
+const D_UNREAD:u32=16384
+const D_CURRENT:u32=32768
+
+fn pin_archive(mut out:[u8],at:u64,f:u32,menu:bool)->u64{
+    let n=at
+    if (f&D_PIN)!=0{n=control(mut out,n,17,"Unpin")}
+    else{n=control(mut out,n,16,if menu{"Pin to top"}else{"Pin"})}
+    if (f&D_ARCHIVE)!=0{return control(mut out,n,19,"Unarchive")}
+    control(mut out,n,18,"Archive")
+}
+
+fn people_controls(f:u32,mut out:[u8])->u64{
+    let group=(f&D_GROUP)!=0
+    let editable=(f&(D_PHONE|D_MINE))==D_PHONE
+    let n=control(mut out,0,1,if group{"Group"}else{"Contact"})
+    if editable&&(f&D_EDIT)!=0{
+        n=control(mut out,n,3,"First name")
+        n=control(mut out,n,26,"Surname")
+        n=control(mut out,n,27,"Save name (Enter)")
+    }else{n=control(mut out,n,2,"")}
+    if (f&D_PHONE)!=0{n=control(mut out,n,4,"")}
+    if group&&(f&D_MEMBERS)!=0{
+        n=control(mut out,n,5,"members")
+        n=control(mut out,n,10,"Members")
+    }
+    if (f&D_ONLINE)!=0{n=control(mut out,n,6,"online")}
+    else if (f&D_SEEN)!=0{n=control(mut out,n,7,"last seen")}
+    if (f&D_ALWAYS)!=0{n=control(mut out,n,9,"Muted")}
+    else if (f&D_TIMED)!=0{n=control(mut out,n,8,"Muted until")}
+    if !group&&(f&D_MINE)==0{n=control(mut out,n,11,"Message")}
+    if editable{
+        n=control(mut out,n,12,if (f&D_NAMED)!=0{"Rename"}else{"Add to contacts"})
+    }
+    if (f&D_PHONE)!=0{n=control(mut out,n,13,"Copy number")}
+    if (f&D_CHAT)!=0{
+        if (f&D_MUTED)!=0{n=control(mut out,n,15,"Unmute")}
+        else{n=control(mut out,n,14,"Mute")}
+        n=pin_archive(mut out,n,f,false)
+    }
+    n
+}
+
+fn chat_menu(f:u32,native:bool,mut out:[u8])->u64{
+    let n=0u64
+    if native{
+        n=control(mut out,n,24,"Chat info")
+        if (f&D_PHONE)!=0{n=control(mut out,n,13,"Copy number")}
+    }
+    if (f&D_UNREAD)!=0{n=control(mut out,n,20,"Mark as read")}
+    n=pin_archive(mut out,n,f,!native)
+    if native{n=control(mut out,n,23,"")}
+    if (f&D_MUTED)!=0{n=control(mut out,n,15,"Unmute")}
+    else{
+        n=control(mut out,n,21,"Mute for 8 hours")
+        n=control(mut out,n,22,"Mute for a week")
+        n=control(mut out,n,14,if native{"Mute always"}else{"Mute indefinitely"})
+    }
+    if native{
+        if (f&D_CURRENT)!=0{n=control(mut out,n,25,"Close chat")}
+    }else{
+        n=control(mut out,n,23,"")
+        if (f&D_PHONE)!=0{n=control(mut out,n,13,"Copy number")}
+        n=control(mut out,n,24,"Info")
+    }
+    n
+}
+
+fn dialog_controls(surface:u32,f:u32,mut out:[u8])->u64{
+    if surface==21{
+        let mac=(f&1)!=0
+        let archive=(f&2)!=0
+        let n=control(mut out,0,1,if archive{"Archived"}else{"Chats"})
+        n=control(mut out,n,2,"Search")
+        if archive{n=control(mut out,n,3,"Back to chats")}
+        else if !mac{n=control(mut out,n,4,"You")}
+        if !mac{n=control(mut out,n,5,"Settings (Ctrl+,)")}
+        n=control(mut out,n,6,if mac{"New contact (⌘N)"}else{"New contact"})
+        n=control(mut out,n,7,if mac{"Hide the chat list (⌘B)"}else{"Hide the chat list (Ctrl+B)"})
+        if archive{
+            n=control(mut out,n,8,"Nothing archived")
+            return control(mut out,n,9,"Archived chats appear here.")
+        }
+        if (f&4)!=0{
+            n=control(mut out,n,8,"Loading your chats")
+            return control(mut out,n,9,"Receiving history from your phone.")
+        }
+        n=control(mut out,n,8,"No chats yet")
+        return control(mut out,n,9,"New chats appear here. You can start one from your phone.")
+    }
+    if surface>=17&&surface<=20{return inbox_parts(surface,f,mut out)}
+    if surface==10{return people_controls(f,mut out)}
+    if surface==11{
+        let n=control(mut out,0,1,"Forward message")
+        n=control(mut out,n,2,"Search chats")
+        return control(mut out,n,3,"No writable chats found")
+    }
+    if surface==12{
+        let g=shortcuts(f!=0)
+        let n=control(mut out,0,1,"Controls and shortcuts")
+        for item in g.rows{
+            if item.section{continue}
+            n=control(mut out,n,2,item.keys)
+            n=control(mut out,n,3,item.action)
+        }
+        return n
+    }
+    if surface==13{
+        let n=control(mut out,0,1,"About")
+        n=control(mut out,n,2,"Whatsapp")
+        n=control(mut out,n,3,"Version")
+        n=control(mut out,n,4,ABOUT_CLIENT)
+        n=control(mut out,n,5,ABOUT_NOTICE)
+        n=control(mut out,n,6,"Source code")
+        return control(mut out,n,7,"whatsapp-rust")
+    }
+    if surface==14||surface==15{return chat_menu(f,surface==15,mut out)}
+    if surface==16{
+        let n=control(mut out,0,30,"New contact…")
+        n=control(mut out,n,31,"Settings…")
+        n=control(mut out,n,32,"Keyboard shortcuts")
+        n=control(mut out,n,33,"About Whatsapp")
+        if f==0{n=control(mut out,n,34,"Reconnect")}
+        return n
+    }
+    0
+}
+
+// Geometry in points. Row fields are height, scroll limit, avatar size,
+// avatar center, text origin, right inset and hover radius. Op 1 consumes
+// measured native button widths and emits the centered start of one row.
+@export("desk_dialog_layout")
+pub fn dialog_layout(op:u32,width:f32,spacing:f32,mut values:[f32])->u64{
+    if op==1{
+        let count=0u64
+        let used=0.0f32
+        for i in 0..values.len{
+            let next=if i==0{values[i]}else{used+spacing+values[i]}
+            if i>0&&next>width{break}
+            used=next
+            count+=1
+        }
+        if count>0{values[0]=std.num.max(0.0,width-used)/2.0}
+        return count
+    }
+    if values.len<8{return 0}
+    let window=width
+    if op==10{
+        let photo=std.num.min(240.0,std.num.max(120.0,window*0.34))
+        let rows=std.num.min(8.0,std.num.max(2.0,((window-photo-300.0)/30.0).floor()))
+        values[0]=30.0;values[1]=30.0*rows
+        values[2]=24.0;values[3]=16.0;values[4]=34.0;values[5]=6.0;values[6]=6.0;values[7]=photo
+    }else if op==11{
+        values[0]=52.0;values[1]=std.num.min(420.0,std.num.max(156.0,window-220.0))
+        values[2]=38.0;values[3]=23.0;values[4]=50.0;values[5]=12.0;values[6]=8.0
+    }else if op==12{
+        values[1]=std.num.max(160.0,window-144.0)
+    }
+    0
+}
+
+// Full-window renderer. A result and a chat can name the same conversation
+// but only chats own unread badges, draft precedence, ticks and pin state.
+// Message rows retain their original sender and search target.
+fn inbox_parts(surface:u32,f:u32,mut out:[u8])->u64{
+    let chat=surface==17
+    let group=(f&512)!=0
+    let sent=(f&256)!=0
+    let n=0u64
+    if chat&&(f&1)!=0{n=control(mut out,n,1,"")}
+    else if (f&2)!=0{n=control(mut out,n,2,"")}
+    if surface==20{return control(mut out,n,16,"Archived")}
+    if surface==19{return control(mut out,n,15,"+")}
+    if chat{
+        if (f&4)!=0{
+            n=control(mut out,n,3,"")
+            if (f&8)==0{n=control(mut out,n,4,"")}
+            n=control(mut out,n,5,"")
+        }
+        if (f&8)!=0{n=control(mut out,n,6,"")}
+        if (f&16)!=0{n=control(mut out,n,7,"")}
+        if (f&32)!=0{
+            if group{return control(mut out,n,9," is typing…")}
+            return control(mut out,n,8,"typing…")
+        }
+        if (f&64)!=0{return control(mut out,n,10,"Draft: ")}
+        if (f&128)==0{return n}
+    }
+    if sent{
+        if chat{n=control(mut out,n,11,"")}
+        else{n=control(mut out,n,14,"You: ")}
+    }else if group{n=control(mut out,n,12,": ")}
+    control(mut out,n,13,"")
+}

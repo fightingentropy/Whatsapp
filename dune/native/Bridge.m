@@ -114,33 +114,50 @@ static void Menu(NSString *key){
     HidePreview();
     if(Host.shot.length)return;
     NSMenu *menu=[NSMenu new];
-    if(!key.length){
-        Item(menu,@"New contact…",@"new",@"",0);
-        Item(menu,@"Settings…",@"settings",@"",0);
-        Item(menu,@"Keyboard shortcuts",@"shortcuts",@"",0);
-        Item(menu,@"About Whatsapp",@"about",@"",0);
-        if(![Host.inbox[@"connected"] boolValue])Item(menu,@"Reconnect",@"reconnect",@"",0);
-    }else{
+    uint32_t flags=[Host.inbox[@"connected"] boolValue];
+    if(key.length){
         Record chat=nil;
         for(Record r in A(Host.inbox[@"rows"]))if([r[@"id"] isEqual:key]&&[r[@"kind"] isEqual:@"chat"]){chat=r;break;}
         Record open=D(Host.inbox[@"header"]);
         BOOL current=[S(open[@"id"]) isEqual:key];
         if(!chat&&current)chat=open;
         if(!chat)return;
-        Item(menu,@"Chat info",@"info",key,0);
-        if(([chat[@"phone"] isKindOfClass:NSString.class]&&S(chat[@"phone"]).length)||([chat[@"phone"] isKindOfClass:NSNumber.class]&&[chat[@"phone"] boolValue]))Item(menu,@"Copy number",@"number",key,0);
-        if([chat[@"unread"] integerValue])Item(menu,@"Mark as read",@"read",key,0);
-        BOOL pinned=[chat[@"pinned"] boolValue],archived=[chat[@"archived"] boolValue];
-        Item(menu,pinned?@"Unpin":@"Pin",@"pin",key,!pinned);
-        Item(menu,archived?@"Unarchive":@"Archive",@"archive",key,!archived);
-        [menu addItem:NSMenuItem.separatorItem];
-        if([chat[@"muted"] boolValue])Item(menu,@"Unmute",@"mute",key,-1);
-        else{
-            Item(menu,@"Mute for 8 hours",@"mute",key,28800);
-            Item(menu,@"Mute for a week",@"mute",key,604800);
-            Item(menu,@"Mute always",@"mute",key,0);
+        BOOL phone=([chat[@"phone"] isKindOfClass:NSString.class]&&S(chat[@"phone"]).length)
+            ||([chat[@"phone"] isKindOfClass:NSNumber.class]&&[chat[@"phone"] boolValue]);
+        flags=(phone?8:0)|([chat[@"pinned"] boolValue]?64:0)|([chat[@"archived"] boolValue]?128:0)
+            |([chat[@"muted"] boolValue]?256:0)|([chat[@"unread"] integerValue]?16384:0)|(current?32768:0);
+    }
+    // Dune decides visibility, captions and order. Only recognized roles
+    // can bind to existing commands on the selected model identifier.
+    uint8_t bytes[512];
+    size_t end=desk_controls(key.length?15:16,flags,bytes,sizeof bytes);
+    if(end>sizeof bytes)return;
+    for(size_t pos=0;pos<end;){
+        if(end-pos<2)return;
+        uint8_t role=bytes[pos++],n=bytes[pos++];
+        if(n>end-pos)return;
+        NSString *label=[[NSString alloc] initWithBytes:bytes+pos length:n encoding:NSUTF8StringEncoding];
+        if(!label)return;
+        pos+=n;
+        switch(role){
+            case 13:Item(menu,label,@"number",key,0);break;
+            case 14:Item(menu,label,@"mute",key,0);break;
+            case 15:Item(menu,label,@"mute",key,-1);break;
+            case 16:case 17:Item(menu,label,@"pin",key,role==16);break;
+            case 18:case 19:Item(menu,label,@"archive",key,role==18);break;
+            case 20:Item(menu,label,@"read",key,0);break;
+            case 21:Item(menu,label,@"mute",key,28800);break;
+            case 22:Item(menu,label,@"mute",key,604800);break;
+            case 23:[menu addItem:NSMenuItem.separatorItem];break;
+            case 24:Item(menu,label,@"info",key,0);break;
+            case 25:Item(menu,label,@"closeChat",key,0);break;
+            case 30:Item(menu,label,@"new",@"",0);break;
+            case 31:Item(menu,label,@"settings",@"",0);break;
+            case 32:Item(menu,label,@"shortcuts",@"",0);break;
+            case 33:Item(menu,label,@"about",@"",0);break;
+            case 34:Item(menu,label,@"reconnect",@"",0);break;
+            default:return;
         }
-        if(current)Item(menu,@"Close chat",@"closeChat",key,0);
     }
     [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
 }

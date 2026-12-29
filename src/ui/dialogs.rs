@@ -6,6 +6,11 @@ use crate::app::App;
 use crate::model::{Action, Dialog};
 use crate::theme::{self, Icon};
 
+mod people;
+pub(super) mod plan;
+pub(super) use people::context_menu;
+use people::{chat_info, forward};
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(dialog) = app.dialog.clone() else {
         return;
@@ -51,120 +56,6 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-fn forward(app: &mut App, ui: &mut egui::Ui, from_chat: &str, message: &str) {
-    let palette = app.palette;
-    title(ui, app, "Forward message");
-    let width = ui.available_width();
-    let search = super::widgets::search_field(
-        ui,
-        &palette,
-        egui::Id::new("forward-search"),
-        &mut app.forward_search,
-        "Search chats",
-        width,
-    );
-    if ui.memory(|memory| memory.focused().is_none()) {
-        search.request_focus();
-    }
-    ui.add_space(4.0);
-
-    let needle = app.forward_search.trim().to_lowercase();
-    // Indices stay valid for this frame: actions apply after drawing. Only
-    // the rows drawn below copy anything.
-    let mut chats: Vec<usize> = app
-        .chats
-        .iter()
-        .enumerate()
-        .filter(|(_, chat)| chat.kind != crate::model::ChatKind::Broadcast && !chat.read_only)
-        .filter(|(_, chat)| {
-            needle.is_empty()
-                || app.chat_title(chat).to_lowercase().contains(&needle)
-                || chat.phone().is_some_and(|phone| phone.contains(&needle))
-        })
-        .map(|(index, _)| index)
-        .collect();
-    chats.sort_by_key(|&index| std::cmp::Reverse(app.chats[index].last_activity));
-
-    let row_height = 52.0;
-    let max_height = (ui.ctx().content_rect().height() - 220.0).clamp(row_height * 3.0, 420.0);
-    let mut destination = None;
-    egui::ScrollArea::vertical()
-        .id_salt("forward-chats")
-        .max_height(max_height)
-        .auto_shrink([false, true])
-        .show_rows(ui, row_height, chats.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for &index in &chats[range] {
-                let title = app.chat_title(&app.chats[index]);
-                let id = app.chats[index].id.clone();
-                let (rect, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
-                if ui.is_rect_visible(rect) {
-                    if response.hovered() {
-                        ui.painter().rect_filled(rect, 8.0, palette.surface_hover);
-                    }
-                    let avatar = egui::Rect::from_center_size(
-                        pos2(rect.left() + 23.0, rect.center().y),
-                        egui::Vec2::splat(38.0),
-                    );
-                    let picture = app.avatar(&id);
-                    super::widgets::paint_avatar(
-                        ui,
-                        &palette,
-                        avatar,
-                        &title,
-                        &id,
-                        picture.as_deref(),
-                    );
-                    let line = super::widgets::line(
-                        ui,
-                        &title,
-                        theme::medium(14.5),
-                        palette.text,
-                        rect.width() - 62.0,
-                        1,
-                    );
-                    line.paint(
-                        ui,
-                        pos2(rect.left() + 50.0, rect.center().y - line.size().y / 2.0),
-                        palette.text,
-                    );
-                    ui.painter().hline(
-                        (rect.left() + 50.0)..=rect.right(),
-                        rect.bottom() - 0.5,
-                        Stroke::new(1.0, palette.outline),
-                    );
-                }
-                if response
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    destination = Some(id);
-                }
-            }
-        });
-    if chats.is_empty() {
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            theme::text(
-                ui,
-                "No writable chats found",
-                theme::regular(13.5),
-                palette.secondary,
-            );
-        });
-        ui.add_space(12.0);
-    }
-    if let Some(to_chat) = destination {
-        app.actions.push(Action::Forward {
-            from_chat: from_chat.to_owned(),
-            message: message.to_owned(),
-            to_chat,
-        });
-    }
-}
-
 fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
     let palette = app.palette;
     ui.horizontal(|ui| {
@@ -182,72 +73,32 @@ fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
 
 fn shortcuts(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    title(ui, app, "Controls and shortcuts");
-    let composing = [
-        (
-            if app.settings.enter_sends {
-                "Enter"
-            } else {
-                "Ctrl+Enter"
-            },
-            "Send message",
-        ),
-        (
-            if app.settings.enter_sends {
-                "Shift+Enter"
-            } else {
-                "Enter"
-            },
-            "New line",
-        ),
-        ("*text*", "Bold"),
-        ("_text_", "Italic"),
-        ("~text~", "Strikethrough"),
-        (":name", "Find an emoji"),
-        ("@name", "Mention someone in a group"),
-        ("Drop files", "Attach files to the message"),
-        (
-            "Microphone",
-            "Record a voice message; Enter sends, Escape cancels",
-        ),
-        ("Right-click", "Message actions"),
-    ];
-    let shortcuts: Vec<_> = composing
-        .into_iter()
-        .chain(super::keys::SHORTCUTS.iter().copied())
-        .collect();
-    // Reserve enough width for the longest shortcut before laying out the grid.
-    let keys_width = shortcuts
+    let sheet = plan::Sheet::new(12, app.settings.enter_sends.into());
+    title(ui, app, sheet.label(1));
+    let rows = sheet.items().skip(1).map(|(_, s)| s).collect::<Vec<_>>();
+    let rows = rows.as_chunks::<2>().0;
+    let keys_width = rows
         .iter()
-        .map(|(keys, _)| {
+        .map(|[key, _]| {
             ui.painter()
-                .layout_no_wrap(
-                    super::keys::label(keys),
-                    theme::semibold(13.0),
-                    egui::Color32::WHITE,
-                )
+                .layout_no_wrap((*key).to_owned(), theme::semibold(13.), palette.text)
                 .size()
                 .x
         })
-        .fold(0.0, f32::max);
+        .fold(0., f32::max);
     egui::ScrollArea::vertical()
         .id_salt("controls-help")
-        .max_height((ui.ctx().content_rect().height() - 144.0).max(160.0))
+        .max_height(plan::dimensions(12, ui)[1])
         .auto_shrink([false, true])
         .show(ui, |ui| {
             egui::Grid::new("shortcuts")
                 .num_columns(2)
                 .min_col_width(keys_width)
-                .spacing([18.0, 8.0])
+                .spacing([18., 8.])
                 .show(ui, |ui| {
-                    for (keys, what) in shortcuts {
-                        theme::text(
-                            ui,
-                            super::keys::label(keys),
-                            theme::semibold(13.0),
-                            palette.text,
-                        );
-                        theme::paragraph(ui, what, theme::regular(13.0), palette.secondary);
+                    for &[keys, what] in rows {
+                        theme::text(ui, keys, theme::semibold(13.), palette.text);
+                        theme::paragraph(ui, what, theme::regular(13.), palette.secondary);
                         ui.end_row();
                     }
                 });
@@ -256,41 +107,32 @@ fn shortcuts(app: &mut App, ui: &mut egui::Ui) {
 
 fn about(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    title(ui, app, "About");
+    let sheet = plan::Sheet::new(13, 0);
+    title(ui, app, sheet.label(1));
     ui.horizontal(|ui| {
         let (logo, _) = ui.allocate_exact_size(egui::Vec2::splat(44.0), egui::Sense::hover());
         theme::logo(ui, logo.center(), 44.0);
         ui.vertical(|ui| {
-            theme::text(ui, "Whatsapp", theme::bold(17.0), palette.text);
+            theme::text(ui, sheet.label(2), theme::bold(17.0), palette.text);
             theme::text(
                 ui,
-                format!("Version {}", env!("CARGO_PKG_VERSION")),
+                format!("{} {}", sheet.label(3), env!("CARGO_PKG_VERSION")),
                 theme::regular(13.0),
                 palette.secondary,
             );
         });
     });
     ui.add_space(6.0);
-    theme::paragraph(
-        ui,
-        "A native WhatsApp client written in Rust with egui. It connects through whatsapp-rust. Messages are end-to-end encrypted on this device.",
-        theme::regular(13.0),
-        palette.text,
-    );
-    theme::paragraph(
-        ui,
-        "This is an unofficial client. Using it may be against WhatsApp's terms of service and could get an account suspended.",
-        theme::regular(12.5),
-        palette.secondary,
-    );
+    theme::paragraph(ui, sheet.label(4), theme::regular(13.0), palette.text);
+    theme::paragraph(ui, sheet.label(5), theme::regular(12.5), palette.secondary);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if theme::link(ui, "Source code", theme::medium(13.0), palette.link).clicked() {
+        if theme::link(ui, sheet.label(6), theme::medium(13.0), palette.link).clicked() {
             app.actions
                 .push(Action::OpenUrl(env!("CARGO_PKG_REPOSITORY").to_owned()));
         }
         theme::text(ui, "·", theme::regular(13.0), palette.dim);
-        if theme::link(ui, "whatsapp-rust", theme::medium(13.0), palette.link).clicked() {
+        if theme::link(ui, sheet.label(7), theme::medium(13.0), palette.link).clicked() {
             app.actions.push(Action::OpenUrl(
                 "https://github.com/oxidezap/whatsapp-rust".to_owned(),
             ));
@@ -509,310 +351,6 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-fn chat_info(app: &mut App, ui: &mut egui::Ui, id: &str) {
-    let palette = app.palette;
-    // Group members may not have an existing chat.
-    let chat = app
-        .chat(id)
-        .cloned()
-        .unwrap_or_else(|| crate::model::Chat::new(id.to_owned(), app.display_name(id)));
-    let has_chat = app.chat(id).is_some();
-    let name = app.chat_title(&chat);
-    title(ui, app, if chat.is_group() { "Group" } else { "Contact" });
-    // Scale the photo and member list to fit the window.
-    let window = ui.ctx().content_rect().height();
-    let photo = (window * 0.34).clamp(120.0, 240.0);
-    let picture = app.avatar_full(id).or_else(|| app.avatar(id));
-    let mine = app.me.as_deref() == Some(id);
-    let editable = chat.phone().is_some() && !mine;
-    // Saving or cancelling leaves the editor buffer checked out.
-    let mut editing = app.contact_edit.take().filter(|_| editable);
-    let mut saved = None;
-    ui.vertical_centered(|ui| {
-        super::widgets::avatar(ui, &palette, &name, id, photo, picture.as_deref());
-        ui.add_space(6.0);
-        if let Some((first, last)) = editing.as_mut() {
-            let mut submit = false;
-            ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 288.0).max(0.0) / 2.0);
-                let name_field = |ui: &mut egui::Ui, buffer: &mut String, salt: &str, hint| {
-                    Frame::new()
-                        .fill(palette.surface)
-                        .corner_radius(CornerRadius::same(theme::RADIUS))
-                        .inner_margin(Margin::symmetric(10, 5))
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(buffer)
-                                    .id(egui::Id::new(salt))
-                                    .hint_text(
-                                        egui::RichText::new(hint)
-                                            .color(palette.dim)
-                                            .font(theme::semibold(15.0)),
-                                    )
-                                    .font(theme::semibold(15.0))
-                                    .text_color(palette.text)
-                                    .frame(Frame::NONE)
-                                    .desired_width(108.0),
-                            )
-                        })
-                        .inner
-                };
-                let first_field = name_field(ui, first, "contact-first", "First name");
-                let last_field = name_field(ui, last, "contact-last", "Surname");
-                if ui.memory(|memory| memory.focused().is_none()) {
-                    first_field.request_focus();
-                }
-                submit = (first_field.lost_focus() || last_field.lost_focus())
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                if theme::icon_button(
-                    ui,
-                    Icon::Check,
-                    18.0,
-                    palette.secondary,
-                    palette.accent,
-                    "Save name (Enter)",
-                )
-                .clicked()
-                {
-                    submit = true;
-                }
-            });
-            if submit && !(first.trim().is_empty() && last.trim().is_empty()) {
-                saved = Some((first.trim().to_owned(), last.trim().to_owned()));
-            }
-        } else {
-            super::widgets::selectable_rich_text(ui, &name, theme::bold(19.0), palette.text);
-        }
-        if let Some(phone) = chat.phone() {
-            theme::selectable_text(
-                ui,
-                crate::util::phone(phone),
-                theme::regular(13.5),
-                palette.secondary,
-            );
-        }
-        if chat.is_group() && !chat.participants.is_empty() {
-            theme::text(
-                ui,
-                format!("{} members", chat.participants.len()),
-                theme::regular(13.5),
-                palette.secondary,
-            );
-        }
-        if let Some(presence) = app.presence.get(id) {
-            let status = if presence.online {
-                "online".to_owned()
-            } else if let Some(seen) = presence.last_seen {
-                format!("last seen {}", crate::util::chat_stamp(seen).to_lowercase())
-            } else {
-                String::new()
-            };
-            if !status.is_empty() {
-                theme::text(ui, status, theme::regular(12.5), palette.dim);
-            }
-        }
-    });
-    if let Some((first, last)) = saved {
-        editing = None;
-        app.actions.push(Action::SaveContact {
-            id: id.to_owned(),
-            first,
-            last,
-        });
-    }
-    app.contact_edit = editing;
-    ui.add_space(8.0);
-    if chat.is_group() && !chat.participants.is_empty() {
-        // Resolved once per name change, not every frame.
-        let names = app.member_names(&chat);
-        let members = &names.list;
-        theme::text(
-            ui,
-            format!("Members ({})", members.len()),
-            theme::medium(12.5),
-            palette.secondary,
-        );
-        ui.add_space(4.0);
-        // Limit the visible rows because groups can have thousands of members.
-        let row_height = 30.0;
-        let rows = ((window - photo - 300.0) / row_height)
-            .floor()
-            .clamp(2.0, 8.0);
-        let mut open = None;
-        egui::ScrollArea::vertical()
-            .id_salt("members")
-            .max_height(row_height * rows)
-            .auto_shrink([false, true])
-            .show_rows(ui, row_height, members.len(), |ui, range| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (member, name) in &members[range] {
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), row_height),
-                        egui::Sense::click(),
-                    );
-                    if ui.is_rect_visible(rect) {
-                        if response.hovered() {
-                            ui.painter().rect_filled(rect, 6.0, palette.surface_hover);
-                        }
-                        let picture = app.avatar(member);
-                        let avatar = egui::Rect::from_center_size(
-                            egui::pos2(rect.left() + 16.0, rect.center().y),
-                            egui::Vec2::splat(24.0),
-                        );
-                        super::widgets::paint_avatar(
-                            ui,
-                            &palette,
-                            avatar,
-                            name.trim_start_matches('~'),
-                            member,
-                            picture.as_deref(),
-                        );
-                        let line = super::widgets::line(
-                            ui,
-                            name,
-                            theme::regular(13.0),
-                            palette.text,
-                            rect.width() - 40.0,
-                            1,
-                        );
-                        line.paint(
-                            ui,
-                            egui::pos2(rect.left() + 34.0, rect.center().y - line.size().y / 2.0),
-                            palette.text,
-                        );
-                    }
-                    if response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        open = Some(member.clone());
-                    }
-                }
-            });
-        if let Some(member) = open
-            && Some(member.as_str()) != app.me.as_deref()
-        {
-            app.actions
-                .push(Action::ShowDialog(Dialog::ChatInfo(member)));
-        }
-        ui.add_space(6.0);
-    }
-    if let Some(until) = chat.muted_until {
-        theme::text(
-            ui,
-            if until == 0 {
-                "Muted".to_owned()
-            } else {
-                format!("Muted until {}", crate::util::chat_stamp(until))
-            },
-            theme::regular(12.5),
-            palette.secondary,
-        );
-    }
-    ui.add_space(4.0);
-    // Center the available actions below the picture.
-    let mut buttons: Vec<(Icon, &str, Vec<Action>)> = Vec::new();
-    if !chat.is_group() && !mine {
-        buttons.push((
-            Icon::MessageCircle,
-            "Message",
-            vec![
-                Action::StartChat {
-                    id: chat.id.clone(),
-                    name: name.clone(),
-                },
-                Action::CloseDialog,
-            ],
-        ));
-    }
-    if editable {
-        let known = app
-            .contacts
-            .get(id)
-            .and_then(|contact| contact.full_name.as_deref())
-            .is_some_and(|full| !full.is_empty());
-        buttons.push((
-            Icon::User,
-            if known { "Rename" } else { "Add to contacts" },
-            vec![Action::EditContact(name.trim_start_matches('~').to_owned())],
-        ));
-    }
-    if let Some(phone) = chat.phone() {
-        buttons.push((
-            Icon::Copy,
-            "Copy number",
-            vec![Action::CopyText(format!("+{phone}"))],
-        ));
-    }
-    if has_chat {
-        let muted = chat.muted(crate::util::now());
-        buttons.push(if muted {
-            (
-                Icon::Bell,
-                "Unmute",
-                vec![Action::SetMuted(chat.id.clone(), None)],
-            )
-        } else {
-            (
-                Icon::BellOff,
-                "Mute",
-                vec![Action::SetMuted(chat.id.clone(), Some(0))],
-            )
-        });
-        buttons.push((
-            if chat.pinned { Icon::PinOff } else { Icon::Pin },
-            if chat.pinned { "Unpin" } else { "Pin" },
-            vec![Action::SetPinned(chat.id.clone(), !chat.pinned)],
-        ));
-        buttons.push((
-            Icon::Archive,
-            if chat.archived {
-                "Unarchive"
-            } else {
-                "Archive"
-            },
-            vec![
-                Action::SetArchived(chat.id.clone(), !chat.archived),
-                Action::CloseDialog,
-            ],
-        ));
-    }
-    let spacing = ui.spacing().item_spacing.x;
-    let available = ui.available_width();
-    let mut fired: Option<Vec<Action>> = None;
-    let mut start = 0;
-    while start < buttons.len() {
-        // Fit and center as many buttons as each row allows.
-        let mut end = start;
-        let mut total = 0.0;
-        while end < buttons.len() {
-            let width = theme::soft_button_width(ui, buttons[end].1, true);
-            let grown = if end == start {
-                width
-            } else {
-                total + spacing + width
-            };
-            if end > start && grown > available {
-                break;
-            }
-            total = grown;
-            end += 1;
-        }
-        ui.horizontal(|ui| {
-            ui.add_space((available - total).max(0.0) / 2.0);
-            for (icon, label, actions) in &buttons[start..end] {
-                if theme::soft_button(ui, &palette, Some(*icon), label, false).clicked() {
-                    fired = Some(actions.clone());
-                }
-            }
-        });
-        start = end;
-    }
-    if let Some(actions) = fired {
-        app.actions.extend(actions);
-    }
-}
-
 /// A filled button for a destructive action.
 fn danger_button(ui: &mut egui::Ui, app: &mut App, label: &str) -> bool {
     let palette = app.palette;
@@ -841,7 +379,14 @@ fn danger_button(ui: &mut egui::Ui, app: &mut App, label: &str) -> bool {
         .clicked()
 }
 
-#[cfg(test)]
+#[cfg(feature = "demo")]
+pub fn verify_sheets() {
+    assert!(crate::desktop_text::current().is_some());
+    tests::replay();
+    plan::verify();
+}
+
+#[cfg(any(feature = "demo", test))]
 mod tests {
     use super::*;
     use crate::model::{Chat, Contact};
@@ -915,7 +460,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[cfg_attr(test, test)]
     fn forward_lists_writable_chats_newest_first_and_filters() {
         let (mut app, ctx) = app("forward");
         let direct = "4915112345@s.whatsapp.net";
@@ -968,7 +513,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[cfg_attr(test, test)]
     fn group_info_lists_cached_members_and_opens_one() {
         let (mut app, ctx) = app("members");
         for (id, name) in [("1@s.whatsapp.net", "Ada"), ("2@s.whatsapp.net", "Bob")] {
@@ -1009,5 +554,11 @@ mod tests {
                 "2@s.whatsapp.net".into()
             ))]
         );
+    }
+
+    #[cfg(feature = "demo")]
+    pub(super) fn replay() {
+        forward_lists_writable_chats_newest_first_and_filters();
+        group_info_lists_cached_members_and_opens_one();
     }
 }

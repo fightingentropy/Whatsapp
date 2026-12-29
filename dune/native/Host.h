@@ -29,6 +29,9 @@ extern uint64_t desk_media_size(float,float,float,float,uint32_t,float *,size_t)
 extern uint64_t desk_markup(const uint32_t *,size_t,const uint32_t *,size_t,uint32_t *,size_t);
 extern uint64_t desk_copy(const uint8_t *,size_t,const uint64_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t);
 extern uint32_t desk_selection(uint32_t,const float *,size_t,float *,size_t);
+extern uint32_t desk_archive_pull(uint32_t,uint32_t,double,float,float,float,float,float,float *,size_t);
+extern uint64_t desk_dialog_layout(uint32_t,float,float,float *,size_t);
+extern uint64_t desk_directory(const uint64_t *,size_t,const uint8_t *,size_t,const uint8_t *,size_t,uint64_t *,size_t);
 extern uint64_t desk_controls(uint32_t,uint32_t,uint8_t *,size_t);
 extern uint32_t desk_compose_event(uint32_t,uint32_t);
 extern uint64_t desk_choice(uint64_t,uint64_t,uint64_t,uint32_t);
@@ -54,6 +57,9 @@ typedef struct {
     uint64_t (*body_layout)(float,float,float,float,float,float *,size_t);
     uint64_t (*footer_layout)(float,float,uint32_t,float *,size_t);
     uint64_t (*reactions)(const uint64_t *,size_t,uint64_t *,size_t);
+    uint64_t (*dialog)(uint32_t,float,float,float *,size_t);
+    uint64_t (*directory)(const uint64_t *,size_t,const uint8_t *,size_t,const uint8_t *,size_t,uint64_t *,size_t);
+    uint32_t (*pull)(uint32_t,uint32_t,double,float,float,float,float,float,float *,size_t);
 } ConversationLayout;
 typedef struct {
     uint64_t (*markup)(const uint32_t *,size_t,const uint32_t *,size_t,uint32_t *,size_t);

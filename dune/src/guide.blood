@@ -80,6 +80,8 @@ fn backdrop(mut v:ui.View<Msg>,key:str,c:Colors){
     click(mut v,"Dismiss",.Action("dismissGuide"))
 }
 
+const ABOUT_CLIENT:str="A native Mac client built with Blood Dune, Rust and egui. It connects through whatsapp-rust. Messages are end-to-end encrypted on this device."
+const ABOUT_NOTICE:str="This is an unofficial client. Using it may be against WhatsApp’s terms of service and could get an account suspended."
 fn about_sheet(g:Guide,mut v:ui.View<Msg>,c:Colors){
     backdrop(mut v,"above",c)
     v.col("card",ui.Box{w:.Fixed(510.0),h:.Fixed(348.0),align:.Center,pad:ui.Insets.all(28.0),style:fill(mut v,c.base,18.0)}){mut v=>
@@ -88,8 +90,8 @@ fn about_sheet(g:Guide,mut v:ui.View<Msg>,c:Colors){
         label(mut v,"name","Whatsapp",22.0,c.ink,true)
         label(mut v,"version","Version ${g.version}",13.0,c.muted)
         v.spacer("body",.Fill,.Fixed(22.0))
-        v.text_box("client","A native Mac client built with Blood Dune, Rust and egui. It connects through whatsapp-rust. Messages are end-to-end encrypted on this device.",.Fill,.Fixed(68.0),font(mut v,14.0,c.ink))
-        v.text_box("notice","This is an unofficial client. Using it may be against WhatsApp’s terms of service and could get an account suspended.",.Fill,.Fixed(60.0),font(mut v,13.5,c.muted))
+        v.text_box("client",ABOUT_CLIENT,.Fill,.Fixed(68.0),font(mut v,14.0,c.ink))
+        v.text_box("notice",ABOUT_NOTICE,.Fill,.Fixed(60.0),font(mut v,13.5,c.muted))
         v.spacer("links",.Fill,.Fill)
         v.row("actions",ui.Box{w:.Hug,gap:10.0}){mut v=>
             filter_button(mut v,c,"source","Source code",true,.Action("aboutSource"))

@@ -95,7 +95,7 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 126 } else { 125 }
+    if cfg!(feature = "fixture") { 128 } else { 127 }
 }
 
 // Invoked before the host starts AppKit. The read-only archive agent and
@@ -187,6 +187,17 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
                 app.chat_search.hits = vec![sample; 24];
             }
             Some("dune-suggestions") => replay::verify_picker(layout, &dir),
+            Some("dune-inbox") => {
+                App::verify_directory();
+                whatsapp::ui::chats::verify_inbox();
+            }
+            Some("dune-sheets") => {
+                whatsapp::ui::dialogs::verify_sheets();
+                app.dialog = Some(whatsapp::model::Dialog::Forward {
+                    chat: app.open_chat.clone().unwrap(),
+                    message: "ada-link".into(),
+                });
+            }
             Some("dune-paging") => App::verify_paging(&dir),
             Some("dune-window") => replay::verify_window(layout, &dir),
             Some("dune-copy") => replay::verify_copy(layout, &dir),

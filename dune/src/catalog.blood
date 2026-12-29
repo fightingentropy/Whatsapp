@@ -1,7 +1,8 @@
 namespace whatsapp
 
-// The core owns chat IDs, normalized text and avatar handles. Read two words
-// per chat on an ordinary refresh. Search text is fetched only while filtering.
+// The model calls the shared Dune directory projection synchronously. The
+// window pages its ordered indices and fetches the exact navigation ID only
+// when requested. No per-field search round trips or retained pointers.
 const ARCHIVED:u64=1
 const UNREAD:u64=2
 const GROUP:u64=4
@@ -22,30 +23,6 @@ fn lookup(field:u64,i:u64,mut buf:[u8])->str needs{Host}{
     }
     ""
 }
-fn chat_matches(flags:u64,i:u64,needle:str,own:bool,archived:bool,mut buf:[u8])->bool needs{Host}{
-    if needle==""{return ((flags&ARCHIVED)!=0)==archived}
-    // A search always spans both folders. Match plain text, never patterns.
-    ((flags&OWN_CHAT)!=0&&own)
-        || std.text.contains(lookup(2,i,mut buf),needle)
-        || std.text.contains(lookup(3,i,mut buf),needle)
-        || std.text.contains(lookup(4,i,mut buf),needle)
-}
-fn contacts(meta:[u64],needle:str,mut buf:[u8])->Vec<Person> needs{Host}{
-    let people:Vec<Person> = []
-    if needle!=""{
-        for i in 0..meta[1]{
-            // Only a phone contact, excluding self and existing chats.
-            if meta[3+2*meta[0]+i]!=1{continue}
-            let name=lookup(5,i,mut buf)
-            if std.text.contains(name,needle)||std.text.contains(lookup(6,i,mut buf),needle){
-                if name==""{name=lookup(7,i,mut buf)}
-                people.push(Person{index:i,name:move name})
-            }
-        }
-        people.sort_by_key(|p:Person|->str{p.name.clone()})
-    }
-    move people
-}
 // Navigation uses the very same stable projection as the visible page.
 // Option+arrows cycle chats only. Supplementary contact and message hits
 // have their own search cursor. A jump from a different page starts at the
@@ -61,33 +38,17 @@ fn target_index(count:u64,active:u64,offset:u64,down:bool)->u64{
 }
 fn project(mut s:State,navigate:u32=0)->bool needs{Host}{
     provide{std.mem.Arena}{
-        let small:[u64]=std.slice.new<u64>(0,0u64)
-        let words=Host.index(mut small,navigate)
-        if words<3{return false}
-        let meta:[u64]=std.slice.new<u64>(words,0u64)
-        if Host.index(mut meta,navigate)!=words{return false}
-        let buf:[u8]=std.slice.new<u8>(2048,0u8)
-        let needle=lookup(0,0,mut buf)
-        let own=needle!=""&&(std.text.contains("me",needle)||std.text.contains(lookup(1,0,mut buf),needle))
         let mode=if s.filter=="unread"{1u64}else if s.filter=="groups"{2u64}else{0u64}
-        let chats:Vec<u64> = []
-        let archives=0u64
-        for i in 0..meta[0]{
-            let flags=meta[3+2*i]
-            if (flags&ARCHIVED)!=0{archives+=1}
-            if mode==1&&(flags&UNREAD)==0{continue}
-            if mode==2&&(flags&GROUP)==0{continue}
-            if chat_matches(flags,i,needle,own,meta[2]!=0,mut buf){chats.push(i)}
-        }
-        // Stable passes keep incoming order on ties, newest pinned chats first.
-        chats.sort_by_key(|i:u64|->u64{NONE-meta[4+2*i]})
-        chats.sort_by_key(|i:u64|->u64{PINNED-(meta[3+2*i]&PINNED)})
-        let active=NONE
-        if navigate!=0||!s.side{
-            for i in 0..chats.len(){
-                if (meta[3+2*chats[i]]&ACTIVE_CHAT)!=0{active=i;break}
-            }
-        }
+        let intent=navigate|(mode.to_u32()<<2)
+        let small:[u64]=std.slice.new<u64>(0,0u64)
+        let words=Host.index(mut small,intent)
+        if words<4{return false}
+        let meta:[u64]=std.slice.new<u64>(words,0u64)
+        if Host.index(mut meta,intent)!=words||meta[0]>words-4||meta[1]>PEOPLE_SIZE{return false}
+        let count=meta[0]
+        let extra=meta[1]
+        let archives=meta[2]
+        let active=meta[3]
         // A hidden sidebar has no rendered page. Follow the open chat
         // there, then restore its page and scroll position on reopening.
         if !s.side&&active!=NONE{
@@ -96,9 +57,10 @@ fn project(mut s:State,navigate:u32=0)->bool needs{Host}{
             s.show_entry=s.cursor
         }
         if navigate!=0{
-            let selected=target_index(chats.len(),active,s.offset,navigate==1)
+            let selected=target_index(count,active,s.offset,navigate==1)
             if selected==NONE{return false}
-            let id=lookup(8,chats[selected],mut buf)
+            let buf:[u8]=std.slice.new<u8>(2048,0u8)
+            let id=lookup(8,meta[4+selected],mut buf)
             if id==""{return false}
             s.offset=(selected/PAGE_SIZE)*PAGE_SIZE
             s.cursor=selected-s.offset
@@ -106,13 +68,11 @@ fn project(mut s:State,navigate:u32=0)->bool needs{Host}{
             act("navigate",id)
             return true
         }
-        let people=contacts(meta,needle,mut buf)
-        if chats.is_empty(){s.offset=0}
-        else if s.offset>=chats.len(){s.offset=((chats.len()-1)/PAGE_SIZE)*PAGE_SIZE}
-        let size=std.num.min(PAGE_SIZE,chats.len()-s.offset)
-        let extra=std.num.min(PEOPLE_SIZE,people.len())
+        if count==0{s.offset=0}
+        else if s.offset>=count{s.offset=((count-1)/PAGE_SIZE)*PAGE_SIZE}
+        let size=std.num.min(PAGE_SIZE,count-s.offset)
         s.archives=archives
-        s.more=chats.len()-s.offset-size
+        s.more=count-s.offset-size
         s.previous=s.offset>0
         let request:[u64]=std.slice.new<u64>(5+size+extra,0u64)
         request[0]=size
@@ -120,8 +80,8 @@ fn project(mut s:State,navigate:u32=0)->bool needs{Host}{
         request[2]=s.more
         request[3]=archives
         request[4]=mode
-        for i in 0..size{request[5+i]=chats[s.offset+i]}
-        for i in 0..extra{request[5+size+i]=people[i].index}
+        for i in 0..size{request[5+i]=meta[4+s.offset+i]}
+        for i in 0..extra{request[5+size+i]=i}
         Host.project(request)
     }
     true

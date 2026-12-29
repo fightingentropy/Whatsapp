@@ -23,6 +23,7 @@ COMPOSER = ("typing", "emoji-complete", "picker", "staged")
 # Only scenes identical on both sides of the history migration. The replay
 # probes run additional assertions and are unsuitable for paired timing.
 HISTORY = ("long", "photos", "chat-search", "chat-search-day")
+DIRECTORY = ("info", "shortcuts", "dune-archive", "many-chats,dune-pages")
 DELAY = "50"
 
 
@@ -194,9 +195,14 @@ def main():
     parser.add_argument("after",type=Path,nargs="?",default=ROOT/"dist")
     parser.add_argument("--optimized", action="store_true",
                         help="Require a release fixture in both input folders.")
+    parser.set_defaults(scenes=SCENES)
     suite=parser.add_mutually_exclusive_group()
-    suite.add_argument("--history",action="store_true",help="Time long text and photo histories and both chat search views.")
-    suite.add_argument("--composer",action="store_true",help="Time multiline input, autocomplete, picker and staged files instead of the standard scenes.")
+    suite.add_argument("--history", dest="scenes", action="store_const", const=HISTORY,
+                       help="Time long text and photo histories and both chat search views.")
+    suite.add_argument("--directory", dest="scenes", action="store_const", const=DIRECTORY,
+                       help="Time information, help, archive and directory paging scenes.")
+    suite.add_argument("--composer", dest="scenes", action="store_const", const=COMPOSER,
+                       help="Time multiline input, autocomplete, the picker and staged files.")
     parser.add_argument("--rounds",type=int,default=5,help="Recorded scene pairs after one warm-up pair")
     args=parser.parse_args()
     if args.rounds<1 or platform.system()!="Darwin" or platform.machine()!="arm64":
@@ -206,9 +212,8 @@ def main():
         programs, inputs = {}, {}
         for label, source in [("before", args.before), ("after", args.after)]:
             programs[label], inputs[label] = stage(source.resolve(), folder/label, args.optimized)
-        scenes=HISTORY if args.history else COMPOSER if args.composer else SCENES
-        rows=[] if (args.composer or args.history) else archive(programs,folder)
-        rows.extend(shots(programs,folder,args.rounds,scenes))
+        rows = archive(programs,folder) if args.scenes == SCENES else []
+        rows.extend(shots(programs,folder,args.rounds,args.scenes))
         assert not list(folder.rglob("session.db"))
         output=dict(cpu=subprocess.check_output(["/usr/sbin/sysctl","-n","machdep.cpu.brand_string"],
                                                 text=True).strip(),

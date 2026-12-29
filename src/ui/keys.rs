@@ -199,6 +199,7 @@ fn preview_keys(app: &mut App, ctx: &egui::Context) {
 }
 
 /// Shortcuts shown in the help dialog.
+#[cfg(any(not(dune_text), feature = "demo", test))]
 pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+F", "Search this chat or Settings"),
     ("Ctrl+K / Ctrl+Shift+F", "Search all chats"),

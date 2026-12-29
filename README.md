@@ -318,9 +318,12 @@ any menu-bar process. For a first installation supply CODESIGN_IDENTITY.
 
 The [Dune desktop](dune/README.md) draws the inbox, conversation header,
 in-chat search, calendar, Settings, About and keyboard shortcut sheets.
-Blood handles chat matching and pagination, message layout and menus, reaction
-grouping, composer controls, keyboard navigation and read-only agent query
-planning. It builds the emoji picker and completion lists, sorts group members,
+The inbox, keyboard navigation and forwarding picker share one Blood query
+engine. It orders chats, searches local previews and filters writable destinations.
+Blood chooses which controls appear in chat and group information, contact
+and archive rows and chat menus. It also handles pagination, message layout,
+reaction grouping, composer controls and read-only agent query planning.
+It builds the emoji picker and completion lists, sorts group members,
 filters mention choices and updates draft text and the caret after a selection.
 The same Blood engine parses multiline formatting,
 links and mentions, constrains selection drags, restores copied emoji and
