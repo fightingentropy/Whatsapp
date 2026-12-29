@@ -1,0 +1,98 @@
+namespace whatsapp
+
+// These are desktop worker statements over the original SQLite schema.
+// The connection and its typed bindings remain on the host. No account,
+// identifiers, timestamps, protobufs or row contents enter this planner.
+// The high word describes how to bind or consume the result.
+const HIST_REVERSE:u64=1
+const HIST_PROBE:u64=2
+const HIST_MATCH:u64=4
+const HIST_STAMP:u64=8
+const HIST_DONE:u64=16
+const HIST_BATCH:u64=256
+
+fn sql(mut dst:[u8],at:u64,part:[u8])->u64{
+    emit_range(part,mut dst,at,0,part.len)
+}
+fn planned(n:u64,actions:u64)->u64{
+    if n==NONE||n>4294967295{return 0}
+    (actions<<32)|n
+}
+fn history_fields(mut dst:[u8])->u64{
+    sql(mut dst,0,"SELECT chat,id,sender,sender_name,from_me,timestamp,content,status,quoted,reactions,edited,thumbnail,mentions,forwarded,delivered_at,read_at FROM messages WHERE ")
+}
+fn history_page(kind:u32,mut dst:[u8])->u64{
+    let n=history_fields(mut dst)
+    n=sql(mut dst,n,"chat=?1 AND ")
+    // Desktop time ties preserve insertion order. Stable window requests use
+    // the message ID and remain well-defined even after the boundary is gone.
+    if kind==1{
+        n=sql(mut dst,n,"(timestamp<?2 OR (timestamp=?2 AND rowid<(SELECT rowid FROM messages WHERE chat=?1 AND id=?3))) ORDER BY timestamp DESC,rowid DESC LIMIT ?4")
+        return planned(n,HIST_REVERSE)
+    }
+    if kind==2{
+        n=sql(mut dst,n,"(timestamp<?2 OR (timestamp=?2 AND id<?3)) ORDER BY timestamp DESC,id DESC LIMIT ?4")
+        return planned(n,HIST_REVERSE)
+    }
+    if kind==3{
+        n=sql(mut dst,n,"(timestamp>?2 OR (timestamp=?2 AND id>?3)) ORDER BY timestamp ASC,id ASC LIMIT ?4")
+        return planned(n,0)
+    }
+    if kind==4{
+        // Limit from the upper edge so the chunk adjoins the loaded page.
+        n=sql(mut dst,n,"timestamp>=?2 AND (timestamp<?3 OR (timestamp=?3 AND rowid<(SELECT rowid FROM messages WHERE chat=?1 AND id=?4))) ORDER BY timestamp DESC,rowid DESC LIMIT ?5")
+        return planned(n,HIST_REVERSE)
+    }
+    if kind==5{return planned(sql(mut dst,n,"id=?2"),0)}
+    // The oldest row can be projected directly, without an ID round trip.
+    if kind==6{return planned(sql(mut dst,n,"1 ORDER BY timestamp ASC,rowid ASC LIMIT 1"),0)}
+    0
+}
+fn history_search(flags:u32,limit:u64,found:u64,mut dst:[u8])->u64{
+    let term=(flags&1)!=0
+    let chat=(flags&2)!=0
+    let day=(flags&4)!=0
+    if flags>7||(day&&!chat){return 0}
+    let probe=term&&!chat&&limit>0&&limit<=HIST_BATCH
+    if found!=NONE{
+        if !probe||found>limit{return 0}
+        if found==limit{return planned(0,HIST_DONE)}
+    }
+    let actions=0u64
+    let n=history_fields(mut dst)
+    n=sql(mut dst,n,"json_valid(content) AND (search_text LIKE ?1 ESCAPE '\\' OR search_text LIKE ?7 ESCAPE '\\') ")
+    if probe&&found==NONE{
+        // A full page from the newest 256 messages already has the correct
+        // order. A short page must be replaced by an archive-wide lookup.
+        actions=HIST_PROBE
+        n=sql(mut dst,n,"AND rowid IN (SELECT rowid FROM messages ORDER BY timestamp DESC,rowid DESC LIMIT 256) AND ?3 IS NULL ")
+    }else if term{
+        actions=HIST_MATCH
+        n=sql(mut dst,n,"AND rowid IN (SELECT rowid FROM message_search WHERE message_search MATCH ?3) ")
+    }else{n=sql(mut dst,n,"AND ?3 IS NULL ")}
+    if chat{n=sql(mut dst,n,"AND chat=?4 ")}else{n=sql(mut dst,n,"AND ?4 IS NULL ")}
+    if day{n=sql(mut dst,n,"AND timestamp>=?5 AND timestamp<?6 ")}
+    else{n=sql(mut dst,n,"AND ?5 IS NULL AND ?6 IS NULL ")}
+    planned(sql(mut dst,n,"ORDER BY timestamp DESC,rowid DESC LIMIT ?2"),actions)
+}
+fn history_chats(one:bool,mut dst:[u8])->u64{
+    let n=sql(mut dst,0,"SELECT c.id,c.name,c.kind,c.last_activity,c.unread,c.archived,c.pinned,c.muted_until,m.from_me,m.sender_name,m.content,m.status,m.sender,c.participants,c.read_only,c.started_here FROM chats c ")
+    n=sql(mut dst,n,"LEFT JOIN messages m ON m.chat=c.id AND m.rowid=(SELECT rowid FROM messages WHERE chat=c.id ORDER BY timestamp DESC,rowid DESC LIMIT 1) ")
+    if one{return planned(sql(mut dst,n,"WHERE c.id=?1"),0)}
+    planned(sql(mut dst,n,"ORDER BY c.last_activity DESC"),0)
+}
+
+@export("desk_history_query")
+pub fn history_query(kind:u32,flags:u32,limit:u64,found:u64,mut dst:[u8])->u64{
+    if kind==7{return history_search(flags,limit,found,mut dst)}
+    if found!=NONE||limit!=0{return 0}
+    if kind>=10&&kind<=12{return history_delivery(kind,flags,mut dst)}
+    if kind>=26&&kind<=31{return history_group(kind,flags,mut dst)}
+    if flags!=0{return 0}
+    if kind==32{return history_insert(mut dst)}
+    if kind==33{return planned(sql(mut dst,0,"UPDATE chats SET last_activity=MAX(last_activity,?2) WHERE id=?1"),0)}
+    if kind>=1&&kind<=6{return history_page(kind,mut dst)}
+    if kind==8||kind==9{return history_chats(kind==9,mut dst)}
+    if kind>=13&&kind<=25{return planned(history_read(kind,mut dst),0)}
+    0
+}

@@ -1,0 +1,57 @@
+namespace whatsapp
+
+// Construct bound values only. ASCII folding is exactly SQLite lower().
+// The host supplies the Unicode lowercase form so that context-sensitive
+// mappings (such as Greek final sigma) match existing archived searches.
+fn history_byte(b:u8,ascii:bool)->u8{
+    if ascii&&b>=65&&b<=90{return b+32}
+    b
+}
+fn history_pattern(value:[u8],ascii:bool,quoted:bool,mut out:[u8],pos:u64)->u64{
+    if pos>=out.len{return NONE}
+    let delim=if quoted{34u8}else{37u8}
+    out[pos]=delim
+    let i=pos+1
+    for byte in value{
+        let b=history_byte(byte,ascii)
+        if quoted&&b==34{
+            if i>=out.len{return NONE}
+            out[i]=34
+            i+=1
+        }
+        if !quoted&&(b==92||b==95||b==37){
+            if i>=out.len{return NONE}
+            out[i]=92
+            i+=1
+        }
+        if i>=out.len{return NONE}
+        out[i]=b
+        i+=1
+    }
+    if i>=out.len{return NONE}
+    out[i]=delim
+    i+1
+}
+fn history_trigram(value:[u8])->bool{
+    let count=0u64
+    for byte in value{
+        if byte==0{return false}
+        if (byte&192)!=128{count+=1}
+    }
+    count>=3
+}
+// ends[0..2] delimit the two LIKE values, the remaining bytes are an
+// optional literal MATCH expression. Never treat user text as FTS syntax.
+@export("desk_history_terms")
+pub fn history_terms(original:[u8],folded:[u8],mut out:[u8],mut ends:[u64])->u64{
+    if ends.len!=2{return NONE}
+    ends[0]=history_pattern(original,true,false,mut out,0)
+    ends[1]=history_pattern(folded,false,false,mut out,ends[0])
+    if ends[1]==NONE||!history_trigram(original)||!history_trigram(folded){return ends[1]}
+    let at=history_pattern(original,true,true,mut out,ends[1])
+    if at==NONE{return NONE}
+    // ASCII-equivalent folds need only one trigram probe.
+    if same_bytes(out[0..ends[0]],out[ends[0]..ends[1]]){return at}
+    at=emit_range(" OR ",mut out,at,0,4)
+    history_pattern(folded,false,true,mut out,at)
+}

@@ -1,0 +1,65 @@
+namespace whatsapp
+
+// Delivery ranks match the persistent archive, not enum layout. Only a
+// receipt can advance a failed send. The first timestamp per stage wins.
+// The separate group audience transaction calls this same single-row plan
+// only after it has established the least advanced recipient.
+fn history_delivery(kind:u32,rank:u32,mut dst:[u8])->u64{
+    if rank>6{return 0}
+    let bulk=kind!=10
+    let n=0u64
+    let actions=0u64
+    if kind==11{n=sql(mut dst,n,"SELECT id FROM messages ")}
+    else{
+        n=sql(mut dst,n,"UPDATE messages SET status=?3 ")
+        if rank==3{
+            actions=HIST_STAMP
+            n=sql(mut dst,n,",delivered_at=COALESCE(delivered_at,?4) ")
+        }else if rank==4||rank==5{
+            actions=HIST_STAMP
+            n=sql(mut dst,n,",read_at=COALESCE(read_at,?4) ")
+        }
+    }
+    if bulk{
+        // The read and write share the partial-index predicate exactly.
+        n=sql(mut dst,n,"WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2 AND status > 0 AND status < ?3")
+    }else{
+        n=sql(mut dst,n,"WHERE chat=?1 AND id=?2")
+        if actions!=0{n=sql(mut dst,n," AND (status<?3 OR status=6)")}
+        else if rank!=6{n=sql(mut dst,n," AND status<?3")}
+    }
+    planned(n,actions)
+}
+
+fn history_read(kind:u32,mut dst:[u8])->u64{
+    if kind==13{return sql(mut dst,0,"UPDATE messages SET status=?2 WHERE from_me=1 AND status=?1")}
+    if kind==14{return sql(mut dst,0,"UPDATE messages SET status=?3 WHERE chat=?1 AND id=?2 AND from_me=1 AND status=?4 AND raw IS NOT NULL")}
+    if kind==15{return sql(mut dst,0,"UPDATE chats SET unread=0,read_through=MAX(COALESCE(read_through,0),last_activity) WHERE id=?1")}
+    if kind==16{
+        let n=sql(mut dst,0,"UPDATE chats SET read_through=MAX(COALESCE(read_through,0),?2),")
+        return sql(mut dst,n,"unread=MIN(unread,(SELECT COUNT(*) FROM messages WHERE chat=?1 AND from_me=0 AND timestamp>MAX(COALESCE(read_through,0),?2))) WHERE id=?1")
+    }
+    if kind==17{
+        // A read of the first arrival in a second cannot mark later arrivals.
+        let n=sql(mut dst,0,"UPDATE chats SET read_through=MAX(COALESCE(read_through,0),(SELECT timestamp FROM messages WHERE chat=?1 AND id=?2)),")
+        n=sql(mut dst,n,"unread=MIN(unread,(SELECT COUNT(*) FROM messages m JOIN messages boundary ON boundary.chat=m.chat AND boundary.id=?2 WHERE m.chat=?1 AND m.from_me=0 ")
+        n=sql(mut dst,n,"AND (m.timestamp>boundary.timestamp OR (m.timestamp=boundary.timestamp AND m.rowid>boundary.rowid)))) ")
+        return sql(mut dst,n,"WHERE id=?1 AND EXISTS(SELECT 1 FROM messages WHERE chat=?1 AND id=?2)")
+    }
+    if kind==18{return sql(mut dst,0,"SELECT read_through FROM chats WHERE id=?1")}
+    if kind==19{return sql(mut dst,0,"UPDATE chats SET pending_read=read_through WHERE id=?1")}
+    if kind==20{return sql(mut dst,0,"SELECT id,pending_read FROM chats WHERE pending_read IS NOT NULL")}
+    if kind==21{return sql(mut dst,0,"UPDATE chats SET pending_read=NULL WHERE id=?1 AND pending_read<=?2")}
+    if kind==22{
+        // An absent chat or a chat with no local read keeps the phone count.
+        let n=sql(mut dst,0,"SELECT c.read_through,CASE WHEN c.read_through IS NULL THEN ?2 ELSE MIN(?2,")
+        return sql(mut dst,n,"(SELECT COUNT(*) FROM messages WHERE chat=?1 AND from_me=0 AND timestamp>c.read_through)) END FROM chats c WHERE c.id=?1")
+    }
+    if kind==23{return sql(mut dst,0,"UPDATE chats SET unread=?2 WHERE id=?1")}
+    if kind==24{return sql(mut dst,0,"UPDATE chats SET unread=unread+1 WHERE id=?1")}
+    if kind==25{
+        let n=sql(mut dst,0,"SELECT id,sender FROM messages WHERE chat=?1 AND from_me=0 AND timestamp>=COALESCE((SELECT read_through FROM chats WHERE id=?1),-1) ")
+        return sql(mut dst,n,"ORDER BY timestamp DESC,rowid DESC LIMIT ?2")
+    }
+    NONE
+}

@@ -47,11 +47,3 @@ pub(super) fn install(connection: &Connection) -> rusqlite::Result<()> {
     ))?;
     transaction.commit()
 }
-
-/// Quote the entire string as a literal FTS phrase, never as query syntax.
-/// Trigrams need three Unicode characters. NUL follows SQLite LIKE's existing
-/// behavior through the fallback path instead of being interpreted by FTS.
-pub(super) fn phrase(needle: &str) -> Option<String> {
-    (needle.chars().count() >= 3 && !needle.contains('\0'))
-        .then(|| format!("\"{}\"", needle.replace('"', "\"\"")))
-}

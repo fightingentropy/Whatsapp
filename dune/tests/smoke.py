@@ -163,6 +163,11 @@ def main():
             protocol(binary,home,env,home/"offline-archive/state/archive.db")
         if args.agent_only:
             return
+        if args.all:
+            history = home / "history"
+            history.mkdir()
+            runpy.run_path(str(ROOT/"tests/history.py"))["exercise"](binary,history)
+            print("Desktop history, search, replay, group deliveries and rollback passed.")
         shots = {}
         for scene in SCENES if args.all else SCENES[:9]:
             target = home/(scene+".png")

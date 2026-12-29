@@ -1,0 +1,31 @@
+namespace whatsapp
+
+// The worker serializes typed values once and binds all seventeen parameters.
+// Build this immutable upsert once per process, never from message contents.
+// History may replay an older body, mention list, sender or receipt timestamp.
+fn history_insert(mut dst:[u8])->u64{
+    let n=0u64
+    n=sql(mut dst,n,"INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at) ")
+    n=sql(mut dst,n,"VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) ON CONFLICT(chat, id) DO UPDATE SET ")
+    n=sql(mut dst,n,"sender_name = COALESCE(excluded.sender_name, sender_name), ")
+    // A deletion always wins. Preserve local edits, downloaded paths and opened view-once state.
+    n=sql(mut dst,n,"content = CASE WHEN json_extract(messages.content, '$.kind') = 'revoked' THEN messages.content ")
+    n=sql(mut dst,n,"WHEN json_extract(excluded.content, '$.kind') = 'revoked' THEN excluded.content WHEN messages.edited > excluded.edited THEN messages.content ")
+    n=sql(mut dst,n,"WHEN json_extract(excluded.content, '$.kind') = json_extract(messages.content, '$.kind') ")
+    n=sql(mut dst,n,"AND json_extract(excluded.content, '$.media.path') IS NULL AND json_extract(messages.content, '$.media.path') IS NOT NULL ")
+    n=sql(mut dst,n,"THEN json_set(excluded.content, '$.media.path', json_extract(messages.content, '$.media.path')) ")
+    n=sql(mut dst,n,"WHEN json_extract(excluded.content, '$.kind') = 'view_once' AND json_extract(messages.content, '$.kind') = 'view_once' ")
+    n=sql(mut dst,n,"AND json_extract(messages.content, '$.opened') THEN json_set(excluded.content, '$.opened', json('true')) ELSE excluded.content END, ")
+    n=sql(mut dst,n,"status = CASE WHEN excluded.status != 6 AND messages.status > excluded.status THEN messages.status ELSE excluded.status END, ")
+    n=sql(mut dst,n,"quoted = COALESCE(excluded.quoted, quoted), ")
+    // Merge reactions by sender. Undated or older observations never displace a newer one.
+    n=sql(mut dst,n,"reactions = (SELECT json_group_array(json(value)) FROM ( SELECT COALESCE((SELECT source.value FROM json_each(excluded.reactions) source ")
+    n=sql(mut dst,n,"WHERE json_extract(source.value, '$.sender') = json_extract(kept.value, '$.sender') AND COALESCE(json_extract(source.value, '$.sent_at'), 0) ")
+    n=sql(mut dst,n,"> COALESCE(json_extract(kept.value, '$.sent_at'), 0) LIMIT 1), kept.value) AS value FROM json_each(messages.reactions) kept ")
+    n=sql(mut dst,n,"UNION ALL SELECT value FROM json_each(excluded.reactions) source WHERE NOT EXISTS (SELECT 1 FROM json_each(messages.reactions) kept ")
+    n=sql(mut dst,n,"WHERE json_extract(kept.value, '$.sender') = json_extract(source.value, '$.sender')))), ")
+    n=sql(mut dst,n,"edited = MAX(messages.edited, excluded.edited), raw = COALESCE(excluded.raw, raw), thumbnail = COALESCE(excluded.thumbnail, thumbnail), ")
+    n=sql(mut dst,n,"mentions = CASE WHEN messages.edited > excluded.edited THEN messages.mentions ELSE excluded.mentions END, forwarded = excluded.forwarded, ")
+    n=sql(mut dst,n,"delivered_at = COALESCE(delivered_at, excluded.delivered_at), read_at = COALESCE(read_at, excluded.read_at)")
+    planned(n,0)
+}

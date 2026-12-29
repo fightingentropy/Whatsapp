@@ -1,0 +1,45 @@
+namespace whatsapp
+
+// Store the audience independently of observed receipts. Unsolicited and
+// historical receipts are valid observations but never expand that audience.
+// Status changes for a group operate on one message only.
+fn history_group(kind:u32,rank:u32,mut dst:[u8])->u64{
+    if rank!=0&&kind!=28{return 0}
+    if kind==26{return planned(sql(mut dst,0,"SELECT 1 FROM messages WHERE chat=?1 AND id=?2 AND from_me=1"),0)}
+    if kind==27{
+        let n=sql(mut dst,0,"INSERT INTO group_receipts (chat,id,recipient,expected) VALUES (?1,?2,?3,1) ")
+        return planned(sql(mut dst,n,"ON CONFLICT(chat,id,recipient) DO UPDATE SET expected=1"),0)
+    }
+    if kind==28||kind==30{
+        let n=0u64
+        if kind==28{
+            if rank<3||rank>5{return planned(0,HIST_DONE)}
+            n=sql(mut dst,0,"INSERT INTO group_receipts (chat,id,recipient,status,delivered_at,read_at,played_at) VALUES (?1,?2,?3,?4,?5,")
+            if rank==3{n=sql(mut dst,n,"NULL,NULL) ")}
+            else if rank==4{n=sql(mut dst,n,"?5,NULL) ")}
+            else{n=sql(mut dst,n,"?5,?5) ")}
+        }else{
+            // An alias and its resolved recipient count as just one reader.
+            n=sql(mut dst,0,"INSERT INTO group_receipts (chat,id,recipient,expected,status,delivered_at,read_at,played_at) ")
+            n=sql(mut dst,n,"SELECT chat,id,?2,expected,status,delivered_at,read_at,played_at FROM group_receipts WHERE recipient=?1 ")
+        }
+        n=sql(mut dst,n,"ON CONFLICT(chat,id,recipient) DO UPDATE SET ")
+        if kind==30{n=sql(mut dst,n,"expected=MAX(expected,excluded.expected),")}
+        n=sql(mut dst,n,"status=MAX(status,excluded.status),")
+        n=sql(mut dst,n,"delivered_at=COALESCE(MIN(delivered_at,excluded.delivered_at),delivered_at,excluded.delivered_at),")
+        n=sql(mut dst,n,"read_at=COALESCE(MIN(read_at,excluded.read_at),read_at,excluded.read_at),")
+        n=sql(mut dst,n,"played_at=COALESCE(MIN(played_at,excluded.played_at),played_at,excluded.played_at)")
+        return planned(n,0)
+    }
+    if kind==29{
+        // Snapshot the least-advanced expected participant once. Emit every
+        // proven stage in order, each at its last recipient's first timestamp.
+        // A missing audience yields a NULL minimum and no state changes.
+        let n=sql(mut dst,0,"WITH progress(low,d,r,p) AS (SELECT MIN(status),MAX(delivered_at),MAX(read_at),MAX(played_at) ")
+        n=sql(mut dst,n,"FROM group_receipts WHERE chat=?1 AND id=?2 AND expected=1), stages(rank) AS (VALUES(3),(4),(5)) ")
+        n=sql(mut dst,n,"SELECT rank,COALESCE(CASE rank WHEN 3 THEN d WHEN 4 THEN r ELSE p END,?3) ")
+        return planned(sql(mut dst,n,"FROM progress JOIN stages ON rank<=low WHERE low BETWEEN 3 AND 6 ORDER BY rank"),0)
+    }
+    if kind==31{return planned(sql(mut dst,0,"DELETE FROM group_receipts WHERE recipient=?1"),0)}
+    0
+}

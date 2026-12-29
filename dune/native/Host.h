@@ -76,7 +76,11 @@ typedef struct {
     uint64_t (*merge)(uint32_t,uint64_t,const uint64_t *,size_t,uint64_t *,size_t);
     ConversationLayout layout;
     WAPlayback playback;
+    uint64_t (*history_query)(uint32_t,uint32_t,uint64_t,uint64_t,uint8_t *,size_t);
+    uint64_t (*history_terms)(const uint8_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t,uint64_t *,size_t);
 } WAEngine;
+extern uint64_t desk_history_query(uint32_t,uint32_t,uint64_t,uint64_t,uint8_t *,size_t);
+extern uint64_t desk_history_terms(const uint8_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t,uint64_t *,size_t);
 typedef struct {
     void (*wake)(uint64_t);
     void (*message)(const uint8_t *,size_t);
