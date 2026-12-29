@@ -10,6 +10,33 @@ fn capture(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->u8 needs{Host,ui.W
         act("service")
         let cmds=ui.Cmds.new<Msg>()
         receive(mut s,mut cmds)
+        if s.ready&&(s.scene=="shortcuts"||s.scene=="shortcuts,dune-enter"){
+            if s.guide.page!="shortcuts"||s.page.mode!=2||s.guide.rows.len()!=26{return 47u8}
+            if s.scene=="shortcuts,dune-enter"&&s.guide.enter{return 54u8}
+            if s.guide.rows[1].keys!=if s.guide.enter{"Enter"}else{"⌘ Enter"}{return 48u8}
+        }
+        if s.ready&&s.scene=="about"{
+            if s.guide.page!="about"||s.page.mode!=2||s.guide.version==""{return 49u8}
+        }
+        if s.ready&&s.scene=="settings,dune-guide"&&stage<4{
+            let next:Msg=.Action("dismissGuide")
+            if stage==0{
+                if !s.settings||s.guide.page!=""{return 50u8}
+                next=.Action("shortcuts")
+            }else if stage==1{
+                if s.guide.page!="shortcuts"||!s.blocked{return 51u8}
+            }else if stage==2{
+                if s.guide.page!=""||s.blocked||!s.settings{return 52u8}
+                next=.Action("about")
+            }else if s.guide.page!="about"||!s.blocked{return 53u8}
+            ui.dispatch_with(mut w,mut s,move next,draw,|mut a,move b,move c|on(mut a,move b,move c))
+            stage+=1
+            continue
+        }
+        if s.ready&&s.scene=="settings,dune-guide"&&stage==4{
+            if !s.settings||s.guide.page!=""||s.blocked||s.page.mode!=2{return 55u8}
+            stage+=1
+        }
         if s.ready&&s.scene=="dune-pull"&&stage<5{
             let next:Msg=.Pull(40.0,true)
             if stage==0{

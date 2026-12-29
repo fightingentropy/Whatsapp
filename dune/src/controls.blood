@@ -1,0 +1,166 @@
+namespace whatsapp
+
+// Declarative strips and menus for the immediate-mode rich text surface.
+// A bounded stack buffer contains [role, byte count, UTF-8 caption] records.
+// No message, path, account, clipboard or recording is available here. A
+// role maps to an icon and a typed action at the input/rendering boundary.
+fn control(mut out:[u8],pos:u64,role:u8,label:str)->u64{
+    let bytes:[u8]=label
+    if pos>out.len||bytes.len>255||out.len-pos<bytes.len+2{return NONE}
+    out[pos]=role
+    out[pos+1]=bytes.len.to_u8()
+    for i in 0..bytes.len{out[pos+2+i]=bytes[i]}
+    pos+2+bytes.len
+}
+
+// Stable widget identifiers shared with ui/conversation/host/controls.rs.
+const W_NOTICE:u8=1
+const W_EMPHASIS:u8=2
+const W_EDIT_TITLE:u8=3
+const W_STOP_EDITING:u8=4
+const W_REPLY_TITLE:u8=5
+const W_STOP_REPLY:u8=6
+const W_ATTACHMENTS:u8=7
+const W_DISCARD:u8=8
+const W_WAVEFORM:u8=9
+const W_VOICE:u8=10
+const W_EMOJI_LIST:u8=11
+const W_MEMBERS:u8=12
+const W_ATTACH:u8=13
+const W_FACES:u8=14
+const W_FACES_ACTIVE:u8=15
+const W_FIELD:u8=16
+const W_CONFIRM:u8=17
+const W_DISABLED:u8=18
+const W_SEND:u8=19
+const W_RECORD:u8=20
+const W_KEYBOARD:u8=21
+const W_REACTION:u8=22
+const W_EXISTING:u8=23
+const W_SEPARATOR:u8=24
+const W_REPLY:u8=25
+const W_FORWARD:u8=26
+const W_COPY_TEXT:u8=27
+const W_EDIT:u8=28
+const W_REVOKE:u8=29
+const W_DELETE:u8=30
+const W_SAVE_STICKER:u8=31
+const W_COPY_IMAGE:u8=32
+const W_OPEN_FILE:u8=33
+const W_FOLDER:u8=34
+const W_DOWNLOAD:u8=35
+const W_SENT:u8=36
+const W_DELIVERED:u8=37
+const W_READ:u8=38
+const W_PLAYED:u8=39
+const W_EMOJI_TAB:u8=40
+const W_GIF_TAB:u8=41
+const W_STICKER_TAB:u8=42
+
+// Inputs are read-only, editing, replying, queued files, recording and picker.
+fn composer_blocks(flags:u32,mut out:[u8])->u64{
+    if (flags&1)!=0{
+        let n=control(mut out,0,W_NOTICE,"Only")
+        n=control(mut out,n,W_EMPHASIS,"admins")
+        return control(mut out,n,W_NOTICE,"can send messages")
+    }
+    let n=0u64
+    if (flags&2)!=0{
+        n=control(mut out,n,W_EDIT_TITLE,"Editing message")
+        n=control(mut out,n,W_STOP_EDITING,"Stop editing (Esc)")
+    }else if (flags&4)!=0{
+        n=control(mut out,n,W_REPLY_TITLE,"Replying to")
+        n=control(mut out,n,W_STOP_REPLY,"Cancel reply (Esc)")
+    }
+    if (flags&8)!=0{n=control(mut out,n,W_ATTACHMENTS,"Remove")}
+    if (flags&16)!=0{
+        n=control(mut out,n,W_DISCARD,"Discard")
+        n=control(mut out,n,W_WAVEFORM,"")
+        return control(mut out,n,W_VOICE,"Send")
+    }
+    n=control(mut out,n,W_EMOJI_LIST,"")
+    n=control(mut out,n,W_MEMBERS,"")
+    if (flags&2)==0{
+        n=control(mut out,n,W_ATTACH,"Send files (or drop them on the window)")
+        n=control(mut out,n,if (flags&32)==0{W_FACES}else{W_FACES_ACTIVE},"Emoji, GIFs, and stickers")
+    }
+    control(mut out,n,W_FIELD,if (flags&8)==0{"Type a message"}else{"Add a caption"})
+}
+
+// The field may have changed during this frame. Build the trailing buttons
+// from the updated draft and pending list, never the previous frame's state.
+fn composer_buttons(flags:u32,mut out:[u8])->u64{
+    let n=0u64
+    let ready=(flags&8)!=0||(flags&64)!=0
+    if (flags&2)!=0{
+        n=control(mut out,n,if ready{W_CONFIRM}else{W_DISABLED},"Send")
+    }else if ready{
+        n=control(mut out,n,W_SEND,"Send")
+    }else{
+        n=control(mut out,n,W_RECORD,"Record a voice message")
+    }
+    control(mut out,n,W_KEYBOARD,"Controls and shortcuts")
+}
+
+fn message_menu(flags:u32,mut out:[u8])->u64{
+    let revoked=(flags&1)!=0
+    let once=(flags&2)!=0
+    let unsupported=(flags&4)!=0
+    let text=(flags&8)!=0
+    let copyable=(flags&16)!=0
+    let local=(flags&32)!=0
+    let image=(flags&64)!=0
+    let sticker=(flags&128)!=0
+    let folder=(flags&256)!=0
+    let media=(flags&512)!=0
+    let own=(flags&1024)!=0
+    let edit_window=(flags&2048)!=0
+    let revoke_window=(flags&4096)!=0
+    let delivered=(flags&8192)!=0
+    let read=(flags&16384)!=0
+    let played=(flags&32768)!=0
+    let n=control(mut out,0,W_REACTION,"👍")
+    n=control(mut out,n,W_REACTION,"❤️")
+    n=control(mut out,n,W_REACTION,"😂")
+    n=control(mut out,n,W_REACTION,"😮")
+    n=control(mut out,n,W_REACTION,"😢")
+    n=control(mut out,n,W_REACTION,"🙏")
+    // Append the user's existing reaction only if it's outside this set.
+    n=control(mut out,n,W_EXISTING,"")
+    n=control(mut out,n,W_SEPARATOR,"")
+    if !revoked{n=control(mut out,n,W_REPLY,"Reply")}
+    if !revoked&&!once&&!unsupported{n=control(mut out,n,W_FORWARD,"Forward")}
+    if copyable{n=control(mut out,n,W_COPY_TEXT,"Copy text")}
+    if own&&text&&edit_window{n=control(mut out,n,W_EDIT,"Edit")}
+    if own&&!revoked&&revoke_window{n=control(mut out,n,W_REVOKE,"Delete for everyone")}
+    n=control(mut out,n,W_DELETE,"Delete for me")
+    if local{
+        if sticker{n=control(mut out,n,W_SAVE_STICKER,"Save sticker")}
+        if image{n=control(mut out,n,W_COPY_IMAGE,"Copy image")}
+        n=control(mut out,n,W_OPEN_FILE,"Open file")
+        if folder{n=control(mut out,n,W_FOLDER,"Show in folder")}
+    }else if media{
+        n=control(mut out,n,W_DOWNLOAD,"Download")
+    }
+    n=control(mut out,n,W_SEPARATOR,"")
+    n=control(mut out,n,W_SENT,"Sent")
+    if own{
+        if delivered{n=control(mut out,n,W_DELIVERED,"Delivered")}
+        if played{n=control(mut out,n,W_PLAYED,"Played")}
+        else if read{n=control(mut out,n,W_READ,"Read")}
+    }
+    n
+}
+
+@export("desk_controls")
+pub fn rich_controls(surface:u32,flags:u32,mut out:[u8])->u64{
+    if surface==1{return composer_blocks(flags,mut out)}
+    if surface==2{return composer_buttons(flags,mut out)}
+    if surface==3{return message_menu(flags,mut out)}
+    if surface==4{
+        let n=control(mut out,0,W_EMOJI_TAB,"Emoji")
+        n=control(mut out,n,W_GIF_TAB,"GIF")
+        return control(mut out,n,W_STICKER_TAB,"Stickers")
+    }
+    0u64
+}

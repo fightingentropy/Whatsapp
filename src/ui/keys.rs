@@ -86,22 +86,28 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     let escape =
         !menu_open && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
     if escape {
-        if app.dialog.is_some() {
-            actions.push(Action::CloseDialog);
-        } else if app.recording.is_some() {
-            actions.push(Action::CancelRecording);
-        } else if app.picker.is_some() {
-            actions.push(Action::ClosePicker);
-        } else if app.emoji_start.is_some() {
-            actions.push(Action::CloseEmojiSuggestions);
-        } else if app.mention_start.is_some() {
-            actions.push(Action::CloseMentions);
-        } else if !app.pending.is_empty() {
-            actions.push(Action::ClearPending);
-        } else if app.editing.is_some() {
-            actions.push(Action::CancelEdit);
-        } else if app.reply_to.is_some() {
-            actions.push(Action::CancelReply);
+        let layers = u32::from(app.dialog.is_some())
+            | (u32::from(app.recording.is_some()) << 1)
+            | (u32::from(app.picker.is_some()) << 2)
+            | (u32::from(app.emoji_start.is_some()) << 3)
+            | (u32::from(app.mention_start.is_some()) << 4)
+            | (u32::from(!app.pending.is_empty()) << 5)
+            | (u32::from(app.editing.is_some()) << 6)
+            | (u32::from(app.reply_to.is_some()) << 7);
+        let dismiss = super::conversation::host::Layout::for_context(ctx).dismiss(layers);
+        let cancel = match dismiss {
+            1 => Some(Action::CloseDialog),
+            2 => Some(Action::CancelRecording),
+            3 => Some(Action::ClosePicker),
+            4 => Some(Action::CloseEmojiSuggestions),
+            5 => Some(Action::CloseMentions),
+            6 => Some(Action::ClearPending),
+            7 => Some(Action::CancelEdit),
+            8 => Some(Action::CancelReply),
+            _ => None,
+        };
+        if let Some(action) = cancel {
+            actions.push(action);
         } else if app.page == Page::Settings {
             if app.settings_search.is_empty() {
                 actions.push(Action::Open(Page::Chats));

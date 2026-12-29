@@ -3,6 +3,8 @@
 //! Demo builds evaluate both decisions independently on every drawn frame.
 use super::*;
 
+pub(in crate::ui) mod controls;
+
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct ConversationLayout {
@@ -16,10 +18,17 @@ pub struct ConversationLayout {
     pub rank: extern "C" fn(*const u8, usize, *const u8, usize, u32) -> u32,
     pub completion: extern "C" fn(*const u8, usize, u32) -> u32,
     pub media: extern "C" fn(f32, f32, f32, f32, u32, *mut f32, usize) -> u64,
+    pub controls: extern "C" fn(u32, u32, *mut u8, usize) -> u64,
+    pub compose_event: extern "C" fn(u32, u32) -> u32,
+    pub choice: extern "C" fn(u64, u64, u64, u32) -> u64,
+    pub field_layout: extern "C" fn(f32, f32, f32, f32, *mut f32, usize) -> u64,
+    pub body_layout: extern "C" fn(f32, f32, f32, f32, f32, *mut f32, usize) -> u64,
+    pub footer_layout: extern "C" fn(f32, f32, u32, *mut f32, usize) -> u64,
+    pub reactions: extern "C" fn(*const u64, usize, *mut u64, usize) -> u64,
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Layout(pub(super) Option<ConversationLayout>);
+pub(in crate::ui) struct Layout(pub(in crate::ui) Option<ConversationLayout>);
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub(super) struct Bubble {
@@ -311,11 +320,122 @@ impl Layout {
     }
 }
 
+impl Layout {
+    pub(super) fn body(
+        self,
+        widest: f32,
+        last: f32,
+        cap: f32,
+        reserve: Option<f32>,
+        span: Option<f32>,
+    ) -> (f32, Option<f32>) {
+        self.choose(
+            |h| {
+                let mut out = [0.; 2];
+                (h.body_layout)(
+                    widest,
+                    last,
+                    cap,
+                    reserve.unwrap_or(-1.),
+                    span.unwrap_or(0.),
+                    out.as_mut_ptr(),
+                    out.len(),
+                );
+                (out[0], reserve.filter(|_| out[1] == 1.))
+            },
+            || {
+                let inline = reserve.filter(|r| last + 8. + r <= cap);
+                let width = inline.map_or(widest, |r| widest.max(last + 8. + r));
+                (width.max(span.unwrap_or_default()), inline)
+            },
+        )
+    }
+    pub(super) fn footer(self, time: f32, edited: Option<f32>, own: bool) -> [f32; 3] {
+        self.choose(
+            |h| {
+                let mut out = [0.; 3];
+                (h.footer_layout)(
+                    time,
+                    edited.unwrap_or(-1.),
+                    u32::from(own),
+                    out.as_mut_ptr(),
+                    out.len(),
+                );
+                out
+            },
+            || {
+                let ticks = if own { 19. } else { 0. };
+                let label = edited.map_or(0., |w| w + 4.);
+                [time + label + ticks, ticks, label]
+            },
+        )
+    }
+    pub(super) fn reactions(self, items: &[crate::model::Reaction]) -> Vec<u64> {
+        self.choose(
+            |h| {
+                let mut out = vec![0u64; items.len()];
+                let mut intern = HashMap::new();
+                let symbols: Vec<_> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| {
+                        let first = if items.len() <= 8 {
+                            items[..i]
+                                .iter()
+                                .position(|p| p.emoji == r.emoji)
+                                .unwrap_or(i)
+                        } else {
+                            *intern.entry(r.emoji.as_str()).or_insert(i)
+                        };
+                        (first as u64) << 1 | u64::from(r.from_me)
+                    })
+                    .collect();
+                (h.reactions)(symbols.as_ptr(), symbols.len(), out.as_mut_ptr(), out.len());
+                out
+            },
+            || {
+                let mut out = vec![0u64; items.len()];
+                for (i, r) in items.iter().enumerate() {
+                    let first = items[..i]
+                        .iter()
+                        .position(|p| p.emoji == r.emoji)
+                        .unwrap_or(i);
+                    out[first] = (out[first] + 2) | u64::from(r.from_me);
+                }
+                out
+            },
+        )
+    }
+}
+
 /// Exercise the embedded layout using synthetic inputs only. All delegate
 /// calls in a demo build also evaluate the standalone reference.
 #[cfg(feature = "demo")]
 pub fn verify(delegate: ConversationLayout) {
     let layout = Layout(Some(delegate));
+    controls::verify(layout);
+    for flags in 0..=255 {
+        layout.dismiss(flags);
+    }
+    for n in [0, 1, 2, 5, 8, 10, 15, 64, 256] {
+        let items: Vec<_> = (0..n)
+            .map(|i| crate::model::Reaction {
+                sender: String::new(),
+                emoji: ["👍", "👍🏽", "❤️", "💛", "🚲"][i % 5].into(),
+                from_me: i == n / 2,
+                sent_at: 0,
+            })
+            .collect();
+        layout.reactions(&items);
+    }
+    for width in [0., 48., 100., 156., 340., 563.] {
+        for reserve in [None, Some(16.), Some(42.), Some(74.5)] {
+            layout.body(54.25, 50., width, reserve, None);
+            layout.body(70., 52., width, reserve, Some(320.));
+            layout.footer(width, reserve, true);
+            layout.footer(width, reserve, false);
+        }
+    }
     for text in [
         ":",
         ":a",

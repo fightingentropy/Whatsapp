@@ -9,6 +9,8 @@ mod events;
 mod inbox;
 mod paint;
 mod preferences;
+#[cfg(feature = "fixture")]
+mod replay;
 
 use clap::Parser;
 use paint::Hooks;
@@ -91,7 +93,7 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 110 } else { 109 }
+    if cfg!(feature = "fixture") { 112 } else { 111 }
 }
 
 // Invoked before the host starts AppKit. The read-only archive agent and
@@ -165,6 +167,23 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
             whatsapp::ui::conversation::host::verify(hooks.layout);
         }
         whatsapp::demo::apply_flags(&mut app, page.as_deref());
+        match page.as_deref() {
+            Some("shortcuts,dune-enter") => app.settings.enter_sends = false,
+            Some("dune-controls") => {
+                replay::verify(hooks.layout, &dir);
+                app.actions.push(Action::Reply("ada-link".into()));
+            }
+            Some("dune-edit") => app.actions.push(Action::Edit("ada-link".into())),
+            Some("dune-read-only") => {
+                let id = app.open_chat.as_ref().unwrap();
+                app.chats
+                    .iter_mut()
+                    .find(|chat| &chat.id == id)
+                    .unwrap()
+                    .read_only = true;
+            }
+            _ => {}
+        }
         (app, None, events)
     };
     #[cfg(not(feature = "fixture"))]

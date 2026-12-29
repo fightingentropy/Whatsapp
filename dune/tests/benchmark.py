@@ -18,6 +18,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENES = ("chat", "chat-search", "dune-flow", "many-chats")
+COMPOSER = ("typing", "emoji-complete", "picker", "staged")
 DELAY = "50"
 
 
@@ -62,10 +63,10 @@ def measure(command, folder):
             "peak_mib": usage.ru_maxrss/(1024*1024)}, result
 
 
-def shots(programs, folder, rounds):
+def shots(programs, folder, rounds, scenes):
     verify = runpy.run_path(str(ROOT/"tests/smoke.py"))["image_test"]
     rows = []
-    for scene in SCENES:
+    for scene in scenes:
         for trial in range(rounds + 1):
             names = list(programs)
             if trial % 2 == 0:
@@ -177,6 +178,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before",type=Path,help="Prior dist folder with matching fixture")
     parser.add_argument("after",type=Path,nargs="?",default=ROOT/"dist")
+    parser.add_argument("--composer",action="store_true",help="Time multiline input, autocomplete, picker and staged files instead of the standard scenes.")
     parser.add_argument("--rounds",type=int,default=5,help="Recorded scene pairs after one warm-up pair")
     args=parser.parse_args()
     if args.rounds<1 or platform.system()!="Darwin" or platform.machine()!="arm64":
@@ -185,8 +187,8 @@ def main():
         folder=Path(work)
         programs={label:stage(source.resolve(),folder/label) for label,source in
                   [("before",args.before),("after",args.after)]}
-        rows=archive(programs,folder)
-        rows.extend(shots(programs,folder,args.rounds))
+        rows=[] if args.composer else archive(programs,folder)
+        rows.extend(shots(programs,folder,args.rounds,COMPOSER if args.composer else SCENES))
         assert not list(folder.rglob("session.db"))
         output=dict(cpu=subprocess.check_output(["/usr/sbin/sysctl","-n","machdep.cpu.brand_string"],
                                                 text=True).strip(),

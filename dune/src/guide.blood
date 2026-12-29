@@ -1,0 +1,113 @@
+namespace whatsapp
+
+// Full-window reference sheets. The host keeps the same dialog state as the
+// recovery window, so closing returns to the exact draft or settings search.
+struct Guide {
+    page:str="",version:str="",enter:bool=true,rows:Vec<Hint> = []
+}
+struct Hint {keys:str,action:str,section:bool=false}
+fn hint(mut g:Guide,keys:str,action:str){
+    g.rows.push(Hint{keys:keys.clone(),action:action.clone()})
+}
+fn section(mut g:Guide,name:str){
+    g.rows.push(Hint{keys:"",action:name.clone(),section:true})
+}
+fn shortcuts(enter:bool)->Guide{
+    let g=Guide{page:"shortcuts",enter:enter}
+    section(mut g,"Writing messages")
+    hint(mut g,if enter{"Enter"}else{"⌘ Enter"},"Send message")
+    hint(mut g,if enter{"⇧ Enter"}else{"Enter"},"New line")
+    hint(mut g,"*text*","Bold")
+    hint(mut g,"_text_","Italic")
+    hint(mut g,"~text~","Strikethrough")
+    hint(mut g,":name","Find an emoji")
+    hint(mut g,"@name","Mention someone in a group")
+    hint(mut g,"Drop files","Attach files to the message")
+    hint(mut g,"Microphone","Record a voice message. Enter sends and Escape cancels.")
+    hint(mut g,"Right-click","Message actions")
+    section(mut g,"Finding conversations")
+    hint(mut g,"⌘ F","Search this chat or Settings")
+    hint(mut g,"⌘ K   /   ⌘ ⇧ F","Search all chats")
+    hint(mut g,"⌥ ↑   /   ⌥ ↓","Previous or next chat")
+    hint(mut g,"Escape","Dismiss suggestions, cancel the current action or return from search")
+    hint(mut g,"⌘ V","Paste text or attach copied files or a picture")
+    hint(mut g,"⌘ B","Show or hide the chat list")
+    hint(mut g,"⌘ End","Jump to the newest message")
+    section(mut g,"Window")
+    hint(mut g,"⌘ ,","Settings")
+    hint(mut g,"⌘ +   /   ⌘ −","Zoom in or out")
+    hint(mut g,"⌘ 0","Reset zoom")
+    hint(mut g,"⌘ /","Show this list")
+    hint(mut g,"⌘ W","Close the window. Background mode keeps Whatsapp in the menu bar.")
+    hint(mut g,"⌘ Q","Quit")
+    move g
+}
+
+fn sync_guide(mut s:State) needs{Host}{
+    let page=text("guide")
+    if page=="shortcuts"{
+        let enter=yes("enterSends")
+        if s.guide.page!=page||s.guide.enter!=enter{s.guide=shortcuts(enter)}
+    }else if page=="about"{
+        s.guide=Guide{page:"about",version:text("version")}
+    }else if s.guide.page!=""{s.guide=Guide{}}
+}
+
+fn shortcut_rows(g:Guide,mut v:ui.View<Msg>,c:Colors,width:f32){
+    v.scroll("keys",ui.Box{w:.Fixed(width),h:.Fill}){mut v=>
+        for i in 0..g.rows.len(){
+            let row=g.rows[i]
+            if row.section{
+                v.row_at("section",i,ui.Box{h:.Fixed(46.0),align:.Center}){mut v=>
+                    label(mut v,"title",row.action,15.0,c.ink,true)
+                }
+            }else{
+                let wide=v.measure_text(row.action,ui.Font.sized(13.5,ui.FACE_REGULAR))>width-215.0
+                v.row_at("hint",i,ui.Box{h:.Fixed(if wide{54.0}else{40.0}),align:.Center,gap:20.0,
+                    pad:ui.Insets.xy(14.0,0.0),style:fill(mut v,c.base,9.0)}){mut v=>
+                    v.text_box("key",row.keys,.Fixed(140.0),.Fixed(20.0),font(mut v,13.5,c.ink,true))
+                    v.text_box("action",row.action,.Fill,.Fixed(if wide{37.0}else{20.0}),font(mut v,13.5,c.muted))
+                }
+                v.row_at("gap",i,ui.Box{h:.Fixed(3.0)}){mut v=>v.spacer("space",.Fill,.Fill)}
+            }
+        }
+        v.spacer("bottom",.Fill,.Fixed(30.0))
+    }
+}
+
+fn about_sheet(g:Guide,mut v:ui.View<Msg>,c:Colors){
+    v.spacer("above",.Fill,.Fill)
+    v.col("card",ui.Box{w:.Fixed(510.0),h:.Fixed(348.0),align:.Center,pad:ui.Insets.all(28.0),style:fill(mut v,c.base,18.0)}){mut v=>
+        icon(mut v,"mark","message.fill",44.0,c.good)
+        v.spacer("after",.Fill,.Fixed(8.0))
+        label(mut v,"name","Whatsapp",22.0,c.ink,true)
+        label(mut v,"version","Version ${g.version}",13.0,c.muted)
+        v.spacer("body",.Fill,.Fixed(22.0))
+        v.text_box("client","A native Mac client built with Blood Dune, Rust and egui. It connects through whatsapp-rust. Messages are end-to-end encrypted on this device.",.Fill,.Fixed(68.0),font(mut v,14.0,c.ink))
+        v.text_box("notice","This is an unofficial client. Using it may be against WhatsApp’s terms of service and could get an account suspended.",.Fill,.Fixed(60.0),font(mut v,13.5,c.muted))
+        v.spacer("links",.Fill,.Fill)
+        v.row("actions",ui.Box{w:.Hug,gap:10.0}){mut v=>
+            filter_button(mut v,c,"source","Source code",true,.Action("aboutSource"))
+            filter_button(mut v,c,"library","whatsapp-rust",false,.Action("aboutLibrary"))
+        }
+    }
+    v.spacer("below",.Fill,.Fill)
+    v.spacer("balance",.Fill,.Fixed(24.0))
+}
+
+fn guide(s:State,mut v:ui.View<Msg>,c:Colors){
+    let g=s.guide
+    let width=std.num.min(700.0,s.viewport-88.0)
+    v.key(.Escape,ui.Mods{},.Action("dismissGuide"))
+    v.key(.Char{ch:119u32},ui.Mods{cmd:true},.Action("close"))
+    v.col("guide",ui.Box{h:.Fill,align:.Center,style:fill(mut v,c.surface)}){mut v=>
+        v.row("header",ui.Box{h:.Fixed(60.0),gap:8.0,align:.Center,pad:ui.Insets.xy(18.0,0.0),style:fill(mut v,c.base)}){mut v=>
+            v.spacer("traffic",.Fixed(72.0),.Fill)
+            label(mut v,"title",if g.page=="about"{"About Whatsapp"}else{"Controls and shortcuts"},18.0,c.ink,true)
+            v.spacer("space",.Fill,.Fill)
+            filter_button(mut v,c,"done","Done",true,.Action("dismissGuide"))
+        }
+        if g.page=="about"{about_sheet(g,mut v,c)}
+        else{shortcut_rows(g,mut v,c,width)}
+    }
+}

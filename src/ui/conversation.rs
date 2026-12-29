@@ -19,6 +19,7 @@ use crate::model::{
 use crate::theme::{self, Icon, Palette};
 
 use super::widgets;
+use host::controls::{Controls, Role};
 
 pub mod host;
 pub mod rows;
@@ -506,13 +507,7 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id, layout: 
 
     let down = take_plain_key(ui, Key::ArrowDown);
     let up = take_plain_key(ui, Key::ArrowUp);
-    if down {
-        app.emoji_selected = (app.emoji_selected + 1) % candidates.len();
-    }
-    if up {
-        app.emoji_selected = (app.emoji_selected + candidates.len() - 1) % candidates.len();
-    }
-    app.emoji_selected = app.emoji_selected.min(candidates.len() - 1);
+    app.emoji_selected = layout.choice(app.emoji_selected, candidates.len(), down, up);
     let submit = take_plain_key(ui, Key::Enter) || take_plain_key(ui, Key::Tab);
     let mut picked = submit.then(|| candidates[app.emoji_selected].clone());
     let palette = app.palette;
@@ -627,13 +622,7 @@ fn mention_picker(
     }
     let down = take_plain_key(ui, Key::ArrowDown);
     let up = take_plain_key(ui, Key::ArrowUp);
-    if down {
-        app.mention_selected = (app.mention_selected + 1) % candidates.len();
-    }
-    if up {
-        app.mention_selected = (app.mention_selected + candidates.len() - 1) % candidates.len();
-    }
-    app.mention_selected = app.mention_selected.min(candidates.len() - 1);
+    app.mention_selected = layout.choice(app.mention_selected, candidates.len(), down, up);
     let submit = take_plain_key(ui, Key::Enter) || take_plain_key(ui, Key::Tab);
     let mut picked = submit.then(|| candidates[app.mention_selected].clone());
     let palette = app.palette;
@@ -741,37 +730,29 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                 .inner_margin(Margin::symmetric(12, 8)),
         )
         .show(ui, |ui| {
+            let flags = u32::from(chat.read_only)
+                | (u32::from(app.editing.is_some()) << 1)
+                | (u32::from(app.reply_to.is_some()) << 2)
+                | (u32::from(!app.pending.is_empty()) << 3)
+                | (u32::from(app.recording.is_some()) << 4)
+                | (u32::from(app.picker.is_some()) << 5);
+            let blocks = layout.blocks(flags);
             if chat.read_only {
                 ui.vertical_centered(|ui| {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        let width = 230.0;
-                        ui.add_space((ui.available_width() - width).max(0.0) / 2.0);
-                        theme::text(ui, "Only", theme::regular(13.5), palette.secondary);
-                        theme::text(ui, "admins", theme::semibold(13.5), palette.accent);
-                        theme::text(
-                            ui,
-                            "can send messages",
-                            theme::regular(13.5),
-                            palette.secondary,
-                        );
+                        ui.add_space((ui.available_width() - 230.).max(0.0) / 2.);
+                        for (role, label) in blocks.iter() {
+                            if role == Role::Emphasis {
+                                theme::text(ui, label, theme::semibold(13.5), palette.accent);
+                            } else {
+                                theme::text(ui, label, theme::regular(13.5), palette.secondary);
+                            }
+                        }
                     });
                     ui.add_space(8.0);
                 });
                 return;
-            }
-            if app.editing.is_some() {
-                edit_strip(app, ui);
-            } else if let Some(reply_id) = app.reply_to.clone() {
-                let quoted = app
-                    .conversations
-                    .get(&chat.id)
-                    .and_then(|conversation| conversation.message(&reply_id))
-                    .cloned();
-                match quoted {
-                    Some(quoted) => reply_strip(app, ui, &quoted),
-                    None => app.reply_to = None,
-                }
             }
             let id = egui::Id::new("composer-text");
             let has_focus = ui.memory(|memory| memory.has_focus(id));
@@ -785,15 +766,42 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                 };
                 (has_focus && typed(":"), has_focus && typed("@"))
             });
-            if !app.pending.is_empty() {
-                pending_strip(app, ui);
+            for (role, caption) in blocks.iter() {
+                match role {
+                    Role::Editing => edit_strip(
+                        app,
+                        ui,
+                        caption,
+                        blocks.label(Role::StopEditing).unwrap_or_default(),
+                    ),
+                    Role::Replying => {
+                        let quoted = app
+                            .reply_to
+                            .as_ref()
+                            .and_then(|id| app.conversations.get(&chat.id)?.message(id))
+                            .cloned();
+                        if let Some(quoted) = quoted {
+                            reply_strip(
+                                app,
+                                ui,
+                                &quoted,
+                                caption,
+                                blocks.label(Role::StopReply).unwrap_or_default(),
+                            );
+                        } else {
+                            app.reply_to = None;
+                        }
+                    }
+                    Role::Attachments => pending_strip(app, ui, caption),
+                    Role::Waveform => recording_strip(app, ui, &blocks),
+                    Role::EmojiList => emoji_suggestions(app, ui, id, layout),
+                    Role::Members => mention_picker(app, ui, chat, id, layout),
+                    _ => {}
+                }
             }
-            if app.recording.is_some() {
-                recording_strip(app, ui);
+            let Some(hint) = blocks.label(Role::Field) else {
                 return;
-            }
-            emoji_suggestions(app, ui, id,layout);
-            mention_picker(app, ui, chat, id,layout);
+            };
             // `consume_key(NONE, Enter)` also matches Shift+Enter. Check the
             // event modifiers directly. An active suggestion list consumes
             // plain Enter first when it has a selection.
@@ -811,8 +819,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                                 pressed: true,
                                 modifiers,
                                 ..
-                            } if !modifiers.shift && !modifiers.alt
-                                && (if enter_sends { !modifiers.command && !modifiers.ctrl } else { modifiers.command })
+                            } if layout.send_key(enter_sends,*modifiers)
                         );
                         sent |= is_send;
                         !is_send
@@ -827,254 +834,292 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                 .y;
             // Match the button to a one-line field. The field grows to six
             // lines while the row stays bottom-aligned.
-            let field_padding = 14.0;
-            let button_width = line_height + field_padding;
-            let text_height = ui
+            let previous = ui
                 .ctx()
                 .read_response(id)
-                .map(|previous| previous.rect.height())
-                .unwrap_or(line_height)
-                .clamp(line_height, line_height * 6.0);
-            let row_height = (text_height + field_padding).max(button_width);
+                .map_or(line_height, |r| r.rect.height());
+            let gap = ui.spacing().item_spacing.x;
+            let [_, row_height, _, cap] =
+                layout.field(ui.available_width(), line_height, previous, gap);
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), row_height),
                 Layout::left_to_right(Align::Max),
                 |ui| {
-                if app.editing.is_none()
-                    && theme::icon_button(
-                        ui,
-                        Icon::Paperclip,
-                        20.0,
-                        palette.secondary,
-                        palette.text,
-                        "Send files (or drop them on the window)",
-                    )
-                    .clicked()
-                {
-                    app.actions.push(Action::Attach);
-                }
-                if app.editing.is_none() {
-                    let smile = theme::icon_button(
-                        ui,
-                        Icon::Smile,
-                        20.0,
-                        if app.picker.is_some() {
-                            palette.accent
-                        } else {
-                            palette.secondary
-                        },
-                        palette.text,
-                        "Emoji, GIFs, and stickers",
-                    );
-                    app.picker_anchor = Some(smile.rect);
-                    if smile.clicked() {
-                        app.actions.push(Action::TogglePicker(PickerTab::Emoji));
-                    }
-                }
-                // Reserve both trailing controls and their gaps on the same row.
-                let field_width = ui.available_width() - button_width - 32.0
-                    - 2.0 * ui.spacing().item_spacing.x;
-                Frame::new()
-                    .fill(palette.surface)
-                    .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-                    .inner_margin(Margin::symmetric(12, 7))
-                    .show(ui, |ui| {
-                        ui.set_width(field_width - 24.0);
-                        // Grow from one to six lines, then scroll.
-                        egui::ScrollArea::vertical()
-                            .id_salt("composer-scroll")
-                            .max_height(line_height * 6.0)
-                            .min_scrolled_height(0.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                // Replace emoji with placeholders in the galley, then
-                                // paint their color bitmaps over the field.
-                                let mut clusters: Vec<(usize, usize, String)> = Vec::new();
-                                let format = egui::TextFormat::simple(
-                                    theme::regular(BODY_SIZE),
+                    for (role, caption) in blocks.iter() {
+                        match role {
+                            Role::Attach => {
+                                if theme::icon_button(
+                                    ui,
+                                    Icon::Paperclip,
+                                    20.,
+                                    palette.secondary,
                                     palette.text,
-                                );
-                                let mut layouter = |ui: &egui::Ui,
-                                                    text: &dyn egui::TextBuffer,
-                                                    wrap: f32| {
-                                    let (mut job, found) =
-                                        crate::emoji::editor_job(text.as_str(), &format);
-                                    job.wrap.max_width = wrap;
-                                    clusters = found;
-                                    ui.fonts_mut(|fonts| fonts.layout_job(job))
-                                };
-                                let output = egui::TextEdit::multiline(&mut app.composer)
-                                    .id(id)
-                                    .frame(Frame::NONE)
-                                    .margin(Margin::ZERO)
-                                    .hint_text(
-                                        egui::RichText::new(if app.pending.is_empty() {
-                                            "Type a message"
-                                        } else {
-                                            "Add a caption"
-                                        })
-                                        .color(palette.dim)
-                                        .font(theme::regular(BODY_SIZE)),
-                                    )
-                                    .font(theme::regular(BODY_SIZE))
-                                    .text_color(palette.text)
-                                    .desired_rows(1)
-                                    .desired_width(f32::INFINITY)
-                                    .return_key(if enter_sends {
-                                        Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
-                                    } else {
-                                        Some(KeyboardShortcut::new(Modifiers::NONE, Key::Enter))
-                                    })
-                                    .layouter(&mut layouter)
-                                    .show(ui);
-                                for (start, length, cluster) in &clusters {
-                                    let left = output
-                                        .galley
-                                        .pos_from_cursor(egui::text::CCursor::new(*start));
-                                    let right = output.galley.pos_from_cursor(
-                                        egui::text::CCursor::new(start + length),
-                                    );
-                                    // Skip emoji clusters split across rows.
-                                    if (left.top() - right.top()).abs() > 1.0 {
-                                        continue;
-                                    }
-                                    let rect = Rect::from_min_max(
-                                        left.left_top(),
-                                        egui::pos2(right.left(), left.bottom()),
-                                    )
-                                    .translate(output.galley_pos.to_vec2());
-                                    crate::emoji::paint_cluster(ui, cluster, rect);
+                                    caption,
+                                )
+                                .clicked()
+                                {
+                                    app.actions.push(Action::Attach);
                                 }
-                                let response = &output.response.response;
-                                if response.changed() {
-                                    app.actions.push(Action::Composing {
-                                        chat: chat.id.clone(),
-                                        composing: true,
-                                    });
+                            }
+                            Role::Faces | Role::FacesActive => {
+                                let color = if role == Role::FacesActive {
+                                    palette.accent
+                                } else {
+                                    palette.secondary
+                                };
+                                let smile = theme::icon_button(
+                                    ui,
+                                    Icon::Smile,
+                                    20.,
+                                    color,
+                                    palette.text,
+                                    caption,
+                                );
+                                app.picker_anchor = Some(smile.rect);
+                                if smile.clicked() {
+                                    app.actions.push(Action::TogglePicker(PickerTab::Emoji));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let [button_width, _, field_width, _] =
+                        layout.field(ui.available_width(), line_height, previous, gap);
+                    Frame::new()
+                        .fill(palette.surface)
+                        .corner_radius(CornerRadius::same(theme::RADIUS + 4))
+                        .inner_margin(Margin::symmetric(12, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(field_width - 24.0);
+                            // Grow from one to six lines, then scroll.
+                            egui::ScrollArea::vertical()
+                                .id_salt("composer-scroll")
+                                .max_height(cap)
+                                .min_scrolled_height(0.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    // Replace emoji with placeholders in the galley, then
+                                    // paint their color bitmaps over the field.
+                                    let mut clusters: Vec<(usize, usize, String)> = Vec::new();
+                                    let format = egui::TextFormat::simple(
+                                        theme::regular(BODY_SIZE),
+                                        palette.text,
+                                    );
+                                    let mut layouter =
+                                        |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                                            let (mut job, found) =
+                                                crate::emoji::editor_job(text.as_str(), &format);
+                                            job.wrap.max_width = wrap;
+                                            clusters = found;
+                                            ui.fonts_mut(|fonts| fonts.layout_job(job))
+                                        };
+                                    let output = egui::TextEdit::multiline(&mut app.composer)
+                                        .id(id)
+                                        .frame(Frame::NONE)
+                                        .margin(Margin::ZERO)
+                                        .hint_text(
+                                            egui::RichText::new(hint)
+                                                .color(palette.dim)
+                                                .font(theme::regular(BODY_SIZE)),
+                                        )
+                                        .font(theme::regular(BODY_SIZE))
+                                        .text_color(palette.text)
+                                        .desired_rows(1)
+                                        .desired_width(f32::INFINITY)
+                                        .return_key(if enter_sends {
+                                            Some(KeyboardShortcut::new(
+                                                Modifiers::SHIFT,
+                                                Key::Enter,
+                                            ))
+                                        } else {
+                                            Some(KeyboardShortcut::new(Modifiers::NONE, Key::Enter))
+                                        })
+                                        .layouter(&mut layouter)
+                                        .show(ui);
+                                    for (start, length, cluster) in &clusters {
+                                        let left = output
+                                            .galley
+                                            .pos_from_cursor(egui::text::CCursor::new(*start));
+                                        let right = output.galley.pos_from_cursor(
+                                            egui::text::CCursor::new(start + length),
+                                        );
+                                        // Skip emoji clusters split across rows.
+                                        if (left.top() - right.top()).abs() > 1.0 {
+                                            continue;
+                                        }
+                                        let rect = Rect::from_min_max(
+                                            left.left_top(),
+                                            egui::pos2(right.left(), left.bottom()),
+                                        )
+                                        .translate(output.galley_pos.to_vec2());
+                                        crate::emoji::paint_cluster(ui, cluster, rect);
+                                    }
+                                    let response = &output.response.response;
+                                    if response.changed() {
+                                        app.actions.push(Action::Composing {
+                                            chat: chat.id.clone(),
+                                            composing: true,
+                                        });
+                                        let cursor = output
+                                            .cursor_range
+                                            .map(|range| range.primary.index.0)
+                                            .unwrap_or_else(|| app.composer.chars().count());
+                                        match layout.trigger(
+                                            &app.composer,
+                                            cursor,
+                                            typed_colon,
+                                            typed_at,
+                                            chat.is_group() && !chat.participants.is_empty(),
+                                        ) {
+                                            Some((at, true)) => {
+                                                app.picker = None;
+                                                app.emoji_start = Some(at);
+                                                app.emoji_selected = 0;
+                                                app.mention_start = None;
+                                            }
+                                            Some((at, false)) => {
+                                                app.emoji_start = None;
+                                                app.mention_start = Some(at);
+                                                app.mention_selected = 0;
+                                            }
+                                            None if app.emoji_start.is_some() => {
+                                                app.emoji_selected = 0
+                                            }
+                                            None => {}
+                                        }
+                                    }
                                     let cursor = output
                                         .cursor_range
                                         .map(|range| range.primary.index.0)
                                         .unwrap_or_else(|| app.composer.chars().count());
-                                    if typed_colon
-                                        && let Some(at) = standalone_trigger(
-                                            &app.composer,
-                                            cursor,
-                                            ':',
-                                        )
-                                    {
-                                        app.picker = None;
-                                        app.emoji_start = Some(at);
-                                        app.emoji_selected = 0;
-                                        app.mention_start = None;
-                                    } else if typed_at
-                                        && chat.is_group()
-                                        && !chat.participants.is_empty()
-                                        && let Some(at) = standalone_trigger(
-                                            &app.composer,
-                                            cursor,
-                                            '@',
-                                        )
+                                    if app.emoji_start.is_some()
+                                        && layout
+                                            .completion(
+                                                &app.composer,
+                                                app.emoji_start,
+                                                cursor,
+                                                true,
+                                            )
+                                            .is_none()
                                     {
                                         app.emoji_start = None;
-                                        app.mention_start = Some(at);
-                                        app.mention_selected = 0;
-                                    } else if app.emoji_start.is_some() {
-                                        app.emoji_selected = 0;
                                     }
-                                }
-                                let cursor = output
-                                    .cursor_range
-                                    .map(|range| range.primary.index.0)
-                                    .unwrap_or_else(|| app.composer.chars().count());
-                                if app.emoji_start.is_some()
-                                    && layout.completion(&app.composer,app.emoji_start,cursor,true).is_none()
+                                    if app.mention_start.is_some()
+                                        && layout
+                                            .completion(
+                                                &app.composer,
+                                                app.mention_start,
+                                                cursor,
+                                                false,
+                                            )
+                                            .is_none()
+                                    {
+                                        app.mention_start = None;
+                                    }
+                                    if app.focus_composer
+                                        && app.image_preview.is_none()
+                                        && app.video_preview.is_none()
+                                    {
+                                        app.focus_composer = false;
+                                        response.request_focus();
+                                    }
+                                });
+                        });
+                    let buttons = layout.buttons(
+                        app.editing.is_some(),
+                        !app.pending.is_empty(),
+                        !app.composer.trim().is_empty(),
+                    );
+                    for (role, caption) in buttons.iter() {
+                        match role {
+                            Role::Record => {
+                                if theme::circle_button(
+                                    ui,
+                                    Icon::Mic,
+                                    button_width,
+                                    palette.surface,
+                                    palette.surface_hover,
+                                    palette.secondary,
+                                    caption,
+                                )
+                                .clicked()
                                 {
-                                    app.emoji_start = None;
+                                    app.actions.push(Action::StartRecording);
                                 }
-                                if app.mention_start.is_some()
-                                    && layout.completion(&app.composer,app.mention_start,cursor,false)
-                                        .is_none()
+                            }
+                            Role::Confirm | Role::Disabled | Role::Send => {
+                                let (fill, hover, icon) = if role == Role::Disabled {
+                                    (palette.surface, palette.surface_hover, palette.dim)
+                                } else {
+                                    (palette.accent, palette.accent_hover, palette.on_accent)
+                                };
+                                let glyph = if role == Role::Send {
+                                    Icon::Send
+                                } else {
+                                    Icon::Check
+                                };
+                                if theme::circle_button(
+                                    ui,
+                                    glyph,
+                                    button_width,
+                                    fill,
+                                    hover,
+                                    icon,
+                                    caption,
+                                )
+                                .clicked()
                                 {
-                                    app.mention_start = None;
+                                    send_click = role != Role::Disabled;
                                 }
-                                if app.focus_composer
-                                    && app.image_preview.is_none()
-                                    && app.video_preview.is_none()
+                            }
+                            Role::Keyboard => {
+                                let shortcut = super::keys::label("Ctrl+/");
+                                let hint = format!("{caption} ({shortcut})");
+                                if theme::icon_button(
+                                    ui,
+                                    Icon::Keyboard,
+                                    20.,
+                                    palette.secondary,
+                                    palette.text,
+                                    &hint,
+                                )
+                                .clicked()
                                 {
-                                    app.focus_composer = false;
-                                    response.request_focus();
+                                    app.actions.push(Action::ShowDialog(Dialog::Shortcuts));
                                 }
-                            });
-                    });
-                let ready = !app.composer.trim().is_empty() || !app.pending.is_empty();
-                let (fill, hover, icon) = if ready {
-                    (palette.accent, palette.accent_hover, palette.on_accent)
-                } else {
-                    (palette.surface, palette.surface_hover, palette.dim)
-                };
-                if !ready && app.editing.is_none() {
-                    // An empty composer changes the send button to record.
-                    if theme::circle_button(
-                        ui,
-                        Icon::Mic,
-                        button_width,
-                        fill,
-                        hover,
-                        palette.secondary,
-                        "Record a voice message",
-                    )
-                    .clicked()
-                    {
-                        app.actions.push(Action::StartRecording);
+                            }
+                            _ => {}
+                        }
                     }
-                } else {
-                    let icon_kind = if app.editing.is_some() {
-                        Icon::Check
-                    } else {
-                        Icon::Send
-                    };
-                    if theme::circle_button(ui, icon_kind, button_width, fill, hover, icon, "Send")
-                        .clicked()
-                    {
-                        send_click = true;
-                    }
-                }
-                if theme::icon_button(
-                    ui,
-                    Icon::Keyboard,
-                    20.0,
-                    palette.secondary,
-                    palette.text,
-                    &format!("Controls and shortcuts ({})", super::keys::label("Ctrl+/")),
-                ).clicked() {
-                    app.actions.push(Action::ShowDialog(Dialog::Shortcuts));
-                }
-            },
+                },
             );
-            if (send_key || send_click)
-                && (!app.composer.trim().is_empty() || !app.pending.is_empty())
-            {
-                let text = std::mem::take(&mut app.composer);
-                // An edit never becomes an attachment caption.
-                if app.pending.is_empty() || app.editing.is_some() {
-                    app.actions.push(Action::SendText {
-                        chat: chat.id.clone(),
-                        text,
-                        quoting: app.reply_to.clone(),
-                    });
-                } else {
-                    app.actions.push(Action::SendPending {
-                        chat: chat.id.clone(),
-                        caption: text,
-                    });
+            // Keep the action tied to this chat, this input and this frame.
+            if send_key || send_click {
+                let files = !app.pending.is_empty();
+                let editing = app.editing.is_some();
+                let text = !app.composer.trim().is_empty();
+                match layout.submit(true, text, files, editing) {
+                    1 if (text || files) && (!files || editing) => {
+                        app.actions.push(Action::SendText {
+                            chat: chat.id.clone(),
+                            text: std::mem::take(&mut app.composer),
+                            quoting: app.reply_to.clone(),
+                        });
+                    }
+                    2 if files && !editing => {
+                        app.actions.push(Action::SendPending {
+                            chat: chat.id.clone(),
+                            caption: std::mem::take(&mut app.composer),
+                        });
+                    }
+                    _ => return,
                 }
                 app.focus_composer = true;
             }
-
         });
 }
 
-fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
+fn edit_strip(app: &mut App, ui: &mut egui::Ui, title: &str, cancel: &str) {
     let palette = app.palette;
     Frame::new()
         .fill(palette.surface)
@@ -1084,7 +1129,7 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 theme::icon(ui, Icon::Pencil, 16.0, palette.accent);
-                theme::text(ui, "Editing message", theme::semibold(12.5), palette.accent);
+                theme::text(ui, title, theme::semibold(12.5), palette.accent);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::icon_button(
                         ui,
@@ -1092,7 +1137,7 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
                         16.0,
                         palette.secondary,
                         palette.text,
-                        "Stop editing (Esc)",
+                        cancel,
                     )
                     .clicked()
                     {
@@ -1104,7 +1149,7 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(6.0);
 }
 
-fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
+fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message, title: &str, cancel: &str) {
     let palette = app.palette;
     let who = if quoted.from_me {
         "You".to_owned()
@@ -1126,7 +1171,7 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                     ui.set_max_width(ui.available_width() - 40.0);
                     widgets::rich_text(
                         ui,
-                        &format!("Replying to {who}"),
+                        &format!("{title} {who}"),
                         theme::semibold(12.5),
                         palette.accent,
                     );
@@ -1139,7 +1184,7 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                         16.0,
                         palette.secondary,
                         palette.text,
-                        "Cancel reply (Esc)",
+                        cancel,
                     )
                     .clicked()
                     {
@@ -2028,8 +2073,9 @@ fn bubble_frame(
             // no more than the cap. Text spans that width and stays left-aligned.
             // Bubbles without cards use the natural text width.
             let cap = (max_width - 20.0).min(ui.available_width());
-            let reserve = footer_width(ui, message);
-            let slot = match settled_width(ui, view, message, cap) {
+            let footer = Footer::measure(ui, view, message);
+            let reserve = footer.width;
+            let slot = match settled_width(ui, view, message, cap, reserve) {
                 Some(width) => {
                     if let Some(quoted) = &message.quoted {
                         quote_block(ui, view, message, quoted, width, actions);
@@ -2038,7 +2084,7 @@ fn bubble_frame(
                 }
                 None => content(ui, view, message, cap, reserve, actions),
             };
-            footer(ui, &palette, message, slot);
+            footer.paint(ui, &palette, message, slot);
         });
     ui.ctx()
         .data_mut(|data| data.insert_temp(rect_id, inner.response.rect));
@@ -2059,31 +2105,48 @@ fn bubble_frame(
                 .layer_id_at(pos)
                 .is_none_or(|layer| layer == bubble.layer_id)
         });
-    let quick = quick_reactions(message).len() as f32;
-    let width = widgets::menu_width(
-        ui,
-        &[
-            "Delete for everyone",
-            "Show in folder",
-            "Delivered Yesterday at 20:45",
-        ],
-        true,
-    )
-    .max(quick * 36.0 + 12.0);
-    egui::Popup::menu(&bubble)
-        .open_memory(if right_clicked {
-            Some(egui::SetOpenCommand::Bool(true))
-        } else if bubble.clicked() {
-            Some(egui::SetOpenCommand::Bool(false))
-        } else {
-            None
-        })
-        .at_pointer_fixed()
-        .width(width)
-        .frame(widgets::menu_frame(&palette))
-        .show(|ui| {
-            context_menu(ui, view, message, actions);
-        });
+    // Lay out the popup and resolve its labels only while it is visible.
+    // Measuring every unopened menu was especially wasteful during scrolling.
+    let popup = egui::Popup::menu(&bubble);
+    if right_clicked || popup.is_open() {
+        let menu = message_menu(view, message);
+        let mut quick = menu
+            .iter()
+            .filter_map(|(role, text)| (role == Role::Reaction).then_some(text))
+            .collect::<Vec<_>>();
+        if menu.label(Role::Existing).is_some()
+            && let Some(mine) = own_reaction(message)
+            && !quick.contains(&mine)
+        {
+            quick.push(mine);
+        }
+        #[cfg(feature = "demo")]
+        assert_eq!(quick, quick_reactions(message));
+        let width = widgets::menu_width(
+            ui,
+            &[
+                "Delete for everyone",
+                "Show in folder",
+                "Delivered Yesterday at 20:45",
+            ],
+            true,
+        )
+        .max(quick.len() as f32 * 36. + 12.);
+        popup
+            .open_memory(if right_clicked {
+                Some(egui::SetOpenCommand::Bool(true))
+            } else if bubble.clicked() {
+                Some(egui::SetOpenCommand::Bool(false))
+            } else {
+                None
+            })
+            .at_pointer_fixed()
+            .width(width)
+            .frame(widgets::menu_frame(&palette))
+            .show(|ui| {
+                context_menu(ui, view, message, actions, &menu, &quick);
+            });
+    }
     // Store this frame's final rect for later scrolling.
     inner.response
 }
@@ -2092,7 +2155,13 @@ fn bubble_frame(
 const CARD_WIDTH: f32 = 320.0;
 
 /// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`.
-fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> Option<f32> {
+fn settled_width(
+    ui: &egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    cap: f32,
+    reserve: f32,
+) -> Option<f32> {
     let card = message.quoted.is_some()
         || match &message.content {
             Content::Text { preview, .. } => preview.is_some(),
@@ -2103,12 +2172,18 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
         };
     card.then(|| {
         view.layout
-            .card(cap, natural_text_width(ui, view, message, cap))
+            .card(cap, natural_text_width(ui, view, message, cap, reserve))
     })
 }
 
 /// Widest wrapped text row, including footer space on the last line.
-fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> Option<f32> {
+fn natural_text_width(
+    ui: &egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    cap: f32,
+    reserve: f32,
+) -> Option<f32> {
     let palette = view.palette;
     let text = match &message.content {
         Content::Text { text, .. } => text,
@@ -2141,12 +2216,7 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
         .map(|row| row.row.size.x)
         .fold(0.0, f32::max);
     let last = laid.galley.rows.last().map_or(0.0, |row| row.row.size.x);
-    let reserve = footer_width(ui, message);
-    Some(if last + 8.0 + reserve <= cap {
-        widest.max(last + 8.0 + reserve)
-    } else {
-        widest
-    })
+    Some(view.layout.body(widest, last, cap, Some(reserve), None).0)
 }
 
 fn quote_block(
@@ -2231,98 +2301,90 @@ fn mirrored_row(
     });
 }
 
-/// Width of the message footer.
-fn footer_width(ui: &egui::Ui, message: &Message) -> f32 {
-    let font = theme::regular(11.0);
-    let time = ui
-        .painter()
-        .layout_no_wrap(
+/// Shape the footer once. Its exact widths are shared by the card, the
+/// message body and the final timestamp. No second pass formats the time.
+struct Footer {
+    time: Arc<egui::Galley>,
+    edited: Option<Arc<egui::Galley>>,
+    width: f32,
+    tick_width: f32,
+    edit_width: f32,
+}
+impl Footer {
+    fn measure(ui: &egui::Ui, view: &View<'_>, message: &Message) -> Self {
+        let font = theme::regular(11.);
+        let time = ui.painter().layout_no_wrap(
             crate::util::clock(message.timestamp),
             font.clone(),
-            Color32::WHITE,
-        )
-        .size()
-        .x;
-    let edited = if message.edited {
-        ui.painter()
-            .layout_no_wrap("edited".to_owned(), font, Color32::WHITE)
-            .size()
-            .x
-            + 4.0
-    } else {
-        0.0
-    };
-    time + edited + if message.from_me { 19.0 } else { 0.0 }
-}
-
-/// Paints the time and ticks at the bubble's right edge without widening it.
-fn footer(ui: &mut egui::Ui, palette: &Palette, message: &Message, slot: Option<Rect>) {
-    let font = theme::regular(11.0);
-    let time = ui.painter().layout_no_wrap(
-        crate::util::clock(message.timestamp),
-        font.clone(),
-        palette.secondary,
-    );
-    let edited = message.edited.then(|| {
-        ui.painter()
-            .layout_no_wrap("edited".to_owned(), font, palette.dim)
-    });
-    let tick_width = if message.from_me { 19.0 } else { 0.0 };
-    let width =
-        time.size().x + edited.as_ref().map_or(0.0, |galley| galley.size().x + 4.0) + tick_width;
-    let rect = match slot {
-        Some(slot) => slot,
-        None => {
-            let row_width = ui.min_rect().width().max(width);
-            let (rect, _) = ui.allocate_exact_size(vec2(row_width, 15.0), Sense::hover());
-            rect
-        }
-    };
-    let mut x = rect.right();
-    if message.from_me {
-        let ticks = Rect::from_center_size(pos2(x - 7.5, rect.center().y), Vec2::splat(15.0));
-        widgets::ticks(ui, palette, ticks, message.status);
-        x -= tick_width;
-    }
-    x -= time.size().x;
-    ui.painter().galley(
-        pos2(x, rect.center().y - time.size().y / 2.0),
-        time,
-        palette.secondary,
-    );
-    if let Some(edited) = edited {
-        x -= edited.size().x + 4.0;
-        ui.painter().galley(
-            pos2(x, rect.center().y - edited.size().y / 2.0),
-            edited,
-            palette.dim,
+            view.palette.secondary,
         );
+        let edited = message.edited.then(|| {
+            ui.painter()
+                .layout_no_wrap("edited".to_owned(), font, view.palette.dim)
+        });
+        let [width, tick_width, edit_width] = view.layout.footer(
+            time.size().x,
+            edited.as_ref().map(|g| g.size().x),
+            message.from_me,
+        );
+        Self {
+            time,
+            edited,
+            width,
+            tick_width,
+            edit_width,
+        }
+    }
+    fn paint(self, ui: &mut egui::Ui, palette: &Palette, message: &Message, slot: Option<Rect>) {
+        let Self {
+            time,
+            edited,
+            width,
+            tick_width,
+            edit_width,
+        } = self;
+        let rect = match slot {
+            Some(slot) => slot,
+            None => {
+                let row_width = ui.min_rect().width().max(width);
+                let (rect, _) = ui.allocate_exact_size(vec2(row_width, 15.0), Sense::hover());
+                rect
+            }
+        };
+        let mut x = rect.right();
+        if message.from_me {
+            let ticks = Rect::from_center_size(pos2(x - 7.5, rect.center().y), Vec2::splat(15.0));
+            widgets::ticks(ui, palette, ticks, message.status);
+            x -= tick_width;
+        }
+        x -= time.size().x;
+        ui.painter().galley(
+            pos2(x, rect.center().y - time.size().y / 2.0),
+            time,
+            palette.secondary,
+        );
+        if let Some(edited) = edited {
+            x -= edit_width;
+            ui.painter().galley(
+                pos2(x, rect.center().y - edited.size().y / 2.0),
+                edited,
+                palette.dim,
+            );
+        }
     }
 }
 
 fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mut Vec<Action>) {
     let palette = view.palette;
-    let mut counts: Vec<(String, u32, bool, Vec<String>)> = Vec::new();
-    for reaction in &message.reactions {
-        let who = if reaction.from_me {
-            "You".to_owned()
-        } else {
-            (view.names_or)(&reaction.sender, None)
-        };
-        match counts
-            .iter_mut()
-            .find(|(emoji, _, _, _)| *emoji == reaction.emoji)
-        {
-            Some((_, count, mine, names)) => {
-                *count += 1;
-                *mine |= reaction.from_me;
-                names.push(who);
-            }
-            None => counts.push((reaction.emoji.clone(), 1, reaction.from_me, vec![who])),
+    let groups = view.layout.reactions(&message.reactions);
+    ui.spacing_mut().item_spacing.x = 3.;
+    for (reaction, group) in message.reactions.iter().zip(groups) {
+        if group == 0 {
+            continue;
         }
-    }
-    ui.spacing_mut().item_spacing.x = 3.0;
-    for (emoji, count, mine, names) in counts {
+        let count = group >> 1;
+        let mine = group & 1 != 0;
+        let emoji = &reaction.emoji;
         let label = if count > 1 {
             format!("{emoji} {count}")
         } else {
@@ -2338,13 +2400,27 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
         }
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(names.join(", "));
+            .on_hover_ui(|ui| {
+                let names = message
+                    .reactions
+                    .iter()
+                    .filter(|r| r.emoji == *emoji)
+                    .map(|r| {
+                        if r.from_me {
+                            "You".to_owned()
+                        } else {
+                            (view.names_or)(&r.sender, None)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                ui.label(names.join(", "));
+            });
         if response.clicked() {
             // Clicking our reaction removes it; clicking another adds it.
             actions.push(Action::React {
                 chat: view.chat.id.clone(),
                 message: message.id.clone(),
-                emoji: if mine { String::new() } else { emoji },
+                emoji: if mine { String::new() } else { emoji.clone() },
             });
         }
     }
@@ -2362,6 +2438,7 @@ fn own_reaction(message: &Message) -> Option<&str> {
 }
 
 /// Quick reactions plus our current reaction when needed.
+#[cfg(any(feature = "demo", test))]
 fn quick_reactions(message: &Message) -> Vec<&str> {
     let mut list = QUICK_REACTIONS.to_vec();
     if let Some(mine) = own_reaction(message)
@@ -2372,13 +2449,62 @@ fn quick_reactions(message: &Message) -> Vec<&str> {
     list
 }
 
-fn context_menu(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mut Vec<Action>) {
+fn message_menu(view: &View<'_>, message: &Message) -> Controls {
+    let age = view.now.saturating_sub(message.timestamp);
+    let media = message.content.media();
+    let path = media.and_then(|media| media.path.as_deref());
+    let copy = matches!(
+        &message.content,
+        Content::Text { .. }
+            | Content::Location { .. }
+            | Content::Contact { .. }
+            | Content::Image {
+                caption: Some(_),
+                ..
+            }
+            | Content::Video {
+                caption: Some(_),
+                ..
+            }
+            | Content::Document {
+                caption: Some(_),
+                ..
+            }
+    );
+    let flags = u32::from(matches!(message.content, Content::Revoked))
+        | (u32::from(matches!(message.content, Content::ViewOnce { .. })) << 1)
+        | (u32::from(matches!(message.content, Content::Unsupported { .. })) << 2)
+        | (u32::from(matches!(message.content, Content::Text { .. })) << 3)
+        | (u32::from(copy) << 4)
+        | (u32::from(path.is_some()) << 5)
+        | (u32::from(matches!(message.content, Content::Image { .. })) << 6)
+        | (u32::from(matches!(message.content, Content::Sticker { .. })) << 7)
+        | (u32::from(path.and_then(Path::parent).is_some()) << 8)
+        | (u32::from(media.is_some()) << 9)
+        | (u32::from(message.from_me) << 10)
+        | (u32::from(age <= crate::app::EDIT_WINDOW.as_secs() as i64) << 11)
+        | (u32::from(age <= crate::app::REVOKE_WINDOW.as_secs() as i64) << 12)
+        | (u32::from(message.delivered_at.is_some() || message.status == Delivery::Delivered)
+            << 13)
+        | (u32::from(message.status == Delivery::Read) << 14)
+        | (u32::from(message.status == Delivery::Played) << 15);
+    view.layout.menu(flags)
+}
+
+fn context_menu(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    actions: &mut Vec<Action>,
+    menu: &Controls,
+    quick: &[&str],
+) {
     let palette = view.palette;
     let chat = &view.chat.id;
     let mine = own_reaction(message);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        for emoji in quick_reactions(message) {
+        for &emoji in quick {
             let chosen = mine == Some(emoji);
             let line = widgets::line(ui, emoji, theme::regular(20.0), palette.text, 40.0, 1);
             let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
@@ -2413,128 +2539,103 @@ fn context_menu(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: 
             }
         }
     });
-    widgets::menu_separator(ui, &palette);
-    if !matches!(message.content, Content::Revoked)
-        && widgets::menu_item(ui, &palette, Some(Icon::Reply), "Reply")
-    {
-        actions.push(Action::Reply(message.id.clone()));
-    }
-    if !matches!(
-        message.content,
-        Content::Revoked | Content::ViewOnce { .. } | Content::Unsupported { .. }
-    ) && widgets::menu_item(ui, &palette, Some(Icon::Forward), "Forward")
-    {
-        actions.push(Action::ShowDialog(Dialog::Forward {
-            chat: chat.clone(),
-            message: message.id.clone(),
-        }));
-    }
-    let text = match &message.content {
-        Content::Text { text, .. } => Some(text.clone()),
-        Content::Image { caption, .. }
-        | Content::Video { caption, .. }
-        | Content::Document { caption, .. } => caption.clone(),
-        Content::Location {
-            latitude,
-            longitude,
-            ..
-        } => Some(format!("{latitude},{longitude}")),
-        Content::Contact { vcard, .. } => Some(vcard.clone()),
-        _ => None,
-    };
-    if let Some(text) = text
-        && widgets::menu_item(ui, &palette, Some(Icon::Copy), "Copy text")
-    {
-        let mentions = mentions_of(view, message);
-        actions.push(Action::CopyText(markup::plain(&text, &mentions)));
-    }
-    let age = view.now - message.timestamp;
-    let can_edit = message.from_me
-        && matches!(message.content, Content::Text { .. })
-        && age <= crate::app::EDIT_WINDOW.as_secs() as i64;
-    let can_revoke = message.from_me
-        && !matches!(message.content, Content::Revoked)
-        && age <= crate::app::REVOKE_WINDOW.as_secs() as i64;
-    if can_edit && widgets::menu_item(ui, &palette, Some(Icon::Pencil), "Edit") {
-        actions.push(Action::Edit(message.id.clone()));
-    }
-    if can_revoke && widgets::menu_item(ui, &palette, Some(Icon::Trash), "Delete for everyone") {
-        actions.push(Action::DeleteForEveryone(message.id.clone()));
-    }
-    if widgets::menu_item(ui, &palette, Some(Icon::EyeOff), "Delete for me") {
-        actions.push(Action::DeleteForMe(message.id.clone()));
-    }
-    if let Content::Sticker { media, .. } = &message.content
-        && let Some(path) = &media.path
-        && widgets::menu_item(ui, &palette, Some(Icon::Sticker), "Save sticker")
-    {
-        actions.push(Action::SaveSticker(path.clone()));
-    }
-    if let Some(media) = message.content.media() {
-        match &media.path {
-            Some(path) => {
-                if matches!(message.content, Content::Image { .. })
-                    && widgets::menu_item(ui, &palette, Some(Icon::Copy), "Copy image")
-                {
-                    actions.push(Action::CopyImage(path.clone()));
-                }
-                if widgets::menu_item(ui, &palette, Some(Icon::ExternalLink), "Open file") {
-                    actions.push(Action::OpenFile(path.clone()));
-                }
-                if let Some(folder) = path.parent()
-                    && widgets::menu_item(ui, &palette, Some(Icon::FileText), "Show in folder")
-                {
-                    actions.push(Action::OpenFile(folder.to_path_buf()));
+    let path = message
+        .content
+        .media()
+        .and_then(|media| media.path.as_deref());
+    for (role, caption) in menu.iter() {
+        let icon = match role {
+            Role::Separator => {
+                widgets::menu_separator(ui, &palette);
+                continue;
+            }
+            Role::Reply => Icon::Reply,
+            Role::Forward => Icon::Forward,
+            Role::CopyText | Role::CopyImage => Icon::Copy,
+            Role::Edit => Icon::Pencil,
+            Role::Revoke => Icon::Trash,
+            Role::Delete => Icon::EyeOff,
+            Role::SaveSticker => Icon::Sticker,
+            Role::OpenFile => Icon::ExternalLink,
+            Role::Folder => Icon::FileText,
+            Role::Download => Icon::Download,
+            Role::Sent => Icon::Check,
+            Role::Delivered | Role::Read | Role::Played => Icon::CheckCheck,
+            _ => continue,
+        };
+        let when = match role {
+            Role::Sent => Some(message.timestamp),
+            Role::Delivered => message.delivered_at,
+            Role::Read | Role::Played => message.read_at,
+            _ => None,
+        };
+        let stamp = when.map(|t| format!("{caption} {}", crate::util::moment_stamp(t)));
+        if !widgets::menu_item(
+            ui,
+            &palette,
+            Some(icon),
+            stamp.as_deref().unwrap_or(caption),
+        ) {
+            continue;
+        }
+        // Resolve identifiers, private paths and untrusted contents only on
+        // a local click. Controls cannot provide their own payload or target.
+        let action = match role {
+            Role::Reply => Action::Reply(message.id.clone()),
+            Role::Forward => Action::ShowDialog(Dialog::Forward {
+                chat: chat.clone(),
+                message: message.id.clone(),
+            }),
+            Role::CopyText => {
+                let text = match &message.content {
+                    Content::Text { text, .. } => text.clone(),
+                    Content::Image {
+                        caption: Some(text),
+                        ..
+                    }
+                    | Content::Video {
+                        caption: Some(text),
+                        ..
+                    }
+                    | Content::Document {
+                        caption: Some(text),
+                        ..
+                    } => text.clone(),
+                    Content::Location {
+                        latitude,
+                        longitude,
+                        ..
+                    } => format!("{latitude},{longitude}"),
+                    Content::Contact { vcard, .. } => vcard.clone(),
+                    _ => continue,
+                };
+                Action::CopyText(markup::plain(&text, &mentions_of(view, message)))
+            }
+            Role::Edit if message.from_me => Action::Edit(message.id.clone()),
+            Role::Revoke if message.from_me => Action::DeleteForEveryone(message.id.clone()),
+            Role::Delete => Action::DeleteForMe(message.id.clone()),
+            Role::SaveSticker | Role::CopyImage | Role::OpenFile | Role::Folder => {
+                let Some(path) = path else { continue };
+                match role {
+                    Role::SaveSticker => Action::SaveSticker(path.to_path_buf()),
+                    Role::CopyImage => Action::CopyImage(path.to_path_buf()),
+                    Role::OpenFile => Action::OpenFile(path.to_path_buf()),
+                    _ => {
+                        let Some(folder) = path.parent() else {
+                            continue;
+                        };
+                        Action::OpenFile(folder.to_path_buf())
+                    }
                 }
             }
-            None => {
-                if widgets::menu_item(ui, &palette, Some(Icon::Download), "Download") {
-                    actions.push(Action::Download {
-                        chat: chat.clone(),
-                        message: message.id.clone(),
-                    });
-                }
-            }
-        }
-    }
-    widgets::menu_separator(ui, &palette);
-    // Show sent, delivered, and read times as available.
-    if widgets::menu_item(
-        ui,
-        &palette,
-        Some(Icon::Check),
-        &format!("Sent {}", crate::util::moment_stamp(message.timestamp)),
-    ) {
-        actions.push(Action::CopyText(message.id.clone()));
-    }
-    if message.from_me {
-        if message.delivered_at.is_some() || message.status == Delivery::Delivered {
-            let _ = widgets::menu_item(
-                ui,
-                &palette,
-                Some(Icon::CheckCheck),
-                &match message.delivered_at {
-                    Some(when) => format!("Delivered {}", crate::util::moment_stamp(when)),
-                    None => "Delivered".to_owned(),
-                },
-            );
-        }
-        if matches!(message.status, Delivery::Read | Delivery::Played) {
-            let what = if message.status == Delivery::Played {
-                "Played"
-            } else {
-                "Read"
-            };
-            let _ = widgets::menu_item(
-                ui,
-                &palette,
-                Some(Icon::CheckCheck),
-                &match message.read_at {
-                    Some(when) => format!("{what} {}", crate::util::moment_stamp(when)),
-                    None => what.to_owned(),
-                },
-            );
-        }
+            Role::Download => Action::Download {
+                chat: chat.clone(),
+                message: message.id.clone(),
+            },
+            Role::Sent => Action::CopyText(message.id.clone()),
+            _ => continue,
+        };
+        actions.push(action);
     }
 }
 
@@ -2886,15 +2987,8 @@ fn rich_body(
     let laid = markup::layout(ui, text, &mentions, &style, width);
     let size = laid.galley.size();
     let last_row = laid.galley.rows.last().map_or(0.0, |row| row.row.size.x);
-    let inline = reserve.filter(|reserve| last_row + 8.0 + reserve <= width);
-    let mut allocation = match inline {
-        Some(reserve) => vec2(size.x.max(last_row + 8.0 + reserve), size.y),
-        None => size,
-    };
-    if let Some(span) = span {
-        // Span the card width and keep the text left-aligned in own bubbles.
-        allocation.x = allocation.x.max(span);
-    }
+    let (width, inline) = view.layout.body(size.x, last_row, width, reserve, span);
+    let allocation = vec2(width, size.y);
     // Register the body for transcript formatting when copying across messages.
     let row = Arc::new(transcript_row(
         view,
@@ -4462,7 +4556,7 @@ fn voice_player(
 }
 
 /// Voice-recording controls and live waveform.
-fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
+fn recording_strip(app: &mut App, ui: &mut egui::Ui, controls: &Controls) {
     let palette = app.palette;
     let (elapsed, levels) = match app.recording.as_ref() {
         Some(recorder) => (recorder.elapsed(), recorder.levels()),
@@ -4481,7 +4575,7 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
                 palette.surface,
                 palette.surface_hover,
                 palette.secondary,
-                "Discard",
+                controls.label(Role::Discard).unwrap_or_default(),
             )
             .clicked()
             {
@@ -4520,7 +4614,7 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
                 palette.accent,
                 palette.accent_hover,
                 palette.on_accent,
-                "Send",
+                controls.label(Role::Voice).unwrap_or_default(),
             )
             .clicked()
             {
@@ -4737,7 +4831,7 @@ mod reaction_tests {
 }
 
 /// Pending attachment tiles above the composer.
-fn pending_strip(app: &mut App, ui: &mut egui::Ui) {
+fn pending_strip(app: &mut App, ui: &mut egui::Ui, remove_hint: &str) {
     let palette = app.palette;
     let tile = 72.0;
     let mut remove = None;
@@ -4863,6 +4957,7 @@ fn pending_strip(app: &mut App, ui: &mut egui::Ui) {
                     .circle_filled(close.center(), 9.0, palette.overlay);
                 theme::paint_icon(ui, Icon::X, close, 12.0, palette.text);
                 if close_response
+                    .on_hover_text(remove_hint)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {

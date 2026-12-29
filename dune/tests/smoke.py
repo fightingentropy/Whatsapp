@@ -21,7 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SCENES = ("chat", "chat,light", "settings", "settings-search", "empty", "dune-flow", "shortcuts",
           "about", "info", "draft", "chat-search", "chat-search-day", "mention",
           "image-preview", "photos", "long", "many-chats", "dune-archive", "many-chats,dune-pages", "dune-markup",
-          "chat-search,dune-calendar","settings,dune-settings","dune-pull")
+          "chat-search,dune-calendar","settings,dune-settings","dune-pull",
+          "dune-controls","dune-edit","dune-read-only","typing","emoji-complete",
+          "compose-emoji","picker","recording","staged","settings,dune-guide","shortcuts,dune-enter")
 
 def store(home):
     folder = home / "offline-archive" / "state"
@@ -112,8 +114,13 @@ def image_test(path):
     bpp = 4 if png[25] == 6 else 3
     pitch = width*bpp+1
     assert len(data) == pitch*height
-    for x0,x1 in [(0,630),(650,width)]:
-        varied = sum(len(set(data[y*pitch+1+x0*bpp:y*pitch+1+x1*bpp]))>12 for y in range(0,height,4))
+    # The full-window About sheet has no sidebar. Check both halves of
+    # its centered card below the toolbar so a title alone cannot pass.
+    about = path.stem == "about"
+    regions = [(680,1170),(1190,1680)] if about else [(0,630),(650,width)]
+    for x0,x1 in regions:
+        varied = sum(len(set(data[y*pitch+1+x0*bpp:y*pitch+1+x1*bpp]))>12
+                     for y in range(260 if about else 0,height,4))
         assert varied>10, f"Missing details on side {x0} in {path.name}"
     return zlib.crc32(data)
 

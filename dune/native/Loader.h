@@ -43,7 +43,7 @@ static uint32_t Prepare(void){
     BIND(receive);BIND(request);BIND(answer);
     BIND(index);BIND(lookup);BIND(project);
 #undef BIND
-    if(core.abi()!=(fixture?110:109))return 70;
+    if(core.abi()!=(fixture?112:111))return 70;
     uint32_t rc=core.prepare();
     current=@{@"shot":Host.shot?:@"",@"scene":Host.scene?:@"",@"width":@(Host.dimensions.width),@"height":@(Host.dimensions.height),@"delay":@(Host.shotDelay)};
     return rc;
@@ -77,7 +77,9 @@ static uint32_t Attach(void){
         [w makeFirstResponder:Host.pane];
     }
     AlignWindow();Layout();
-    ConversationLayout layout={desk_row_visible,desk_bubble_parts,desk_bubble_width,desk_card_width,desk_edge_scroll,desk_history,desk_inline,desk_emoji_rank,desk_completion,desk_media_size};
+    ConversationLayout layout={desk_row_visible,desk_bubble_parts,desk_bubble_width,desk_card_width,desk_edge_scroll,desk_history,desk_inline,desk_emoji_rank,desk_completion,desk_media_size,
+        desk_controls,desk_compose_event,desk_choice,desk_field_layout,
+        desk_body_layout,desk_footer_layout,desk_reactions};
     WAHooks hooks={Schedule,Message,Texture,Begin,Mesh,End,layout};
     uint32_t result=core.start(hooks);
     if(result)return result==2?1:70;

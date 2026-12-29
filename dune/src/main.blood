@@ -140,6 +140,7 @@ fn on(mut s:State,move msg:Msg,move cmds:ui.Cmds<Msg>)->ui.Cmds<Msg> needs{Host,
 }
 fn draw(s:State,mut v:ui.View<Msg>){
     let c=palette(s.dark)
+    if s.guide.page!=""{guide(s,mut v,c);return}
     let cmd=ui.Mods{cmd:true}
     v.key(.Char{ch:107u32},cmd,.Find)
     v.key(.Char{ch:102u32},ui.Mods{cmd:true,shift:true},.Find)

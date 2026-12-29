@@ -82,3 +82,51 @@ pub fn media_size(w:f32,h:f32,max_w:f32,max_h:f32,sticker:u32,mut out:[f32])->u6
     out[1]=if sticker!=0{height*scale}else{std.num.max(90.0,height*scale)}
     2u64
 }
+
+// The same measurement drives the tentative card width and the final text
+// placement. Reserve a last-line slot for the timestamp only if it fits.
+@export("desk_body_layout")
+pub fn body_layout(widest:f32,last:f32,cap:f32,reserve:f32,span:f32,mut out:[f32])->u64{
+    if out.len!=2{return 0}
+    let end=last+8.0+reserve
+    let inline=reserve>=0.0&&end<=cap
+    let width=if inline{std.num.max(widest,end)}else{widest}
+    out[0]=std.num.max(width,span)
+    out[1]=if inline{1.0}else{0.0}
+    2u64
+}
+
+// Horizontal offsets from the right edge. The host shapes the scaled glyphs
+// once and paints them in the slots chosen here.
+@export("desk_footer_layout")
+pub fn footer_layout(time:f32,edited:f32,own:u32,mut out:[f32])->u64{
+    if out.len!=3{return 0}
+    let ticks=if own==0{0.0}else{19.0}
+    let label=if edited<0.0{0.0}else{edited+4.0}
+    out[0]=time+label+ticks
+    out[1]=ticks
+    out[2]=label
+    3u64
+}
+
+// Each reaction has a local symbol in the high bits and the "mine" bit in
+// the low bit. The symbol is the first occurrence, assigned by exact string
+// equality in the text adapter. No names or raw reaction values are needed.
+// Keep the first occurrence order. A group's low bit means a click removes
+// our existing reaction instead of adding one.
+@export("desk_reactions")
+pub fn reaction_groups(symbols:[u64],mut groups:[u64])->u64{
+    if symbols.len!=groups.len{return 0}
+    for i in 0..symbols.len{
+        let atom=symbols[i]
+        let first=atom>>1
+        if first>i{return 0}
+        if first==i{groups[i]=2u64|(atom&1u64)}
+        else{
+            if symbols[first]>>1!=first{return 0}
+            groups[i]=0u64
+            groups[first]=(groups[first]+2u64)|(atom&1u64)
+        }
+    }
+    groups.len
+}

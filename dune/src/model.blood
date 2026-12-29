@@ -39,7 +39,7 @@ struct Row {
 }
 struct State {
     id:str="",name:str="",account:str="",rows:Vec<Row> = []
-    page:Conversation=Conversation{},prefs:Preferences=Preferences{},viewport:f32=1180.0
+    guide:Guide=Guide{},page:Conversation=Conversation{},prefs:Preferences=Preferences{},viewport:f32=1180.0
     dark:bool=true,linked:bool=false,connected:bool=false,settings:bool=false,side:bool=true,blocked:bool=false
     width:f32=320.0,archived:bool=false,archives:u64=0,more:u64=0,previous:bool=false
     query:str="",offset:u64=0,cursor:u64=0,filter:str="",status:str="Starting",ready:bool=false

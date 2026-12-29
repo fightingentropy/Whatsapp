@@ -1,16 +1,18 @@
 # Whatsapp on Blood Dune
 
-The Mac app runs one launcher, one window and one linked messaging worker. Blood Dune draws the inbox, conversation header, empty view, in-chat search and date picker, and the main Settings page. AppKit handles menus, input methods, clipboard, drag and drop, previews and the embedded Metal surface.
+The Mac app runs one launcher, one window and one linked messaging worker. Blood Dune draws the inbox, conversation header, empty view, in-chat search, date picker and main Settings page. It also draws **About** and **Controls and shortcuts**. AppKit handles menus, input methods, clipboard, drag and drop, previews and the embedded Metal surface.
 
 ## What runs in Blood
 
 - `src/catalog.blood` reads compact flags and timestamps from the in-memory model. It selects chats and contacts, searches both folders, sorts by pin and activity, pages the results and formats previews. Only the selected page needs row details and avatars.
 - `src/conversation.blood` and `src/search.blood` render presence, group typing, chat controls and local search results. The calendar sends a civil date to the archive, which computes the time range in the local time zone.
-- `src/transcript.blood` runs inside the rich message layout loop. It determines visibility, sender grouping, bubble and card widths, image and sticker dimensions, selection edge scrolling and when the conversation needs more history. `src/markup.blood` handles inline formatting and `src/composer.blood` ranks emoji and checks autocomplete input. The engine calls these functions synchronously with temporary buffers and measurements.
+- `src/transcript.blood` runs inside the rich message layout loop. It determines visibility, sender grouping, bubble and card widths, image and sticker dimensions, reaction grouping, timestamp placement, selection edge scrolling and when the conversation needs more history. `src/markup.blood` handles inline formatting. The engine calls these functions synchronously with temporary buffers and measurements.
+- `src/controls.blood` describes the editable, read-only, reply, edit, attachment and voice strips, picker tabs and the right-click menu. It chooses the controls, captions and available actions for the current state. `src/composer.blood` handles field sizing, Enter and Escape, emoji ranking, standalone triggers, completion lists and picker movement. Keyboard submission requires a focused editor. The library binds a click to the actual chat and message before queuing an action.
+- `src/guide.blood` draws the full-window shortcut and About sheets. The shortcut list follows the current Enter preference. Choose **Done** or press Escape to return.
 - `src/preferences.blood` handles settings search, appearance and thirteen switches. Only non-secret preferences cross the settings interface.
 - `src/agent.blood` processes all six read-only tools for JSON and MCP. It checks request shape, identifiers, date and size limits, escapes literal searches and chooses a trigram phrase for longer queries. The archive accepts bound values and enforces its own schema, cursor, row, byte, time and attachment restrictions.
 
-The app still requires Rust. `core/` builds an in-process library over the existing `whatsapp` crate. Rust owns the shared model, archive, account and credential controls, startup guard, protocol, authentication, background worker and storage. It retains the egui message and composer widgets, rich selection, links, mentions, attachment and media controls, dialogs and the recovery interface. It sends indexed triangles and texture updates to the native Metal painter. The iOS target stays independent of this window.
+The app still requires Rust. `core/` builds an in-process library over the existing `whatsapp` crate. Rust owns the shared model, archive, account and credential controls, startup guard, protocol, authentication, background worker and storage. It paints the Blood control descriptions in egui and retains the multiline editor, rich text and selection, link and mention resolution, attachment preparation, media playback, voice recording, remaining dialogs and the recovery interface. The standalone renderer supplies equivalent controls when there is no Dune host. It sends indexed triangles and texture updates to the native Metal painter. The iOS target stays independent of this window.
 
 ## Using the inbox
 
@@ -62,7 +64,9 @@ dune/dist/whatsapp --demo --demo-page chat,light --demo-shot /tmp/whatsapp-demo.
 
 The test script copies the launcher and only the fixture library to a private temporary directory. It ad hoc signs those two copies and uses a fresh home. `--agent-only --all` runs full archive checks including 64 JSON requests and seven pipelined MCP calls, legacy positional arguments, timestamp ties, literal search, cursor scope and attachment confinement. It checks that SQLite files stay unchanged.
 
-The full run exercises 23 views and interactions, including archived search, contacts, a 10,000-chat list, long history, photos, a leap-day selection and Settings changes on disposable data. Fixture builds compare each Dune chat projection with the standalone model. They also compare layout decisions on rendered frames and test 512 synthetic Unicode markup samples, emoji scores and media dimensions against the prior implementation.
+The full run exercises 34 views and interactions, including archived search, contacts, a 10,000-chat list, long history, photos, a leap-day selection and Settings changes on disposable data. Fixture builds compare each Dune chat projection with the standalone model. They also compare layout decisions on rendered frames and test 512 synthetic Unicode markup samples, emoji scores and media dimensions against the prior implementation.
+
+The control checks compare all 65,536 message-menu flag combinations, 64 composer states and 256 Escape priorities with the standalone implementation. A detached input replay right-clicks the sample link preview, chooses Reply, cancels the reply, edits and cancels, navigates autocomplete with an arrow, accepts with Tab and continues on a new line with Shift+Enter. Other scenes cover a read-only chat, a long draft, staged files, a simulated recording, and both Enter preferences. No microphone, clipboard, account or live message is needed.
 
 ## Comparing two desktop builds
 
@@ -71,6 +75,8 @@ Keep the prior launcher and its matching offline library together in a separate 
 ~~~sh
 python3 -IB dune/tests/benchmark.py /path/to/prior/dist dune/dist --rounds 5
 ~~~
+
+Append `--composer` to time a multiline draft, emoji autocomplete, the picker and staged attachments in place of the standard scenes and archive checks. Both builds need to support these demo pages.
 
 The script stages each launcher with its own fixture library and ad hoc signs only those copies. It prints JSON containing raw timings, peak resident memory and medians. Each of four scenes gets one discarded warm-up pair followed by alternating recorded pairs. Times include process startup, synthetic data generation, the 50 ms screenshot delay, rendering, PNG writing and process exit. The new demo library also performs the differential checks described above. These measurements cannot isolate first paint, steady-state frame rate or linked-account performance.
 

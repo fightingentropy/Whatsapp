@@ -281,6 +281,7 @@ See [PERFORMANCE.md](PERFORMANCE.md) for measurements, remaining costs and valid
   keeps the active chat visible in the list, and `Esc` cancels the current action.
   The keyboard button next to the microphone/send button (or `⌘/`) opens controls,
   formatting help and shortcuts, including your current Enter-key setting.
+  Close this sheet with **Done** or Escape to return to your draft.
 - **Local storage.** Messages are stored in one SQLite file and attachments
   in the cache directory. Unlinking deletes both and removes this device from
   your phone.
@@ -312,11 +313,12 @@ and rolls back if its isolated checks fail. Quit the app first, including
 any menu-bar process. For a first installation supply CODESIGN_IDENTITY.
 
 The [Dune desktop](dune/README.md) draws the inbox, conversation header,
-in-chat search, calendar and main Settings page. Blood handles chat matching,
-ordering and pagination, message layout decisions, inline styles, emoji ranking,
-and read-only agent query planning. The shared Rust library retains the rich
-message and composer widgets, media controls, archive, agent transport, device
-linking and messaging engine. Use `--renderer open-gl` for
+in-chat search, calendar, Settings, About and keyboard shortcut sheets.
+Blood handles chat matching and pagination, message layout and menus, reaction
+grouping, composer controls, inline styles, emoji ranking, keyboard navigation
+and read-only agent query planning. The shared Rust library paints rich controls
+and retains the multiline editor, selection, media controls, archive, agent
+transport, device linking and messaging engine. Use `--renderer open-gl` for
 renderer recovery. The Cargo diagnostic harness and older measurements in
 [PERFORMANCE.md](PERFORMANCE.md) cover the compatibility renderer. Use the
 Dune test script above to check the packaged window.

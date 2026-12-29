@@ -72,7 +72,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             (_, Page::Chats) => conversation::show(app, ui),
         });
     picker::show(app, ctx);
-    dialogs::show(app, ctx);
+    let reference_sheet = matches!(regions, Hosted::Page)
+        && matches!(
+            app.dialog,
+            Some(crate::model::Dialog::Shortcuts | crate::model::Dialog::About)
+        );
+    if !reference_sheet {
+        dialogs::show(app, ctx);
+    }
     image_preview::show(app, ctx);
     video_preview::show(app, ctx);
     drop_target(app, ctx);

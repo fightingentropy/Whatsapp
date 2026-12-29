@@ -36,3 +36,78 @@ pub fn completion(classes:[u8],emoji:u32)->u32{
     }
     1u32
 }
+
+// Mode zero chooses whether a focused Enter key belongs to the editor or
+// submits. Mode one routes an explicit submission. Mode two resolves a
+// standalone trigger. The host supplies Unicode character properties.
+@export("desk_compose_event")
+pub fn compose_event(mode:u32,flags:u32)->u32{
+    if mode==0{
+        let enter_sends=(flags&1)!=0
+        let shift_or_alt=(flags&6)!=0
+        let command=(flags&8)!=0
+        let control_key=(flags&16)!=0
+        if shift_or_alt{return 0u32}
+        if enter_sends{return if command||control_key{0u32}else{1u32}}
+        return if command{1u32}else{0u32}
+    }
+    if mode==1{
+        let submit=(flags&1)!=0
+        let text=(flags&2)!=0
+        let files=(flags&4)!=0
+        let edit=(flags&8)!=0
+        if !submit||(!text&&!files){return 0u32}
+        if files&&!edit{return 2u32}
+        return 1u32
+    }
+    if mode==2{
+        if (flags&1)!=0{return 0u32} // within a word, email address or time
+        if (flags&2)!=0{return 1u32}
+        if (flags&12)==12{return 2u32} // @ in a group with participants
+    }
+    if mode==3{
+        // Escape dismisses exactly one layer, from the innermost out.
+        if (flags&1)!=0{return 1u32}   // dialog
+        if (flags&2)!=0{return 2u32}   // voice recording
+        if (flags&4)!=0{return 3u32}   // picker
+        if (flags&8)!=0{return 4u32}   // emoji suggestions
+        if (flags&16)!=0{return 5u32}  // group mentions
+        if (flags&32)!=0{return 6u32}  // attachments
+        if (flags&64)!=0{return 7u32}  // edit
+        if (flags&128)!=0{return 8u32} // reply
+    }
+    0u32
+}
+
+// Completion lists wrap. A picker grid clamps at each edge and may end
+// with a partial row. A changed query can leave an old selection in range.
+@export("desk_choice")
+pub fn choice(selected:u64,count:u64,columns:u64,keys:u32)->u64{
+    if count==0{return 0}
+    let i=selected
+    if columns==0{
+        if (keys&1)!=0{i=(i+1)%count}
+        if (keys&2)!=0{i=(i+count-1)%count}
+        return if i>=count{count-1}else{i}
+    }
+    if i>=count{i=count-1}
+    if keys==4&&i>0{return i-1}
+    if keys==8&&i<count-1{return i+1}
+    if keys==1&&columns<count-i{return i+columns}
+    if keys==2&&i>=columns{return i-columns}
+    i
+}
+
+// Physical measurements come from the same font and spacing as TextEdit.
+// The row grows to six lines with two trailing controls pinned to its base.
+@export("desk_field_layout")
+pub fn field_layout(width:f32,line:f32,previous:f32,gap:f32,mut out:[f32])->u64{
+    if out.len!=4{return 0}
+    let button=line+14.0
+    let cap=line*6.0
+    out[0]=button
+    out[1]=std.num.min(cap,std.num.max(line,previous))+14.0
+    out[2]=width-button-32.0-2.0*gap
+    out[3]=cap
+    4u64
+}

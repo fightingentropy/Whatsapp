@@ -11,6 +11,17 @@ fn snippet(value: &str) -> String {
         .collect()
 }
 
+fn guide(app: &App) -> &'static str {
+    if !app.is_linked() || app.video_preview.is_some() || app.image_preview.is_some() {
+        return "";
+    }
+    match app.dialog {
+        Some(Dialog::About) => "about",
+        Some(Dialog::Shortcuts) => "shortcuts",
+        _ => "",
+    }
+}
+
 impl Session {
     pub fn update_inbox(&mut self, chats: &[u64], contacts: &[u64]) {
         let app = &mut self.app;
@@ -81,6 +92,7 @@ impl Session {
             "pref":preferences::snapshot(app,self.details),
             "header":header,"find":find,"hints":app.settings.show_shortcut_hints,
             "empty":app.chats.is_empty(),"syncing":app.syncing,"updating":app.update.is_some(),"notices":!app.toasts.is_empty(),"side":self.sidebar&&linked,"settings":settings,
+            "guide":guide(app),"enterSends":app.settings.enter_sends,"version":env!("CARGO_PKG_VERSION"),
             "blocked":self.blocked,"search":app.search,"archived":app.show_archived,
             "dark":app.palette.dark,"zoom":app.settings.zoom,"width":app.settings.sidebar_width,
             "connected":app.is_connected(),"status":status,
@@ -92,6 +104,21 @@ impl Session {
         }
     }
     pub fn action(&mut self, op: &str, key: &str, value: &str, n: i64) {
+        if matches!(op, "dismissGuide" | "aboutSource" | "aboutLibrary") {
+            let action = match (guide(&self.app), op) {
+                ("about" | "shortcuts", "dismissGuide") => Action::CloseDialog,
+                ("about", "aboutSource") => {
+                    Action::OpenUrl("https://github.com/fightingentropy/Whatsapp".into())
+                }
+                ("about", "aboutLibrary") => {
+                    Action::OpenUrl("https://github.com/oxidezap/whatsapp-rust".into())
+                }
+                _ => return,
+            };
+            self.app.actions.push(action);
+            self.dirty = true;
+            return;
+        }
         if self.blocked && !matches!(op, "close" | "hide" | "quit" | "show" | "avatar") {
             return;
         }

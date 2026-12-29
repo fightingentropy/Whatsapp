@@ -91,11 +91,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 
 fn tabs(app: &mut App, ui: &mut egui::Ui, palette: &Palette, current: PickerTab) {
     ui.horizontal(|ui| {
-        let entries = [
-            (PickerTab::Emoji, Icon::Smile, "Emoji"),
-            (PickerTab::Gifs, Icon::Gif, "GIF"),
-            (PickerTab::Stickers, Icon::Sticker, "Stickers"),
-        ];
+        use super::conversation::host::{Layout, controls::Role};
+        let tabs = Layout::for_context(ui.ctx()).tabs();
+        let entries = tabs
+            .iter()
+            .filter_map(|(role, label)| match role {
+                Role::EmojiTab => Some((PickerTab::Emoji, Icon::Smile, label)),
+                Role::GifTab => Some((PickerTab::Gifs, Icon::Gif, label)),
+                Role::StickerTab => Some((PickerTab::Stickers, Icon::Sticker, label)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         let spacing = ui.spacing().item_spacing.x;
         let total = entries
             .iter()
@@ -233,7 +239,12 @@ fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
     })
 }
 
-fn move_emoji_selection(selected: usize, count: usize, columns: usize, key: Key) -> usize {
+pub(super) fn move_emoji_selection(
+    selected: usize,
+    count: usize,
+    columns: usize,
+    key: Key,
+) -> usize {
     if count == 0 {
         return 0;
     }
@@ -287,13 +298,12 @@ fn emoji_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             Row::Emoji { values, .. } => values.len(),
         })
         .sum();
-    if let Some(key) = movement {
-        app.emoji_selected = move_emoji_selection(app.emoji_selected, emoji_count, columns, key);
-    } else if emoji_count == 0 {
-        app.emoji_selected = 0;
-    } else {
-        app.emoji_selected = app.emoji_selected.min(emoji_count - 1);
-    }
+    app.emoji_selected = super::conversation::host::Layout::for_context(ui.ctx()).grid(
+        app.emoji_selected,
+        emoji_count,
+        columns,
+        movement,
+    );
     let row_height = CELL;
     let mut picked = (submit && emoji_count > 0).then(|| {
         rows.iter()
