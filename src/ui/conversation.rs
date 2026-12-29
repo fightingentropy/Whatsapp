@@ -12,6 +12,7 @@ use egui::{
 
 use crate::animation;
 use crate::app::{App, Conversation};
+use crate::history::{Anchor, Window};
 use crate::markup;
 use crate::model::{
     Action, Chat, Content, Delivery, Dialog, LinkPreview, Media, MediaState, Message, PickerTab,
@@ -1278,10 +1279,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
     });
     #[cfg(not(any(test, feature = "demo")))]
     let full_layout = false;
-    let preserve_place = !scroll_to_bottom
-        && !app.at_bottom
-        && view.anchor.is_none()
-        && !ui.input(|input| input.pointer.any_down() || input.smooth_scroll_delta.y != 0.0);
+    let direct_input =
+        ui.input(|input| input.pointer.any_down() || input.smooth_scroll_delta.y != 0.);
+    let frame_flags = u32::from(scroll_to_bottom)
+        | (u32::from(app.at_bottom) << 1)
+        | (u32::from(view.anchor.is_some()) << 2)
+        | (u32::from(direct_input) << 3)
+        | (u32::from(full_layout) << 5);
     let contact_names = app.settings.names_from_contacts;
     let inline_sites = app.settings.inline_sites();
     // Do not animate programmatic scrolling. Pending animations can delay a
@@ -1345,36 +1349,24 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                         inline_sites,
                     );
                     let old_anchor = heights.anchor.clone();
-                    let mut first_visible = None;
-                    let mut correction = None;
+                    let mut pass=Window::new(viewport,old_anchor.as_ref().map_or(0.,|(_,y)|*y),
+                        frame_flags|(u32::from(selecting)<<4));
                     let mut previous: Option<&Message> = None;
                     let mut laid_out = 0usize;
-                    for message in &conversation.messages {
+                    for (index,message) in conversation.messages.iter().enumerate() {
                         let previous_id = previous.map(|row| row.id.as_str());
                         let top = ui.cursor().top();
                         let origin = pos2(ui.max_rect().left(), top);
                         layout_pending.set(false);
-                        let cached = heights.get(&message.id, previous_id);
-                        if cached.is_none() {
-                            heights.changed = true;
-                        }
-                        if preserve_place
-                            && heights.changed
-                            && let Some((id, y)) = &old_anchor
-                            && id == &message.id
-                        {
-                            correction = Some(*y - top);
-                        }
-                        // Lay a downloaded photo out a viewport ahead, so one
-                        // that `photo_memory` dropped is decoded before it shows.
-                        let skip=!layout.visible(host::Row{
-                            top,height:cached,viewport,full:full_layout,
-                            anchor:view.anchor==Some(message.id.as_str()),
-                            photo:matches!(&message.content,Content::Image{media,..} if media.path.is_some()),
-                            selecting,selection:selecting&&heights.selection(&message.id).is_some(),
-                        });
-                        if skip {
-                            if heights.mark_skipped(&message.id) {
+                        let (stored,height,bytes)=heights.probe(&message.id,previous_id);
+                        let flags=stored
+                            |(u32::from(old_anchor.as_ref().is_some_and(|(id,_)|id==&message.id))<<5)
+                            |(u32::from(view.anchor==Some(message.id.as_str()))<<6)
+                            |(u32::from(matches!(&message.content,Content::Image{media,..} if media.path.is_some()))<<7);
+                        let plan=pass.row(top,height,bytes,flags);
+                        if !plan.draw() {
+                            if plan.forget() {
+                                heights.mark_skipped(&message.id);
                                 ui.ctx().data_mut(|data| {
                                     let id = bubble_id(&chat.id, &message.id);
                                     data.remove::<Rect>(id.with("rect"));
@@ -1382,16 +1374,16 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                                     data.remove::<Rect>(id.with("body"));
                                 });
                             }
-                            if selecting && let Some(selection) = heights.selection(&message.id) {
+                            if plan.replay() && let Some(selection) = heights.selection(&message.id) {
                                 selection.register(ui, origin);
                                 view.copy_rows
                                     .lock()
                                     .unwrap_or_else(|p| p.into_inner())
                                     .push(Arc::clone(&selection.transcript));
                             }
-                            ui.add_space(cached.unwrap());
+                            ui.add_space(height);
                         } else {
-                            capture_selection.set(heights.needs_selection(&message.id));
+                            capture_selection.set(plan.capture());
                             selection.replace(None);
                             // Explicit IDs keep selection endpoints stable even if
                             // earlier history is inserted during a selection.
@@ -1427,7 +1419,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                             );
                         }
                         let bottom = ui.cursor().top();
-                        if !skip {
+                        if plan.draw() {
                             if layout_pending.get() {
                                 heights.invalidate(&message.id);
                             } else {
@@ -1438,24 +1430,18 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                                 }
                             }
                         }
-                        if first_visible.is_none()
-                            && bottom > viewport.top()
-                            && top < viewport.bottom()
-                        {
-                            first_visible = Some((message.id.clone(), top));
-                        }
+                        pass.observe(index,bottom);
                         previous = Some(message);
                     }
-                    if let Some(delta) = correction.filter(|delta| delta.abs() > 0.5) {
-                        ui.scroll_with_delta_animation(
-                            vec2(0.0, delta),
-                            egui::style::ScrollAnimation::none(),
-                        );
-                        ui.ctx().request_repaint();
-                        heights.anchor = old_anchor;
-                    } else {
-                        heights.anchor = first_visible;
-                    }
+                    heights.anchor=match pass.anchor(){
+                        Anchor::Correct(delta)=>{
+                            ui.scroll_with_delta_animation(vec2(0.,delta),egui::style::ScrollAnimation::none());
+                            ui.ctx().request_repaint();
+                            old_anchor
+                        }
+                        Anchor::Visible(index,y)=>Some((conversation.messages[index].id.clone(),y)),
+                        Anchor::Empty=>None,
+                    };
                     heights.changed = false;
                     // Offline performance/regression probes use a count, never message text.
                     #[cfg(any(test, feature = "demo"))]
@@ -1489,17 +1475,45 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                     .interact_pos()
                     .is_some_and(|pos| bar.contains(pos)))
     });
-    if scroll_to_bottom && !reader_scrolled && !edge_scrolled_up {
-        // Use egui's actual scroll limit, including margins, rather than an
-        // unreachable rectangle beyond the end. The latter requests another
-        // repaint even when scrolling is clamped. Request a frame only when
-        // the offset used to draw this frame needs to change.
-        let bottom = (output.content_size.y - output.inner_rect.height()).max(0.0);
-        if previous_offset != bottom || output.state.offset.y != bottom {
-            output.state.offset.y = bottom;
-            output.state.store(ui.ctx(), output.id);
-            ui.ctx().request_repaint();
-        }
+    let anchor = app.scroll_anchor.as_deref();
+    let oldest = anchor.is_some_and(|id| {
+        conversation
+            .messages
+            .first()
+            .is_some_and(|first| first.id == id)
+    });
+    let moved = anchor.is_some_and(|id| {
+        conversation
+            .row_heights
+            .anchor
+            .as_ref()
+            .is_some_and(|(row, _)| row != id)
+    });
+    let present = anchor.is_some_and(|id| conversation.message(id).is_some());
+    let flags = u32::from(conversation.complete)
+        | (u32::from(conversation.loading_older) << 1)
+        | (u32::from(conversation.fetching_phone) << 2)
+        | (u32::from(conversation.phone_exhausted) << 3)
+        | (u32::from(scroll_to_bottom) << 4)
+        | (u32::from(reader_scrolled) << 5)
+        | (u32::from(edge_scrolled_up) << 6)
+        | (u32::from(anchored) << 7)
+        | (u32::from(anchor.is_some()) << 8)
+        | (u32::from(oldest) << 9)
+        | (u32::from(moved) << 10)
+        | (u32::from(present) << 11)
+        | (u32::from(!conversation.messages.is_empty()) << 12);
+    let decision = Window::scroll(
+        flags,
+        previous_offset,
+        output.state.offset.y,
+        output.inner_rect.height(),
+        output.content_size.y,
+    );
+    if let Some(offset) = decision.offset {
+        output.state.offset.y = offset;
+        output.state.store(ui.ctx(), output.id);
+        ui.ctx().request_repaint();
     }
     #[cfg(feature = "demo")]
     ui.ctx().data_mut(|data| {
@@ -1508,60 +1522,17 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
             output.state.offset.y,
         )
     });
-    let (at_bottom, need_more) = layout.history(
-        output.state.offset.y,
-        output.inner_rect.height(),
-        output.content_size.y,
-        &conversation,
-    );
-    let loading = conversation.loading_older;
-    let fetching = conversation.fetching_phone;
-    // The reader left the old top while the phone was loading: keep their
-    // place when the answer arrives instead of centring the old top again.
-    if fetching
-        && reader_scrolled
-        && let Some(anchor) = app.scroll_anchor.as_deref()
-        && conversation
-            .messages
-            .first()
-            .is_some_and(|oldest| oldest.id == anchor)
-        && conversation
-            .row_heights
-            .anchor
-            .as_ref()
-            .is_some_and(|(id, _)| id != anchor)
-    {
-        app.scroll_anchor = None;
-    }
     // Drawing can add selection geometry to the conversation's memory budget.
     conversation.cached_bytes = None;
-    app.conversations
-        .insert(chat.id.clone(), std::mem::take(&mut conversation));
-    app.at_bottom = at_bottom;
-    if app.scroll_to_bottom && reader_scrolled {
+    app.conversations.insert(chat.id.clone(), conversation);
+    app.at_bottom = decision.at_bottom;
+    if decision.release_bottom {
         app.scroll_to_bottom = false;
     }
-    if anchored {
-        app.scroll_anchor = None;
-    } else if let Some(anchor) = app.scroll_anchor.clone()
-        && !loading
-        && !fetching
-        && !app
-            .conversations
-            .get(&chat.id)
-            .is_some_and(|c| c.message(&anchor).is_some())
-        && app
-            .conversations
-            .get(&chat.id)
-            .is_none_or(|c| c.complete || !c.messages.is_empty())
-    {
-        // Keep the anchor when the first page is still loading. Event::Messages
-        // will request it again.
+    if decision.clear_jump {
         app.scroll_anchor = None;
     }
-    // At the top, load more from the archive and then the phone. Short chats
-    // request more immediately.
-    if need_more {
+    if decision.load_older {
         actions.push(Action::LoadOlder(chat.id.clone()));
     }
     if !video_visible.get()
@@ -1574,12 +1545,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
         });
     }
     app.actions.extend(actions);
-    if edge_scrolled_up {
-        // Scrolling up releases stick-to-bottom.
-        app.scroll_to_bottom = false;
-    }
     // Show a return-to-bottom button while reading older messages.
-    if !at_bottom {
+    if !decision.at_bottom {
         let rect = output.inner_rect;
         let center = pos2(rect.right() - 34.0, rect.bottom() - 34.0);
         let button = Rect::from_center_size(center, Vec2::splat(40.0));

@@ -9,12 +9,13 @@ pub(in crate::ui) mod controls;
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct ConversationLayout {
-    pub row: extern "C" fn(f32, f32, f32, f32, u32) -> u32,
+    pub window: crate::history::WindowPass,
+    pub measure: crate::history::Measure,
+    pub evict: crate::history::Evict,
     pub parts: extern "C" fn(u32) -> u32,
     pub width: extern "C" fn(f32, u32) -> f32,
     pub card: extern "C" fn(f32, f32) -> f32,
     pub edge: extern "C" fn(f32, f32, f32, f32) -> f32,
-    pub history: extern "C" fn(f32, f32, f32, u32) -> u32,
     pub completion: extern "C" fn(*const u8, usize, u64, u32, *mut u64, usize) -> u32,
     pub media: extern "C" fn(f32, f32, f32, f32, u32, *mut f32, usize) -> u64,
     pub controls: extern "C" fn(u32, u32, *mut u8, usize) -> u64,
@@ -35,17 +36,6 @@ pub(super) struct Bubble {
     pub sender: bool,
     pub label: bool,
     pub width: f32,
-}
-
-pub(super) struct Row {
-    pub top: f32,
-    pub height: Option<f32>,
-    pub viewport: Rect,
-    pub full: bool,
-    pub anchor: bool,
-    pub photo: bool,
-    pub selecting: bool,
-    pub selection: bool,
 }
 
 impl Layout {
@@ -76,39 +66,6 @@ impl Layout {
         #[cfg(feature = "demo")]
         assert_eq!(result, standalone(), "Dune conversation layout diverged");
         result
-    }
-
-    pub(super) fn visible(self, r: Row) -> bool {
-        self.choose(
-            |host| {
-                let flags = u32::from(r.full)
-                    | (u32::from(r.anchor) << 1)
-                    | (u32::from(r.photo) << 2)
-                    | (u32::from(r.selecting) << 3)
-                    | (u32::from(r.selection) << 4);
-                (host.row)(
-                    r.top,
-                    r.height.unwrap_or(-1.),
-                    r.viewport.top(),
-                    r.viewport.bottom(),
-                    flags,
-                ) != 0
-            },
-            || {
-                let margin = if r.photo {
-                    r.viewport.height().max(200.)
-                } else {
-                    100.
-                };
-                let offscreen = !r.full
-                    && !r.anchor
-                    && r.height.is_some_and(|height| {
-                        r.top + height < r.viewport.top() - margin
-                            || r.top > r.viewport.bottom() + margin
-                    });
-                !(offscreen && (!r.selecting || r.selection))
-            },
-        )
     }
 
     pub(super) fn bubble(
@@ -166,35 +123,6 @@ impl Layout {
         self.choose(
             |host| (host.edge)(pointer, viewport.top(), viewport.bottom(), dt),
             || edge_scroll_step(pointer, viewport.top(), viewport.bottom(), dt),
-        )
-    }
-
-    pub(super) fn history(
-        self,
-        offset: f32,
-        height: f32,
-        content: f32,
-        conversation: &crate::app::Conversation,
-    ) -> (bool, bool) {
-        let complete = conversation.complete;
-        let loading = conversation.loading_older;
-        let fetching = conversation.fetching_phone;
-        let exhausted = conversation.phone_exhausted;
-        self.choose(
-            |host| {
-                let flags = u32::from(complete)
-                    | (u32::from(loading) << 1)
-                    | (u32::from(fetching) << 2)
-                    | (u32::from(exhausted) << 3);
-                let bits = (host.history)(offset, height, content, flags);
-                (bits & 1 != 0, bits & 2 != 0)
-            },
-            || {
-                let at_bottom = offset + height >= content - 24.;
-                let need_more = (offset < 80. || content <= height + 1.)
-                    && ((!complete && !loading) || (complete && !fetching && !exhausted));
-                (at_bottom, need_more)
-            },
         )
     }
 }

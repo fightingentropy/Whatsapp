@@ -13,7 +13,9 @@ static NSString *Decode(const uint8_t *bytes,uintptr_t len){
     return len?[[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding]?:@"":@"";
 }
 // Pure Blood functions used by the embedded rich-widget layout pass.
-extern uint32_t desk_row_visible(float,float,float,float,uint32_t);
+extern uint32_t desk_window(uint32_t,uint32_t,uint64_t,uint64_t,uint64_t *,size_t,float *,size_t);
+extern uint64_t desk_measure(uint32_t,uint32_t,uint64_t,uint64_t,uint64_t,float,float);
+extern uint64_t desk_evict(uint32_t,const uint64_t *,size_t,const uint8_t *,size_t,uint64_t *,size_t);
 extern uint32_t desk_bubble_parts(uint32_t);
 extern float desk_bubble_width(float,uint32_t);
 extern float desk_card_width(float,float);
@@ -33,14 +35,14 @@ extern uint64_t desk_body_layout(float,float,float,float,float,float *,size_t);
 extern uint64_t desk_footer_layout(float,float,uint32_t,float *,size_t);
 extern uint64_t desk_reactions(const uint64_t *,size_t,uint64_t *,size_t);
 extern uint64_t desk_drop_policy(uint32_t,uint8_t *,size_t);
-extern uint32_t desk_history(float,float,float,uint32_t);
 typedef struct {
-    uint32_t (*row)(float,float,float,float,uint32_t);
+    uint32_t (*window)(uint32_t,uint32_t,uint64_t,uint64_t,uint64_t *,size_t,float *,size_t);
+    uint64_t (*measure)(uint32_t,uint32_t,uint64_t,uint64_t,uint64_t,float,float);
+    uint64_t (*evict)(uint32_t,const uint64_t *,size_t,const uint8_t *,size_t,uint64_t *,size_t);
     uint32_t (*parts)(uint32_t);
     float (*width)(float,uint32_t);
     float (*card)(float,float);
     float (*edge)(float,float,float,float);
-    uint32_t (*history)(float,float,float,uint32_t);
     uint32_t (*completion)(const uint8_t *,size_t,uint64_t,uint32_t,uint64_t *,size_t);
     uint64_t (*media)(float,float,float,float,uint32_t,float *,size_t);
     uint64_t (*controls)(uint32_t,uint32_t,uint8_t *,size_t);

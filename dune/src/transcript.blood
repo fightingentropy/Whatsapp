@@ -4,19 +4,6 @@ namespace whatsapp
 // only dimensions and flags. No text, message IDs or session handles cross it.
 // Keep the signatures paired with ConversationLayout in Host.h and the
 // independent fixture comparisons in ui/conversation/host.rs.
-@export("desk_row_visible")
-pub fn row_visible(top:f32,height:f32,start:f32,end:f32,flags:u32)->u32{
-    let force=(flags&1)!=0
-    let anchor=(flags&2)!=0
-    let photo=(flags&4)!=0
-    let selecting=(flags&8)!=0
-    let selection=(flags&16)!=0
-    if force||anchor||height<0.0||(selecting&&!selection){return 1u32}
-    // Prefetch pictures one viewport ahead. Preserve selectable text while
-    // dragging even when its source bubble has left the viewport.
-    let margin=if photo{std.num.max(end-start,200.0)}else{100.0}
-    if top+height<start-margin||top>end+margin{0u32}else{1u32}
-}
 @export("desk_bubble_parts")
 pub fn bubble_parts(flags:u32)->u32{
     let group=(flags&1)!=0
@@ -50,20 +37,6 @@ pub fn edge_scroll(pointer:f32,top:f32,bottom:f32,seconds:f32)->f32{
         else{0.0}
     delta*0.3*std.num.max(0.0,std.num.min(0.05,seconds))*60.0
 }
-@export("desk_history")
-pub fn history(offset:f32,viewport:f32,height:f32,state:u32)->u32{
-    let complete=(state&1)!=0
-    let loading=(state&2)!=0
-    let fetching=(state&4)!=0
-    let exhausted=(state&8)!=0
-    let near_top=offset<80.0||height<=viewport+1.0
-    let at_bottom=offset+viewport>=height-24.0
-    let more=near_top&&if complete{!fetching&&!exhausted}else{!loading}
-    let result=if at_bottom{1u32}else{0u32}
-    if more{result=result|2u32}
-    result
-}
-
 // Reserve the same area before and after a texture becomes available. Tiny
 // images retain a readable size. Stickers always fit inside their own square.
 @export("desk_media_size")

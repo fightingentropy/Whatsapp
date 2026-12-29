@@ -170,7 +170,7 @@ pub fn verify_drops(policy: extern "C" fn(u32, *mut u8, usize) -> u64, dir: &std
 /// Run the real selection plugin, offscreen row replay and copy hook. The
 /// platform output is inspected in memory and never applied to a clipboard.
 pub fn verify_copy(layout: ConversationLayout, dir: &std::path::Path) {
-    fn sweep(regions: ui::Hosted, dirs: AppDirs, full: bool) -> String {
+    fn sweep(regions: ui::Hosted, dirs: AppDirs, full: bool, prepend: bool) -> String {
         dirs.ensure().expect("isolated copy replay");
         let (mut app, _events) = App::headless(dirs, Settings::default());
         whatsapp::demo::populate(&mut app);
@@ -223,14 +223,27 @@ pub fn verify_copy(layout: ConversationLayout, dir: &std::path::Path) {
         frames.extend((0..14).map(|_| vec![Event::PointerMoved(below)]));
         frames.extend([vec![press(below, false)], vec![Event::Copy], vec![]]);
         let mut copied = None;
-        for events in frames {
+        for (step, events) in frames.into_iter().enumerate() {
+            if prepend && step == 2 {
+                // A page arriving during a drag must preserve the original
+                // text selection endpoints, even as the row indexes shift.
+                let conversation = app.conversations.get_mut(&chat).unwrap();
+                let mut earlier = conversation.messages[0].clone();
+                earlier.id = "earlier-during-drag".into();
+                earlier.timestamp -= 60;
+                earlier.content = whatsapp::model::Content::text("earlier page");
+                conversation.messages.insert(0, earlier);
+            }
             let output = frame(&mut app, &ctx, events);
             if !full {
                 let count = ctx
                     .data(|d| d.get_temp::<usize>(egui::Id::new("message-layout-count")))
                     .unwrap();
                 assert!(count < 50, "selection should replay cached rows");
-                assert_eq!(app.copy_rows.lock().unwrap().len(), 160);
+                assert_eq!(
+                    app.copy_rows.lock().unwrap().len(),
+                    160 + usize::from(prepend && step >= 2)
+                );
             }
             for cmd in output.platform_output.commands {
                 if let egui::OutputCommand::CopyText(text) = cmd {
@@ -241,16 +254,23 @@ pub fn verify_copy(layout: ConversationLayout, dir: &std::path::Path) {
         app.shutdown();
         copied.expect("selection produced copy output")
     }
-    for (mode, regions) in [
-        ("pane", ui::Hosted::Conversation(layout)),
-        ("full-window", ui::Hosted::None),
+    for (mode, regions, prepend) in [
+        ("pane", ui::Hosted::Conversation(layout), false),
+        ("full-window", ui::Hosted::None, false),
+        ("during-prepend", ui::Hosted::Conversation(layout), true),
     ] {
         let cached = sweep(
             regions,
             AppDirs::under(&dir.join(mode).join("cached")),
             false,
+            prepend,
         );
-        let full = sweep(regions, AppDirs::under(&dir.join(mode).join("full")), true);
+        let full = sweep(
+            regions,
+            AppDirs::under(&dir.join(mode).join("full")),
+            true,
+            prepend,
+        );
         assert!(cached.starts_with('[') && cached.matches("] ").count() >= 2);
         assert!(cached == full, "selection changed with cached glyphs");
     }
@@ -294,4 +314,114 @@ pub fn verify_picker(layout: ConversationLayout, dir: &std::path::Path) {
     assert!(app.picker.is_none());
     whatsapp::composer::verify::run(&mut app);
     app.shutdown();
+}
+/// Observe measured geometry, not snapshots of implementation flags. Each
+/// pass also checks Blood's decisions against the detached Cargo oracle.
+pub fn verify_window(layout: ConversationLayout, dir: &std::path::Path) {
+    use std::sync::Arc;
+    use whatsapp::model::Content;
+    whatsapp::history::verify::policies();
+    App::verify_history_budget(&dir.join("budget"));
+    for (variant, regions) in [
+        ("embedded", ui::Hosted::Conversation(layout)),
+        ("standalone", ui::Hosted::None),
+    ] {
+        let dirs = AppDirs::under(&dir.join("history").join(variant));
+        dirs.ensure().expect("synthetic history directory");
+        let (mut app, _events) = App::headless(dirs, Settings::default());
+        whatsapp::demo::populate(&mut app);
+        whatsapp::demo::long_history(&mut app, 240);
+        let chat = app.open_chat.clone().unwrap();
+        app.sidebar_visible = false;
+        let ctx = Context::default();
+        app.attach(&ctx);
+        ui::host_regions(&ctx, regions);
+        let render = |app: &mut App, width: f32| {
+            for _ in 0..4 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 720.))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                });
+                out.textures_delta.clear();
+            }
+        };
+        let count = || {
+            ctx.data(|data| data.get_temp::<usize>(egui::Id::new("message-layout-count")))
+                .unwrap()
+        };
+        let body = |id: &str| {
+            ctx.data(|data| data.get_temp::<Rect>(bubble_id(&chat, id).with("body")))
+                .expect("visible row")
+        };
+        render(&mut app, 860.);
+        assert!(count() < 50);
+        app.actions.push(Action::ScrollTo("long-124".into()));
+        render(&mut app, 860.);
+        assert!(
+            app.selection_view
+                .lock()
+                .unwrap()
+                .unwrap()
+                .intersects(body("long-124"))
+        );
+        assert!(app.scroll_anchor.is_none() && !app.at_bottom);
+        let (anchor, _) = app.conversations[&chat].row_heights.anchor.clone().unwrap();
+        let before = body(&anchor).top();
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        let mut older = conversation.messages[0].clone();
+        older.id = "earlier".into();
+        older.timestamp -= 60;
+        older.content = Content::text("older\nhistory\narrived");
+        conversation.messages.insert(0, older);
+        render(&mut app, 860.);
+        assert!(
+            (body(&anchor).top() - before).abs() < 1.,
+            "prepend moved the reader"
+        );
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        assert!(conversation.row_heights.selection("long-1").is_some());
+        conversation.message_mut("long-0").unwrap().content =
+            Content::text("edited\ninto\na\nmuch\ntaller\nmessage");
+        assert!(conversation.row_heights.selection("long-1").is_none());
+        render(&mut app, 860.);
+        assert!(
+            (body(&anchor).top() - before).abs() < 1.,
+            "edit moved the reader"
+        );
+        let snapshot = |app: &App| {
+            Arc::clone(
+                &app.conversations[&chat]
+                    .row_heights
+                    .selection("long-1")
+                    .unwrap()
+                    .transcript,
+            )
+        };
+        let first = snapshot(&app);
+        app.settings.names_from_contacts = !app.settings.names_from_contacts;
+        render(&mut app, 860.);
+        let second = snapshot(&app);
+        assert!(!Arc::ptr_eq(&first, &second));
+        render(&mut app, 665.);
+        assert!(!Arc::ptr_eq(&second, &snapshot(&app)));
+        assert!(
+            (body(&anchor).top() - before).abs() < 1.,
+            "reflow moved the reader"
+        );
+        assert!(count() < 50);
+        let cached = body(&anchor);
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("full-message-layout"), true));
+        render(&mut app, 665.);
+        assert_eq!(count(), 241);
+        assert!(body(&anchor) == cached, "full layout moved visible text");
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("full-message-layout"), false));
+        app.actions.push(Action::ScrollToBottom);
+        render(&mut app, 665.);
+        assert!(app.at_bottom && count() < 50);
+        app.shutdown();
+    }
 }

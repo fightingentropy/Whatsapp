@@ -18,6 +18,7 @@ pub mod desktop_text;
 pub mod emoji;
 pub mod facebook;
 pub mod gif_video;
+pub mod history;
 pub mod image_preview;
 #[cfg(target_os = "macos")]
 pub mod macos;

@@ -1,0 +1,130 @@
+namespace whatsapp
+
+// A frame owns its state on the caller's stack. Measurements arrive in the
+// exact order egui produces them, including rows with images still loading.
+// Never estimate a height. state[0] is the pass flags, state[1] the first
+// visible index. y holds the viewport edges, previous anchor, correction,
+// first visible top, and the two measurements for the current operation.
+const KEEP_PLACE:u64=1
+const DRAG_SELECT:u64=2
+const REMEASURED:u64=4
+const FULL_LAYOUT:u64=8
+const GLYPH_LIMIT:u64=16777216
+
+fn plan_row(flags:u32,used:u64,mut state:[u64],mut y:[f32])->u32{
+    let known=(flags&3)==3 // settled and still follows the same message
+    let drawn=(flags&4)!=0
+    let selection=(flags&8)!=0
+    let rejected=(flags&16)!=0
+    let old_anchor=(flags&32)!=0
+    let jump=(flags&64)!=0
+    let photo=(flags&128)!=0
+    if !known||(flags&256)!=0{state[0]=state[0]|REMEASURED}
+    if old_anchor&&(state[0]&(KEEP_PLACE|REMEASURED))==(KEEP_PLACE|REMEASURED){
+        y[3]=y[2]-y[5]
+    }
+    let selecting=(state[0]&DRAG_SELECT)!=0
+    let force=(state[0]&FULL_LAYOUT)!=0
+    let margin=if photo{std.num.max(y[1]-y[0],200.0)}else{100.0}
+    let outside=y[5]+y[6]<y[0]-margin||y[5]>y[1]+margin
+    if !known||!outside||jump||force||(selecting&&!selection){
+        // Render. Request fresh selection geometry only while below the
+        // per-chat limit, without repeatedly rebuilding a rejected entry.
+        if !selection&&!rejected&&used<GLYPH_LIMIT{return 3u32}
+        return 1u32
+    }
+    let actions=0u32
+    if drawn{actions=actions|4}
+    if selecting{actions=actions|8}
+    actions
+}
+
+// Settle the scroll position only after the final content height is known.
+// A wheel or scrollbar drag, including an upward drag at a selection edge,
+// releases follow mode. A phone fetch may still own the original jump.
+fn finish_view(flags:u32,mut y:[f32])->u32{
+    let complete=(flags&1)!=0
+    let loading=(flags&2)!=0
+    let fetching=(flags&4)!=0
+    let exhausted=(flags&8)!=0
+    let follow=(flags&16)!=0
+    let scrolled=(flags&32)!=0
+    let edge=(flags&64)!=0
+    let reached=(flags&128)!=0
+    let pending=(flags&256)!=0
+    let oldest=(flags&512)!=0
+    let moved=(flags&1024)!=0
+    let present=(flags&2048)!=0
+    let nonempty=(flags&4096)!=0
+    // y = previous offset, drawn offset, viewport height, content height.
+    let result=0u32
+    if follow&&!scrolled&&!edge{
+        let bottom=std.num.max(0.0,y[3]-y[2])
+        if y[0]!=bottom||y[1]!=bottom{y[1]=bottom;result=result|1}
+    }
+    if y[1]+y[2]>=y[3]-24.0{result=result|2}
+    let near_top=y[1]<80.0||y[3]<=y[2]+1.0
+    if near_top&&if complete{!fetching&&!exhausted}else{!loading}{result=result|4}
+    if scrolled||edge{result=result|8}
+    let abandoned=fetching&&scrolled&&oldest&&moved
+    let unavailable=!loading&&!fetching&&!present&&(complete||nonempty)
+    if reached||(pending&&(abandoned||unavailable)){result=result|16}
+    result
+}
+
+@export("desk_window")
+pub fn window_pass(op:u32,flags:u32,index:u64,used:u64,mut state:[u64],mut y:[f32])->u32{
+    if state.len!=2||y.len!=7{return 0u32}
+    if op==0{
+        // A deliberate jump, following new messages, reading at the bottom
+        // or direct pointer input supersedes automatic anchor correction.
+        state[0]=if (flags&15)==0{KEEP_PLACE}else{0u64}
+        if (flags&16)!=0{state[0]=state[0]|DRAG_SELECT}
+        if (flags&32)!=0{state[0]=state[0]|FULL_LAYOUT}
+        state[1]=NONE
+        y[3]=0.0
+        y[4]=0.0
+    }else if op==1{
+        return plan_row(flags,used,mut state,mut y)
+    }else if op==2{
+        // Here y[6] is the actual bottom, after all layout and rounding.
+        if state[1]==NONE&&y[6]>y[0]&&y[5]<y[1]{
+            state[1]=index
+            y[4]=y[5]
+        }
+    }else if op==3{
+        if y[3]>0.5||y[3]< -0.5{return 1u32}
+    }else if op==4{
+        return finish_view(flags,mut y)
+    }
+    0u32
+}
+
+// The host owns the glyphs and dimensions. Admission, invalidation and
+// charging are one decision, so a rejected replacement cannot leak a charge.
+@export("desk_measure")
+pub fn cache_measure(op:u32,flags:u32,used:u64,old:u64,value:u64,height:f32,next:f32)->u64{
+    if op==0{
+        // Width and scale are packed exact IEEE bits. Compare both sets
+        // of sender picture, name source and inline-site preferences.
+        let changed=(flags&256)==0||old!=value||(flags&15)!=((flags>>4)&15)
+        return if changed{1u64}else{0u64}
+    }
+    if op==1{
+        let difference=height-next
+        let same=(flags&1)!=0
+        return if same&&difference> -0.5&&difference<0.5{1u64}else{0u64}
+    }
+    if op==2{
+        if used>GLYPH_LIMIT||old>used{return NONE}
+        let retained=used-old
+        if value>GLYPH_LIMIT-retained{return retained*2}
+        return (retained+value)*2+1
+    }
+    if op==3{
+        // An edit can change grouping on the following row as well.
+        if old<used&&old+1<used{return old+1}
+        return NONE
+    }
+    NONE
+}

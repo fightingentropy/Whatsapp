@@ -7,7 +7,9 @@ use std::path::Path;
 use super::{App, Conversation, Pending};
 use crate::model::{Content, Dialog, Media, MediaState, MentionRef, Message};
 
+#[cfg(test)]
 const INACTIVE_CHATS: usize = 8;
+#[cfg(test)]
 const INACTIVE_BYTES: usize = 32 * 1024 * 1024;
 
 impl App {
@@ -21,30 +23,16 @@ impl App {
             }
             _ => None,
         };
-        let mut candidates = Vec::new();
-        let mut total = 0;
-        for (id, conversation) in &mut self.conversations {
-            if self.open_chat.as_deref() == Some(id.as_str())
-                || dialog_chat == Some(id.as_str())
-                || conversation.busy()
-                || (!conversation.requested && conversation.messages.is_empty())
-            {
-                continue;
-            }
-            let bytes = conversation.estimated_bytes();
-            total += bytes;
-            candidates.push((conversation.last_viewed, id.clone(), bytes));
-        }
-        let mut count = candidates.len();
-        if count <= INACTIVE_CHATS && total <= INACTIVE_BYTES {
+        let ids = eviction_order(
+            self.conversations.iter_mut(),
+            self.open_chat.as_deref(),
+            dialog_chat,
+        );
+        if ids.is_empty() {
             return;
         }
-        candidates.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        let mut evicted = Vec::new();
-        for (_, id, bytes) in candidates {
-            if count <= INACTIVE_CHATS && total <= INACTIVE_BYTES {
-                break;
-            }
+        let mut evicted = Vec::with_capacity(ids.len());
+        for id in ids {
             let conversation = self.conversations.get_mut(&id).expect("candidate exists");
             let messages = std::mem::take(&mut conversation.messages);
             conversation.row_heights = Default::default();
@@ -55,8 +43,6 @@ impl App {
             // Keep phone_exhausted, cooldown and empty-response backoff. Clearing
             // those would ask the phone again just because RAM was reclaimed.
             evicted.push((id, messages));
-            count -= 1;
-            total = total.saturating_sub(bytes);
         }
 
         // Do not invalidate a shared file still used by another chat or picker.
@@ -94,6 +80,63 @@ impl App {
     }
 }
 
+/// Inspect payloads only after the scheduler excludes the active chat,
+/// dialogs and outstanding loads. IDs are borrowed only for tie-breaking.
+/// The returned IDs identify in-memory rows, never files to delete.
+fn eviction_order<'a>(
+    chats: impl Iterator<Item = (&'a String, &'a mut Conversation)>,
+    open: Option<&str>,
+    dialog: Option<&str>,
+) -> Vec<String> {
+    let mut slots = Vec::new();
+    let mut flags = Vec::new();
+    for (id, chat) in chats {
+        flags.push(
+            u64::from(open == Some(id.as_str()))
+                | (u64::from(dialog == Some(id.as_str())) << 1)
+                | (u64::from(chat.loading_initial) << 2)
+                | (u64::from(chat.loading_older) << 3)
+                | (u64::from(chat.fetching_phone) << 4)
+                | (u64::from(chat.requested) << 5)
+                | (u64::from(!chat.messages.is_empty()) << 6),
+        );
+        slots.push((id, chat));
+    }
+    let candidates = crate::history::project(0, &flags, &[]);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let earliest = candidates
+        .iter()
+        .filter_map(|&i| slots[i as usize].1.last_viewed)
+        .min();
+    let mut ids = Vec::new();
+    let mut records = Vec::with_capacity(5 * candidates.len());
+    for &index in &candidates {
+        let (id, chat) = &mut slots[index as usize];
+        let size = if chat.transfer_active() {
+            u64::MAX
+        } else {
+            chat.estimated_bytes() as u64
+        };
+        // Reserve zero for a chat never viewed. Preserve nanosecond ties.
+        let (seconds, nanos) = chat
+            .last_viewed
+            .zip(earliest)
+            .map_or((0, 0), |(time, base)| {
+                let age = time.duration_since(base);
+                (age.as_secs() + 1, u64::from(age.subsec_nanos()))
+            });
+        let start = ids.len();
+        ids.extend_from_slice(id.as_bytes());
+        records.extend([size, seconds, nanos, start as u64, ids.len() as u64]);
+    }
+    crate::history::project(1, &records, &ids)
+        .into_iter()
+        .map(|index| slots[candidates[index as usize] as usize].0.clone())
+        .collect()
+}
+
 /// Whether a message has a send or download in progress.
 fn message_busy(message: &Message) -> bool {
     message.status.in_flight()
@@ -104,10 +147,7 @@ fn message_busy(message: &Message) -> bool {
 }
 
 impl Conversation {
-    fn busy(&mut self) -> bool {
-        if self.loading_initial || self.loading_older || self.fetching_phone {
-            return true;
-        }
+    fn transfer_active(&mut self) -> bool {
         *self
             .cached_busy
             .get_or_insert_with(|| self.messages.iter().any(message_busy))
@@ -222,6 +262,134 @@ fn message_heap_bytes(message: &Message) -> usize {
                 + quoted.summary.capacity()
                 + mentions_bytes(&quoted.mentions)
         })
+}
+
+/// Drive the real memory trimmer on a disconnected synthetic model.
+/// Keep test-only data and the standalone decision oracle out of release.
+#[cfg(feature = "demo")]
+impl App {
+    pub fn verify_history_budget(folder: &Path) {
+        use crate::{model::Delivery, paths::AppDirs, settings::Settings};
+        use std::time::{Duration, Instant};
+        let dirs = AppDirs::under(folder);
+        dirs.ensure().expect("isolated history budget");
+        let (mut app, _events) = App::headless(dirs, Settings::default());
+        crate::demo::populate(&mut app);
+        crate::demo::long_history(&mut app, 1);
+        let seed = app.conversations[app.open_chat.as_ref().unwrap()].messages[0].clone();
+        app.conversations.clear();
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let protected = [
+            "open",
+            "dialog",
+            "initial",
+            "older",
+            "phone",
+            "pending",
+            "downloading",
+        ];
+        for slot in protected.into_iter().chain([
+            "old", "same-b", "same-a", "recent0", "recent1", "recent2", "recent3", "recent4",
+            "recent5", "recent6",
+        ]) {
+            let mut sample = seed.clone();
+            sample.id = "test".into();
+            sample.chat = slot.into();
+            sample.status = Delivery::Sent;
+            if slot == "pending" {
+                sample.status = Delivery::Pending;
+            }
+            if slot == "downloading" {
+                sample.content = Content::Image {
+                    caption: None,
+                    media: Media {
+                        mime: "image/jpeg".into(),
+                        size: 20,
+                        width: None,
+                        height: None,
+                        path: None,
+                        state: MediaState::Downloading,
+                    },
+                };
+            }
+            let last_viewed = if protected.contains(&slot) || slot == "old" {
+                None
+            } else if slot.starts_with("same") {
+                Some(now - Duration::from_nanos(1))
+            } else {
+                Some(now)
+            };
+            app.conversations.insert(
+                slot.into(),
+                Conversation {
+                    requested: true,
+                    complete: true,
+                    last_viewed,
+                    messages: vec![sample],
+                    loading_initial: slot == "initial",
+                    loading_older: slot == "older",
+                    fetching_phone: slot == "phone",
+                    phone_exhausted: true,
+                    phone_misses: 5,
+                    phone_answered: Some(now),
+                    ..Default::default()
+                },
+            );
+        }
+        app.open_chat = Some("open".into());
+        app.dialog = Some(Dialog::ChatInfo("dialog".into()));
+        app.drafts.insert("old".into(), "draft".into());
+        app.conversations
+            .get_mut("old")
+            .unwrap()
+            .row_heights
+            .set("test", None, 40.);
+        app.conversations_dirty = true;
+        app.trim_conversations(&ctx);
+        let old = &app.conversations["old"];
+        assert!(old.messages.is_empty() && !old.requested && !old.complete);
+        assert!(old.phone_exhausted && old.phone_misses == 5 && old.phone_answered == Some(now));
+        assert_eq!(old.row_heights.estimated_bytes(), 0);
+        assert!(app.drafts["old"] == "draft");
+        assert!(app.conversations["same-a"].messages.is_empty());
+        assert!(!app.conversations["same-b"].messages.is_empty());
+        for id in protected {
+            assert!(!app.conversations[id].messages.is_empty());
+        }
+        // Exercise the byte cap independently of count. Use the recorded
+        // allocation total to simulate pressure without allocating 32 MiB.
+        app.conversations.get_mut("same-b").unwrap().cached_bytes = Some(32 * 1024 * 1024 + 1);
+        app.conversations_dirty = true;
+        app.trim_conversations(&ctx);
+        assert!(app.conversations["same-b"].messages.is_empty());
+        for id in protected {
+            assert!(!app.conversations[id].messages.is_empty());
+        }
+        // Release every protection, including cached busy flags.
+        app.open_chat = None;
+        app.dialog = None;
+        for id in protected {
+            let chat = app.conversations.get_mut(id).unwrap();
+            chat.loading_initial = false;
+            chat.loading_older = false;
+            chat.fetching_phone = false;
+            let row = chat.message_mut("test").unwrap();
+            row.status = Delivery::Sent;
+            row.content = Content::text("settled");
+        }
+        app.conversations_dirty = true;
+        app.trim_conversations(&ctx);
+        assert_eq!(
+            app.conversations
+                .values()
+                .filter(|c| !c.messages.is_empty())
+                .count(),
+            8
+        );
+        assert!(app.conversations["downloading"].messages.is_empty());
+        app.shutdown();
+    }
 }
 
 #[cfg(test)]

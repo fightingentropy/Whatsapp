@@ -20,6 +20,9 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SCENES = ("chat", "chat-search", "dune-flow", "many-chats")
 COMPOSER = ("typing", "emoji-complete", "picker", "staged")
+# Only scenes identical on both sides of the history migration. The replay
+# probes run additional assertions and are unsuitable for paired timing.
+HISTORY = ("long", "photos", "chat-search", "chat-search-day")
 DELAY = "50"
 
 
@@ -191,7 +194,9 @@ def main():
     parser.add_argument("after",type=Path,nargs="?",default=ROOT/"dist")
     parser.add_argument("--optimized", action="store_true",
                         help="Require a release fixture in both input folders.")
-    parser.add_argument("--composer",action="store_true",help="Time multiline input, autocomplete, picker and staged files instead of the standard scenes.")
+    suite=parser.add_mutually_exclusive_group()
+    suite.add_argument("--history",action="store_true",help="Time long text and photo histories and both chat search views.")
+    suite.add_argument("--composer",action="store_true",help="Time multiline input, autocomplete, picker and staged files instead of the standard scenes.")
     parser.add_argument("--rounds",type=int,default=5,help="Recorded scene pairs after one warm-up pair")
     args=parser.parse_args()
     if args.rounds<1 or platform.system()!="Darwin" or platform.machine()!="arm64":
@@ -201,8 +206,9 @@ def main():
         programs, inputs = {}, {}
         for label, source in [("before", args.before), ("after", args.after)]:
             programs[label], inputs[label] = stage(source.resolve(), folder/label, args.optimized)
-        rows=[] if args.composer else archive(programs,folder)
-        rows.extend(shots(programs,folder,args.rounds,COMPOSER if args.composer else SCENES))
+        scenes=HISTORY if args.history else COMPOSER if args.composer else SCENES
+        rows=[] if (args.composer or args.history) else archive(programs,folder)
+        rows.extend(shots(programs,folder,args.rounds,scenes))
         assert not list(folder.rglob("session.db"))
         output=dict(cpu=subprocess.check_output(["/usr/sbin/sysctl","-n","machdep.cpu.brand_string"],
                                                 text=True).strip(),

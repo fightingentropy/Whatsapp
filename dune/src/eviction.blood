@@ -1,0 +1,61 @@
+namespace whatsapp
+
+const INACTIVE_LIMIT:u64=8
+const HISTORY_LIMIT:u64=33554432
+
+// Two passes avoid traversing messages of protected conversations. First
+// report the slots whose status and storage usage the host should measure.
+// The second pass receives only age, owned byte count, and the chat ID for
+// breaking equal-age ties. No message bodies or file paths cross this call.
+@export("desk_evict")
+pub fn evict_history(op:u32,records:[u64],ids:[u8],mut out:[u64])->u64{
+    let n=0u64
+    if op==0{
+        if out.len<records.len{return NONE}
+        for i in 0..records.len{
+            let flags=records[i]
+            // Open, dialog-pinned, initial page, older page, phone fetch.
+            if (flags&31)!=0{continue}
+            // No loaded payload and no archive page requested.
+            if (flags&96)==0{continue}
+            out[n]=i
+            n+=1
+        }
+        return n
+    }
+    // [bytes or NONE for in-flight transfer, seconds, nanos, start, end].
+    if op!=1||records.len%5!=0||out.len<records.len/5{return NONE}
+    let entries=records.len/5
+    let total=0u64
+    for i in 0..entries{
+        let size=records[5*i]
+        if size==NONE{continue}
+        if size>NONE-total{return NONE}
+        total+=size
+        n+=1
+    }
+    if n<=INACTIVE_LIMIT&&total<=HISTORY_LIMIT{return 0}
+    let chats:Vec<Person> = []
+    for i in 0..entries{
+        let k=5*i
+        if records[k]==NONE{continue}
+        let a=records[k+3]
+        let b=records[k+4]
+        if a>b||b>ids.len{return NONE}
+        chats.push(Person{index:i,name:std.text.from_utf8_lossy(ids[a..b])})
+    }
+    // Stable sorts by ID then fractional seconds then seconds. Zero time
+    // means never viewed, strictly before the first recorded visit.
+    chats.sort_by_key(|p:Person|->str{p.name.clone()})
+    chats.sort_by_key(|p:Person|->u64{records[5*p.index+2]})
+    chats.sort_by_key(|p:Person|->u64{records[5*p.index+1]})
+    let evicted=0u64
+    while n>INACTIVE_LIMIT||total>HISTORY_LIMIT{
+        let index=chats[evicted].index
+        total-=records[5*index]
+        out[evicted]=index
+        evicted+=1
+        n-=1
+    }
+    evicted
+}

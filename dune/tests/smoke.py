@@ -24,7 +24,7 @@ SCENES = ("chat", "chat,light", "settings", "settings-search", "empty", "dune-fl
           "chat-search,dune-calendar","settings,dune-settings","dune-pull",
           "dune-controls","dune-edit","dune-read-only","typing","emoji-complete",
           "compose-emoji","picker","recording","staged","settings,dune-guide","shortcuts,dune-enter",
-          "dune-suggestions","dune-copy","dune-drops","dune-keys","many-chats,dune-keys","settings-search,dune-keys",
+          "dune-window","dune-suggestions","dune-copy","dune-drops","dune-keys","many-chats,dune-keys","settings-search,dune-keys",
           "chat-search,dune-keys","about,dune-backdrop","shortcuts,dune-backdrop")
 
 def store(home):

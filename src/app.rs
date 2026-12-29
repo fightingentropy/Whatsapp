@@ -133,10 +133,12 @@ impl Conversation {
         self.cached_busy = None;
         self.row_heights.invalidate(id);
         // A changed sender/date also changes the next row's grouping.
-        if let Some(index) = self.messages.iter().position(|message| message.id == id)
-            && let Some(next) = self.messages.get(index + 1)
-        {
-            self.row_heights.invalidate(&next.id);
+        if let Some(index) = self.messages.iter().position(|message| message.id == id) {
+            let dependent =
+                crate::history::measure(3, 0, self.messages.len(), index as u64, 0, 0., 0.);
+            if let Some(next) = self.messages.get(dependent as usize) {
+                self.row_heights.invalidate(&next.id);
+            }
         }
     }
 

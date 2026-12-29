@@ -9,7 +9,8 @@ use std::sync::Arc;
 use egui::epaint::text::Glyph;
 use egui::{Galley, Id, Pos2, Rect, Sense};
 
-/// Selection geometry is optional. Beyond this per-chat budget, use full layout.
+/// The renderer marks elided glyph runs as larger than the admission budget.
+/// Keep this sentinel in sync with GLYPH_LIMIT in window.blood.
 const SELECTION_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
@@ -195,6 +196,15 @@ impl Selection {
     }
 }
 
+/// Apply a replacement atomically, including dropping the previous
+/// snapshot if there is no room for the new one.
+fn charge(used: &mut usize, old: usize, value: usize) -> bool {
+    let result = crate::history::measure(2, 0, *used, old as u64, value as u64, 0., 0.);
+    assert_ne!(result, u64::MAX, "invalid selection accounting");
+    *used = (result >> 1) as usize;
+    result & 1 != 0
+}
+
 impl Heights {
     /// Owned allocations only; hash-table control/allocator overhead is approximate.
     pub fn estimated_bytes(&self) -> usize {
@@ -218,7 +228,7 @@ impl Heights {
         if let Some(row) = self.rows.remove(id)
             && let Some(selection) = row.selection
         {
-            self.selection_bytes -= selection.bytes;
+            charge(&mut self.selection_bytes, selection.bytes, 0);
         }
         self.changed = true;
     }
@@ -241,12 +251,44 @@ impl Heights {
             contact_names,
             tiktok,
         );
-        if self.context != Some(context) {
+        let packed = |(width, scale, pictures, names, sites): (
+            u32,
+            u32,
+            bool,
+            bool,
+            crate::tiktok::Sites,
+        )| {
+            let flags = u32::from(pictures)
+                | (u32::from(names) << 1)
+                | (u32::from(sites.tiktok) << 2)
+                | (u32::from(sites.facebook) << 3);
+            ((u64::from(width) << 32) | u64::from(scale), flags)
+        };
+        let (old, old_flags) = self.context.map(packed).unwrap_or_default();
+        let (new, new_flags) = packed(context);
+        let flags = old_flags | (new_flags << 4) | (u32::from(self.context.is_some()) << 8);
+        if crate::history::measure(0, flags, 0, old, new, 0., 0.) != 0 {
             self.clear();
             self.context = Some(context);
         }
     }
 
+    /// Borrow metadata without cloning IDs or replaying glyphs. Whether
+    /// the cached row is usable is decided during the window pass.
+    pub(super) fn probe(&self, id: &str, previous: Option<&str>) -> (u32, f32, usize) {
+        let changed = u32::from(self.changed) << 8;
+        let Some(row) = self.rows.get(id) else {
+            return (changed, 0., self.selection_bytes);
+        };
+        let flags = u32::from(row.settled)
+            | (u32::from(row.previous.as_deref() == previous) << 1)
+            | (u32::from(row.drawn) << 2)
+            | (u32::from(row.selection.is_some()) << 3)
+            | (u32::from(row.selection_rejected) << 4);
+        (flags | changed, row.height, self.selection_bytes)
+    }
+
+    #[cfg(any(not(dune_text), feature = "demo", test))]
     pub fn get(&self, id: &str, previous: Option<&str>) -> Option<f32> {
         self.rows
             .get(id)
@@ -264,6 +306,7 @@ impl Heights {
         self.rows.get(id)?.selection.as_deref()
     }
 
+    #[cfg(any(not(dune_text), feature = "demo", test))]
     pub fn needs_selection(&self, id: &str) -> bool {
         self.selection_bytes < SELECTION_BYTES
             && self
@@ -276,27 +319,26 @@ impl Heights {
         let Some(row) = self.rows.get_mut(id) else {
             return;
         };
-        if let Some(previous) = row.selection.take() {
-            self.selection_bytes -= previous.bytes;
-        }
-        row.selection_rejected = self.selection_bytes + selection.bytes > SELECTION_BYTES;
+        let old = row.selection.take().map_or(0, |entry| entry.bytes);
+        row.selection_rejected = !charge(&mut self.selection_bytes, old, selection.bytes);
         if !row.selection_rejected {
-            self.selection_bytes += selection.bytes;
             row.selection = Some(Box::new(selection));
         }
     }
 
     pub fn set(&mut self, id: &str, previous: Option<&str>, height: f32) {
         if let Some(row) = self.rows.get_mut(id) {
-            row.settled = row.previous.as_deref() == previous && (row.height - height).abs() < 0.5;
+            let same = row.previous.as_deref() == previous;
+            row.settled =
+                crate::history::measure(1, u32::from(same), 0, 0, 0, row.height, height) != 0;
             if !row.settled {
                 self.changed = true;
                 if let Some(selection) = row.selection.take() {
-                    self.selection_bytes -= selection.bytes;
+                    charge(&mut self.selection_bytes, selection.bytes, 0);
                 }
                 row.selection_rejected = false;
             }
-            if row.previous.as_deref() != previous {
+            if !same {
                 row.previous = previous.map(str::to_owned);
             }
             row.height = height;
