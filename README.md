@@ -323,6 +323,9 @@ engine. It orders chats, searches local previews and filters writable destinatio
 Blood chooses which controls appear in chat and group information, contact
 and archive rows and chat menus. It also handles pagination, message layout,
 reaction grouping, composer controls and read-only agent query planning.
+Blood serves the installed MCP interface over standard input and output.
+It negotiates versions, lists the six read-only tools, schedules and cancels
+queries, and returns structured content, text and local image blocks.
 It builds the emoji picker and completion lists, sorts group members,
 filters mention choices and updates draft text and the caret after a selection.
 The same Blood engine parses multiline formatting,
@@ -336,8 +339,8 @@ The two renderers share Blood rules for media cards, linked videos and photo
 galleries. Blood lays out voice waveforms, video timelines and expanded
 previews, including zooming around the pointer.
 The shared Rust library paints egui controls, shapes glyphs, caches selection
-geometry and retains the multiline input widget, media controls, archive, agent
-transport, device linking and messaging engine. Use `--renderer open-gl` for
+geometry and retains the multiline input widget, media controls, archive,
+read-only SQLite adapter, device linking and messaging engine. Use `--renderer open-gl` for
 renderer recovery. The Cargo diagnostic harness and older measurements in
 [PERFORMANCE.md](PERFORMANCE.md) cover the compatibility renderer. Use the
 Dune test script above to check the packaged window.
@@ -460,6 +463,13 @@ The device database and archived raw messages contain account and attachment
 keys. Clearing the cache does not remove them; unlinking removes the local account.
 
 ## Developing
+
+The standalone diagnostic binary is still named `whatsapp`. Its workspace
+package is now `whatsapp-cli`. The commands below run from the repository
+root. For a separate Cargo installation on a Mac, use
+`cargo install --locked --path cli --features whatsapp/metal`. Omit the
+feature for an OpenGL-only build. The signed app uses the Dune packaging
+commands above.
 
 ```sh
 cargo run --locked --features demo -- --demo

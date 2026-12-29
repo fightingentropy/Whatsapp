@@ -1,0 +1,77 @@
+namespace whatsapp
+
+// Both discovery commands publish the same six closed, read-only schemas.
+// Keep the documented protocol contract independent of the platform adapter.
+fn quoted(value:str)->str{std.json.encode<str>(value)}
+
+fn tool_schema(name:str,description:str,title:str,fields:str="",required:str="")->str{
+    let draft="https://json-schema.org/draft/2020-12/schema"
+    let hint="{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}"
+    let props=if fields==""{""}else{",\"properties\":{${fields}}"}
+    let keys=if required==""{""}else{",\"required\":[${required}]"}
+    let schema="{\"$$schema\":\"${draft}\",\"title\":\"${title}\",\"type\":\"object\",\"additionalProperties\":false${props}${keys}}"
+    let text=quoted(description)
+    "{\"name\":\"${name}\",\"description\":${text},\"inputSchema\":${schema},\"annotations\":${hint}}"
+}
+fn string_field(name:str,description:str,optional:bool=false,empty:bool=false)->str{
+    let kind=if optional{"[\"string\",\"null\"]"}else{"\"string\""}
+    let initial=if empty{",\"default\":\"\""}else{""}
+    let text=quoted(description)
+    "\"${name}\":{\"description\":${text},\"type\":${kind}${initial}}"
+}
+fn number_field(name:str,description:str,signed:bool=false)->str{
+    let format=if signed{"\"int64\""}else{"\"uint32\",\"minimum\":0"}
+    let text=quoted(description)
+    "\"${name}\":{\"description\":${text},\"type\":[\"integer\",\"null\"],\"format\":${format}}"
+}
+fn chats_tool()->str{
+    let query=string_field("query","Literal substring of the chat name, contact name or chat ID. ASCII case-insensitive.",false,true)
+    let limit=number_field("limit","1 to 100 results. Defaults to 30. Archived chats are included.")
+    let cursor=string_field("cursor","Opaque next_cursor from the previous page, with the same query.",true)
+    tool_schema("list_chats",
+        "Find local chats by name or ID, including archived chats. Returns IDs, names, kind, unread count and cursor; no read receipts.",
+        "ChatQuery","${query},${limit},${cursor}")
+}
+fn messages_tool(search:bool)->str{
+    let chat=string_field("chat_id","Exact ID from list_chats. Required for read_messages; optional for search_messages.",search)
+    let since=number_field("since","Include messages at or after this Unix timestamp in seconds (UTC).",true)
+    let before=number_field("before","Include messages strictly before this Unix timestamp in seconds (UTC).",true)
+    let limit=number_field("limit","1 to 100 results, default 30. A byte budget can return a smaller page.")
+    let cursor=string_field("cursor","Opaque next_cursor from the previous page. Keep all filters unchanged.",true)
+    let fields="${chat},${since},${before},${limit},${cursor}"
+    if search{
+        let query=string_field("query","Literal substring, required and nonempty for search_messages only.")
+        return tool_schema("search_messages",
+            "Search literal text in messages, captions, document filenames, poll questions, contact and location names. Requires query; optionally filter by chat_id and dates. Results newest first. ASCII case-insensitive. Does not search inside attachments.",
+            "MessageQuery","${fields},${query}","\"query\"")
+    }
+    tool_schema("read_messages",
+        "Read a chat's locally archived messages with sender names, timestamps, structured content, replies and attachment availability. Requires chat_id; omit query. Each newest-first page is returned in chronological order. Follow next_cursor for older pages.",
+        "MessageQuery",fields,"\"chat_id\"")
+}
+fn message_tool()->str{
+    let chat=string_field("chat_id","Exact chat ID from list_chats.")
+    let message=string_field("message_id","Message ID from read_messages, search_messages or a quoted reply.")
+    tool_schema("get_message",
+        "Read one archived message by exact chat and message ID, for example to resolve a quoted reply. Does not change unread status.",
+        "MessageKey","${chat},${message}","\"chat_id\",\"message_id\"")
+}
+fn attachment_tool()->str{
+    let keys="\"chat_id\":{\"type\":\"string\"},\"message_id\":{\"type\":\"string\"}"
+    let page=number_field("page","PDF page number, starting at 1. Default 1. Ignored for other media.")
+    let offset=number_field("offset","Unicode character offset in the text file or chosen PDF page. Default 0.")
+    let max=number_field("max_chars","Maximum Unicode characters returned, 1 to 32000, default 12000.")
+    tool_schema("read_attachment",
+        "Read a downloaded attachment belonging to an archived message. Returns PDF page text, UTF-8 text, or an image block for supported images up to 4 MiB. Other media return a validated local file path, without transcription. PDFs support page and character paging. Missing media must be downloaded in Whatsapp first. Never follows posted links.",
+        "AttachmentQuery","${keys},${page},${offset},${max}","\"chat_id\",\"message_id\"")
+}
+fn tool_catalog()->str{
+    let status=tool_schema("status",
+        "Check whether the local archive is available and its newest message time. This is not a live connection or complete-history guarantee.","Empty")
+    let chats=chats_tool()
+    let read=messages_tool(false)
+    let search=messages_tool(true)
+    let message=message_tool()
+    let attachment=attachment_tool()
+    "[${status},${chats},${read},${search},${message},${attachment}]"
+}

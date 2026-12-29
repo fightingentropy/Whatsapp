@@ -1,0 +1,306 @@
+namespace whatsapp
+
+// JSON-RPC on stdin/stdout only. A call keeps its exact JSON ID (numeric and
+// string IDs are distinct) and the version selected for that request.
+const MCP_VERSIONS:str="[\"2024-11-05\",\"2025-03-26\",\"2025-06-18\",\"2025-11-25\",\"2026-07-28\"]"
+const MCP_VERSION_KEY:str="io.modelcontextprotocol/protocolVersion"
+const MCP_CAPS_KEY:str="io.modelcontextprotocol/clientCapabilities"
+const MCP_MAX_CALLS:u64=32
+struct McpCall { id:str,name:str,args:str,modern:bool }
+struct Mcp {
+    tools:str,server:str,instructions:str
+    started:bool=false,inline_requests:bool=false
+    queue:Vec<McpCall> = [],cancelled:bool=false,id_bytes:u64=0
+}
+
+fn legacy_version(version:str)->bool{
+    version=="2024-11-05"||version=="2025-03-26"||version=="2025-06-18"||version=="2025-11-25"
+}
+fn rpc_id(value:std.json.Value)->str{
+    if value is .Str{..}{return quoted(string_arg(value))}
+    if numeric(value) is .Some(n){return "${n}"}
+    ""
+}
+fn rpc_result(id:str,fields:str,modern:bool=false)->bool needs{Archive}{
+    let kind=if modern{"\"resultType\":\"complete\","}else{""}
+    Archive.write("{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{${kind}${fields}}}")==0
+}
+fn rpc_error(id:str,code:i64,message:str,data:str="")->bool needs{Archive}{
+    let text=quoted(message)
+    let key=if id==""{""}else{"\"id\":${id},"}
+    let extra=if data==""{""}else{",\"data\":${data}"}
+    Archive.write("{\"jsonrpc\":\"2.0\",${key}\"error\":{\"code\":${code},\"message\":${text}${extra}}}")==0
+}
+fn invalid_request()->bool needs{Archive}{rpc_error("",-32600,"Invalid request")}
+
+fn welcome(state:Mcp,id:str,requested:str)->bool needs{Archive}{
+    let version=if legacy_version(requested){requested.clone()}else{"2025-11-25"}
+    let info=state.server
+    let instructions=state.instructions
+    rpc_result(id,"\"protocolVersion\":\"${version}\",\"capabilities\":{\"tools\":{}},\"serverInfo\":${info},\"instructions\":${instructions}")
+}
+fn discover_server(state:Mcp,id:str)->bool needs{Archive}{
+    let info=state.server
+    let instructions=state.instructions
+    rpc_result(id,"\"supportedVersions\":${MCP_VERSIONS},\"capabilities\":{\"tools\":{}},\"instructions\":${instructions},\"ttlMs\":0,\"cacheScope\":\"private\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":${info}}",true)
+}
+
+// Exactly one read may access the archive. Already-running, bounded reads can
+// finish after cancellation, but their output is suppressed. A queued read
+// is removed before it can touch SQLite, an attachment or the PDF decoder.
+fn begin_read(call:McpCall)->bool needs{Archive}{archive_call(call.name,call.args)==0}
+fn enqueue(mut state:Mcp,id:str,name:str,args:std.json.Value,modern:bool)->bool needs{Archive}{
+    let text=if args is .Null{"{}"}else{std.json.encode<std.json.Value>(args)}
+    // The typed reader rejects arguments larger than 16 KiB. Store a
+    // non-JSON sentinel for errors without retaining the full blob.
+    if text.len>16384{text=""}
+    let tool=if name.len>16384{""}else{name.clone()}
+    let call=McpCall{id:id.clone(),name:move tool,args:move text,modern}
+    if state.queue.len()==0&&!begin_read(call){return false}
+    state.id_bytes+=id.len
+    state.queue.push(move call)
+    true
+}
+fn cancel_read(mut state:Mcp,id:str){
+    if id==""{return}
+    for i in 0..state.queue.len(){
+        let matches=match state.queue.get_view(i){
+            .Some(call)=>call.id==id
+            .None=>false
+        }
+        if matches{
+            if i==0{state.cancelled=true}
+            else{state.id_bytes-=id.len;let _=state.queue.try_remove(i)}
+            return
+        }
+    }
+}
+fn tool_result(call:McpCall,failed:bool)->bool needs{Archive}{
+    let value=archive_field(3)
+    let text=quoted(value)
+    let image=""
+    let mime=archive_field(5)
+    if mime!=""{
+        // Only the trusted attachment reader can return this base64 block.
+        let data=archive_field(4)
+        let kind=quoted(mime)
+        image=",{\"type\":\"image\",\"data\":\"${data}\",\"mimeType\":${kind}}"
+    }
+    let error=if failed{"true"}else{"false"}
+    rpc_result(call.id,"\"content\":[{\"type\":\"text\",\"text\":${text}}${image}],\"structuredContent\":${value},\"isError\":${error}",call.modern)
+}
+fn finish_read(mut state:Mcp,event:u64)->bool needs{Archive}{
+    if event!=6&&event!=7{return false}
+    match state.queue.try_remove(0){
+        .None=>return false
+        .Some(call)=>{
+            if !state.cancelled&&!tool_result(call,event==7){return false}
+            state.id_bytes-=call.id.len
+            state.cancelled=false
+        }
+    }
+    match state.queue.get_view(0){
+        .Some(call)=>begin_read(call)
+        .None=>true
+    }
+}
+
+fn present(value:std.json.Value,key:str)->bool{
+    match try value.get(key){
+        .Ok(_)=>true
+        .Err(_)=>false}
+}
+fn as_object(value:std.json.Value)->bool{value is .Object{..}}
+fn object_or_null(value:std.json.Value)->bool{value is .Null||as_object(value)}
+fn is_string(value:std.json.Value)->bool{value is .Str{..}}
+fn optional_text(value:std.json.Value)->bool{value is .Null||is_string(value)}
+fn optional_bool(value:std.json.Value)->bool{value is .Null||value is .Bool{..}}
+
+// Ignore unknown client extensions, but reject malformed recognized
+// capability declarations. Client icons are validated and never fetched.
+fn valid_extensions(value:std.json.Value)->bool{
+    if value is .Null{return true}
+    if value is .Object{values,..}{
+        for i in 0..values.len(){if !as_object(values.get(i)){return false}}
+        return true
+    }
+    false
+}
+fn valid_capabilities(caps:std.json.Value)->bool{
+    if !as_object(caps){return false}
+    let roots=member(caps,"roots")
+    let sample=member(caps,"sampling")
+    let elicit=member(caps,"elicitation")
+    let form=member(elicit,"form")
+    object_or_null(roots)&&optional_bool(member(roots,"listChanged"))
+        &&object_or_null(sample)&&object_or_null(member(sample,"tools"))&&object_or_null(member(sample,"context"))
+        &&object_or_null(elicit)&&object_or_null(member(elicit,"url"))&&object_or_null(form)
+        &&optional_bool(member(form,"schemaValidation"))
+        &&valid_extensions(member(caps,"experimental"))&&valid_extensions(member(caps,"extensions"))
+}
+fn valid_icon(icon:std.json.Value)->bool{
+    if !is_string(member(icon,"src"))||!optional_text(member(icon,"mimeType")){return false}
+    let theme=member(icon,"theme")
+    if !(theme is .Null)&&string_arg(theme)!="light"&&string_arg(theme)!="dark"{return false}
+    let sizes=member(icon,"sizes")
+    if sizes is .Null{return true}
+    if sizes is .List{items}{
+        for i in 0..items.len(){if !is_string(items.get(i)){return false}}
+        return true
+    }
+    false
+}
+fn valid_client(client:std.json.Value)->bool{
+    if !is_string(member(client,"name"))||!is_string(member(client,"version")){return false}
+    if !optional_text(member(client,"title"))||!optional_text(member(client,"description"))
+        ||!optional_text(member(client,"websiteUrl")){return false}
+    let icons=member(client,"icons")
+    if icons is .Null{return true}
+    if icons is .List{items}{
+        for i in 0..items.len(){if !valid_icon(items.get(i)){return false}}
+        return true
+    }
+    false
+}
+fn valid_completion(params:std.json.Value)->bool{
+    let argument=member(params,"argument")
+    if !is_string(member(argument,"name"))||!is_string(member(argument,"value")){return false}
+    let source=member(params,"ref")
+    let kind=string_arg(member(source,"type"))
+    (kind=="ref/prompt"&&is_string(member(source,"name")))||(kind=="ref/resource"&&is_string(member(source,"uri")))
+}
+fn metadata_error(id:str,missing_version:bool,missing_caps:bool)->bool needs{Archive}{
+    let fields=if !missing_version{MCP_CAPS_KEY}else if !missing_caps{MCP_VERSION_KEY}else{"${MCP_VERSION_KEY}, ${MCP_CAPS_KEY}"}
+    rpc_error(id,-32602,"request _meta is missing or has malformed required fields: ${fields}")
+}
+fn dispatch_request(mut state:Mcp,id:str,method:str,params:std.json.Value)->bool needs{Archive}{
+    let meta=member(params,"_meta")
+    if !object_or_null(params)||!object_or_null(meta){return invalid_request()}
+    if !state.started&&method=="ping"{return rpc_result(id,"")}
+    let version=member(params,"protocolVersion")
+    if method=="initialize"&&is_string(version)&&valid_capabilities(member(params,"capabilities"))&&valid_client(member(params,"clientInfo")){
+        state.started=true
+        return welcome(state,id,string_arg(version))
+    }
+
+    // A session can instead start with self-contained request metadata. In
+    // that case require it on subsequent calls, even for an older version.
+    let discover=method=="server/discover"&&as_object(params)
+    let protocol=member(meta,MCP_VERSION_KEY)
+    let requested=string_arg(protocol)
+    let modern=requested=="2026-07-28"
+    let first=!state.started
+    let inline_meta=first||state.inline_requests||discover||modern
+    let missing_version=!is_string(protocol)
+    let missing_caps=!valid_capabilities(member(meta,MCP_CAPS_KEY))
+    if first{
+        if missing_version||missing_caps{
+            let _=metadata_error(id,missing_version,missing_caps)
+            return false
+        }
+        state.started=true
+        state.inline_requests=true
+    }
+    if !missing_version&&!modern&&!legacy_version(requested){
+        let bad=quoted(requested)
+        return rpc_error(id,-32022,"Unsupported protocol version","{\"requested\":${bad},\"supported\":${MCP_VERSIONS}}")
+    }
+    if inline_meta&&(missing_version||missing_caps){return metadata_error(id,missing_version,missing_caps)}
+    if discover{return discover_server(state,id)}
+    if method=="ping"&&!inline_meta{return rpc_result(id,"")}
+    if method=="tools/list"{
+        let tools=state.tools
+        return rpc_result(id,"\"tools\":${tools}",modern)
+    }
+    if method=="tools/call"{
+        let name=member(params,"name")
+        let args=member(params,"arguments")
+        if is_string(name)&&object_or_null(args){
+            return enqueue(mut state,id,string_arg(name),args,modern)
+        }
+    }
+    if method=="resources/list"{return rpc_result(id,"\"resources\":[]",modern)}
+    if method=="resources/templates/list"{return rpc_result(id,"\"resourceTemplates\":[]",modern)}
+    if method=="prompts/list"{return rpc_result(id,"\"prompts\":[]",modern)}
+    if method=="completion/complete"&&valid_completion(params){return rpc_result(id,"\"completion\":{\"values\":[]}",modern)}
+    rpc_error(id,-32601,method)
+}
+fn receive_frame(mut state:Mcp,bytes:[u8])->bool needs{Archive}{
+    let from:u64=if bytes.len>=3&&bytes[0]==239&&bytes[1]==187&&bytes[2]==191{3}else{0}
+    // Ignore broken syntax without echoing private data, but signal valid JSON
+    // in the wrong shape. No argument is ever interpreted as another frame.
+    let value=match try std.json.decode_value_bytes(bytes[from..bytes.len],127){
+        .Ok(v)=>move v
+        .Err(_)=>return true
+    }
+    if string_arg(member(value,"jsonrpc"))!="2.0"{return invalid_request()}
+    let name=member(value,"method")
+    if !is_string(name){
+        if present(value,"result")||numeric(member(member(value,"error"),"code")) is .Some(_){return state.started}
+        return invalid_request()
+    }
+    let method=string_arg(name)
+    let params=member(value,"params")
+    if !present(value,"id"){
+        if !state.started{return false}
+        if method=="notifications/cancelled"&&optional_text(member(params,"reason")){
+            cancel_read(mut state,rpc_id(member(params,"requestId")))
+        }
+        return true
+    }
+    let id=rpc_id(member(value,"id"))
+    if id==""{return true}
+    dispatch_request(mut state,id,method,params)
+}
+
+// Most frames are parsed directly in the input chunk. For a split frame
+// keep only its bytes up to the next newline. There is no envelope size cap.
+// Release unusually large buffers on completion and apply backpressure
+// for long outstanding ID strings as well as the number of calls.
+fn consume_line(mut state:Mcp,line:[u8])->bool needs{Archive}{
+    if line.len==0{return true}
+    if !receive_frame(mut state,line){return false}
+    while state.queue.len()>=MCP_MAX_CALLS||state.id_bytes>1048576{
+        if !finish_read(mut state,Archive.receive(2)){return false}
+    }
+    true
+}
+fn read_frames(mut state:Mcp)->bool needs{Archive}{
+    provide{std.mem.Arena}{
+        let chunk:[u8]=std.slice.new<u8>(16384,0u8)
+        let partial=std.bytes.Bytes.new()
+        loop{
+            let event=Archive.receive(1)
+            if event==0{
+                if !consume_line(mut state,partial.view_of()){return false}
+                while state.queue.len()>0{if !finish_read(mut state,Archive.receive(2)){return false}}
+                return state.started
+            }
+            if event==5{
+                let n=Archive.request(2,mut chunk)
+                if n>chunk.len{return false}
+                let start:u64=0
+                for i in 0..n{
+                    if chunk[i]!=10{continue}
+                    if partial.len()==0{
+                        if !consume_line(mut state,chunk[start..i]){return false}
+                    }else{
+                        partial.push_bytes(chunk[start..i])
+                        if !consume_line(mut state,partial.view_of()){return false}
+                        if partial.len()>65536{partial=std.bytes.Bytes.new()}else{partial.clear()}
+                    }
+                    start=i+1
+                }
+                partial.push_bytes(chunk[start..n])
+            }else if !finish_read(mut state,event){return false}
+        }
+    }
+}
+fn serve_mcp()->u8 needs{Archive}{
+    let version=quoted(archive_field(6))
+    let server="{\"name\":\"whatsapp\",\"version\":${version}}"
+    let state=Mcp{tools:tool_catalog(),server:move server,instructions:quoted(archive_field(7))}
+    if read_frames(mut state){return 0u8}
+    let _=Archive.write("")
+    1u8
+}

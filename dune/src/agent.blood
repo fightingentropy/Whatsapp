@@ -1,11 +1,12 @@
 namespace whatsapp
 
-// Headless. This loop can reach only the bounded read interface. The transport
-// retains the original clap grammar, stdio framing, schemas and SQLite reader.
+// Headless. These are the only services available before desktop startup.
+// The adapter copies raw bytes and accepts only six typed local reads.
 extern service Archive {
-    fn receive()->u64 = "desk_receive"
+    fn receive(mode:u64)->u64 = "desk_receive"
     fn request(field:u64,mut buf:[u8])->u64 = "desk_request"
-    fn answer(operation:u64,pattern:[u8],phrase:[u8]) = "desk_answer"
+    fn answer(operation:u64,name:[u8],args:[u8],pattern:[u8],phrase:[u8])->u64 = "desk_answer"
+    fn write(line:[u8])->u64 = "desk_write"
 }
 const INVALID:u64=0
 const UNKNOWN:u64=1
@@ -15,7 +16,6 @@ const MESSAGES:u64=4
 const SEARCH:u64=5
 const MESSAGE:u64=6
 const ATTACHMENT:u64=7
-const DISCOVER:u64=8
 
 struct ReadPlan { operation:u64=INVALID,pattern:str="",phrase:str="" }
 fn operation(name:str)->u64{
@@ -148,22 +148,29 @@ fn plan(name:str,arguments:str)->ReadPlan{
     if !(query is .Null){return ReadPlan{}}
     ReadPlan{operation:MESSAGES}
 }
-fn handle_query() needs{Archive}{
+fn archive_field(field:u64)->str needs{Archive}{
     provide{std.mem.Arena}{
-        let buf:[u8]=std.slice.new<u8>(16384,0u8)
-        let n=Archive.request(0,mut buf)
-        let name=if n<=buf.len{std.text.from_utf8_lossy(buf[0..n])}else{""}
-        let bytes=Archive.request(1,mut buf)
-        if bytes>buf.len{Archive.answer(INVALID,"","");return}
-        let p=plan(name,std.text.from_utf8_lossy(buf[0..bytes]))
-        Archive.answer(p.operation,p.pattern,p.phrase)
+        let small:[u8]=std.slice.new<u8>(256,0u8)
+        let n=Archive.request(field,mut small)
+        if n<=small.len{return std.text.from_utf8_lossy(small[0..n])}
+        let buf:[u8]=std.slice.new<u8>(n,0u8)
+        if Archive.request(field,mut buf)!=n{return ""}
+        std.text.from_utf8_lossy(buf)
     }
 }
+fn archive_call(name:str,args:str)->u64 needs{Archive}{
+    if args.len>16384{return Archive.answer(INVALID,"","{}","","")}
+    let p=plan(name,args)
+    Archive.answer(p.operation,name,args,p.pattern,p.phrase)
+}
 fn agent()->u8 needs{Archive}{
-    loop{
-        let event=Archive.receive()
-        if event==2{handle_query()}
-        else if event==3{Archive.answer(DISCOVER,"","")}
-        else{return event.to_u8()}
+    let mode=Archive.receive(0)
+    if mode==2{return archive_call(archive_field(0),archive_field(1)).to_u8()}
+    if mode==3{
+        let instructions=quoted(archive_field(7))
+        let tools=tool_catalog()
+        return Archive.write("{\"instructions\":${instructions},\"tools\":${tools}}").to_u8()
     }
+    if mode==4{return serve_mcp()}
+    1u8
 }

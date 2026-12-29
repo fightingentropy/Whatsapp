@@ -1,0 +1,20 @@
+[package]
+name = "whatsapp-cli"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Keep the standalone archive server with the Cargo executable, even
+# for --no-default-features OpenGL builds. The app links only the library.
+[[bin]]
+name = "whatsapp"
+path = "src/main.rs"
+# The public library owns the same rustdoc output path as this binary.
+doc = false
+
+[dependencies]
+whatsapp = { path = "..", default-features = false, features = ["standalone"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

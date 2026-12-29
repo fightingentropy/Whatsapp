@@ -40,10 +40,10 @@ static uint32_t Prepare(void){
     }
 #define BIND(name) core.name=dlsym(lib,"wa_" #name); if(!core.name)return 70
     BIND(abi);BIND(prepare);BIND(start);BIND(input);BIND(step);BIND(stop);
-    BIND(receive);BIND(request);BIND(answer);
+    BIND(receive);BIND(request);BIND(answer);BIND(write);
     BIND(index);BIND(lookup);BIND(project);
 #undef BIND
-    if(core.abi()!=(fixture?130:129))return 70;
+    if(core.abi()!=(fixture?132:131))return 70;
     ConversationLayout layout={desk_window,desk_measure,desk_evict,desk_bubble_parts,desk_bubble_width,desk_card_width,desk_edge_scroll,desk_completion,desk_media_size,
         desk_controls,desk_compose_event,desk_choice,desk_field_layout,
         desk_body_layout,desk_footer_layout,desk_reactions,desk_dialog_layout,desk_directory,desk_archive_pull,desk_meter,desk_viewer};

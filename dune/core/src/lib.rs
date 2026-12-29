@@ -95,7 +95,7 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 130 } else { 129 }
+    if cfg!(feature = "fixture") { 132 } else { 131 }
 }
 
 // Invoked before the host starts AppKit. The read-only archive agent and

@@ -12,6 +12,7 @@ const DEFAULT_LOG_FILTER: &str = "warn,whatsapp=info,whatsapp_rust=warn";
 #[derive(Debug, Parser)]
 #[command(name = "whatsapp", version, about)]
 struct Cli {
+    #[cfg(feature = "standalone")]
     #[command(subcommand)]
     command: Option<crate::agent::CliCommand>,
     /// Native rendering backend: Metal in a build with --features metal,
@@ -116,6 +117,7 @@ pub fn run() -> eframe::Result<()> {
     let cli = Cli::parse();
     // Agent reads never start a linked session, change read receipts, migrate
     // storage, touch the app log or participate in the GUI instance guard.
+    #[cfg(feature = "standalone")]
     if let Some(command) = cli.command {
         if crate::agent::run_cli(command).is_err() {
             std::process::exit(1);

@@ -6069,6 +6069,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "whatsapp-cli"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "whatsapp",
+]
+
+[[package]]
 name = "whatsapp-ios-core"
 version = "0.13.1"
 dependencies = [

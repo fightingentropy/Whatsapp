@@ -152,6 +152,8 @@ def main():
         if args.all:
             exercise = runpy.run_path(str(ROOT/"tests/archive_checks.py"))["exercise"]
             exercise(binary,home,env,home/"offline-archive/state/archive.db")
+            protocol = runpy.run_path(str(ROOT/"tests/mcp_checks.py"))["exercise"]
+            protocol(binary,home,env,home/"offline-archive/state/archive.db")
         if args.agent_only:
             return
         shots = {}

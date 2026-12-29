@@ -11,17 +11,13 @@ keywords = ["whatsapp", "chat", "egui", "messaging"]
 categories = ["gui"]
 
 [workspace]
-members = ["ios/rust"]
-default-members = ["."]
+members = ["cli", "ios/rust"]
+default-members = [".", "cli"]
 resolver = "3"
 
 [lib]
 name = "whatsapp"
 path = "src/lib.rs"
-
-[[bin]]
-name = "whatsapp"
-path = "src/main.rs"
 
 [[example]]
 name = "video_probe"
@@ -59,8 +55,8 @@ clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Local read-only agent tools over stdio; no HTTP listener or hosted service.
-rmcp = { version = "3.4.1", default-features = false, features = ["server", "transport-io"] }
-schemars = "1"
+rmcp = { version = "3.4.1", optional = true, default-features = false, features = ["server", "transport-io"] }
+schemars = { version = "1", optional = true }
 base64 = "0.22"
 log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
@@ -150,13 +146,18 @@ windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_System_
 cc = "1"
 
 [dev-dependencies]
+# The standalone schema tests also exercise library-only builds.
+rmcp = { version = "3.4.1", default-features = false, features = ["server", "transport-io"] }
+schemars = "1"
 tempfile = "3"
 # Creates small APNGs in sticker-import tests. Already included through image.
 png = "0.18"
 
 [features]
 # Metal draws the window; `--renderer open-gl` keeps OpenGL for comparison and recovery.
-default = ["metal"]
+default = ["metal", "standalone"]
+# Only the recovery harness serves MCP without the Blood frontend.
+standalone = ["dep:rmcp", "dep:schemars"]
 # Sample data, layout tests, and screenshots. Not used in release builds.
 demo = []
 # Optional compatibility fallback; macOS supplies Apple Color Emoji.

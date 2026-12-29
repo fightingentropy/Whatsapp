@@ -57,6 +57,17 @@ whether the GUI is currently connected, nor whether the phone has more history.
 Open Whatsapp and load older history/download missing attachments there as needed.
 Agent reads never change unread counts or send read receipts.
 
+## MCP transport
+
+The Mac app reads newline-delimited UTF-8 JSON on stdin. Clients can use
+`initialize` with the 2024-11-05, 2025-03-26, 2025-06-18 or 2025-11-25
+protocol. The 2026-07-28 discovery flow uses `server/discover` and supplies
+protocol version and client capabilities in `params._meta` on every request.
+Use a distinct string or signed 64-bit integer ID per outstanding request.
+Send `notifications/cancelled` with the exact ID in `params.requestId` to
+discard a pending read. The server processes one archive query at a time
+and pauses input at 32 outstanding calls. Keep each tool's arguments within 16 KiB.
+
 ## JSON command line
 
 The CLI has the same tools and argument schemas as MCP. It returns one JSON
