@@ -24,11 +24,10 @@ mod cache;
 pub mod chat_search;
 mod identities;
 mod members;
+mod paging;
 
 /// Initial and incremental message-page size.
 pub use crate::backend::PAGE;
-/// Minimum delay between phone history requests.
-const PHONE_COOLDOWN: Duration = Duration::from_secs(6);
 /// WhatsApp message-edit window.
 pub const EDIT_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// WhatsApp revoke-for-everyone window.
@@ -96,44 +95,27 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    fn merge(&mut self, incoming: Vec<Message>, older: bool) {
-        self.cached_bytes = None;
-        self.cached_busy = None;
-        if !older {
-            for message in &incoming {
-                self.invalidate_row(&message.id);
-            }
-        }
-        if older {
-            let known: HashSet<String> = self.messages.iter().map(|m| m.id.clone()).collect();
-            let mut fresh: Vec<Message> = incoming
-                .into_iter()
-                .filter(|message| !known.contains(&message.id))
-                .collect();
-            fresh.append(&mut self.messages);
-            self.messages = fresh;
-        } else {
-            for message in incoming {
-                match self.messages.iter_mut().find(|m| m.id == message.id) {
-                    Some(existing) => *existing = message,
-                    None => self.messages.push(message),
-                }
-            }
-        }
-        self.messages.sort_by_key(|message| message.timestamp);
-    }
-
     pub fn message_mut(&mut self, id: &str) -> Option<&mut Message> {
-        self.invalidate_row(id);
-        self.messages.iter_mut().find(|message| message.id == id)
+        let index = self.invalidate_row(id);
+        self.messages.get_mut(index)
     }
 
-    fn invalidate_row(&mut self, id: &str) {
+    fn invalidate_row(&mut self, id: &str) -> usize {
         self.cached_bytes = None;
         self.cached_busy = None;
+        let index = self
+            .messages
+            .iter()
+            .position(|m| m.id == id)
+            .unwrap_or(self.messages.len());
+        self.invalidate_layout(id, index);
+        index
+    }
+
+    fn invalidate_layout(&mut self, id: &str, index: usize) {
         self.row_heights.invalidate(id);
         // A changed sender/date also changes the next row's grouping.
-        if let Some(index) = self.messages.iter().position(|message| message.id == id) {
+        if index < self.messages.len() {
             let dependent =
                 crate::history::measure(3, 0, self.messages.len(), index as u64, 0, 0., 0.);
             if let Some(next) = self.messages.get(dependent as usize) {
@@ -1129,112 +1111,7 @@ impl App {
                     complete,
                     requested,
                 } => {
-                    if !requested && self.chat_search.chat.as_ref() == Some(&chat) {
-                        self.chat_search.refresh();
-                    }
-                    // Every row is already durable in SQLite. Do not recreate
-                    // an evicted/unopened history for a background update.
-                    let Some(conversation) =
-                        self.conversations.get_mut(&chat).filter(|conversation| {
-                            conversation.requested
-                                || self.open_chat.as_deref() == Some(chat.as_str())
-                        })
-                    else {
-                        continue;
-                    };
-                    let was_empty = conversation.messages.is_empty();
-                    if older && !messages.is_empty() {
-                        conversation.phone_delivered = true;
-                    }
-                    let replaced = requested
-                        && !older
-                        && std::mem::take(&mut conversation.replace_on_first_page);
-                    if replaced {
-                        // The composer's reply or edit target stays loaded.
-                        let open = self.open_chat.as_deref() == Some(chat.as_str());
-                        let targets = [&self.reply_to, &self.editing];
-                        conversation.drop_rows_before(
-                            messages.first().map(|m| m.timestamp),
-                            |message| {
-                                open && targets.iter().any(|t| t.as_deref() == Some(&message.id))
-                            },
-                        );
-                    }
-                    let page_start = messages.first().map(|m| (m.timestamp, m.id.clone()));
-                    if replaced {
-                        // A kept row older than the page starts a gap fill.
-                        conversation.fill_gap_to = conversation
-                            .messages
-                            .first()
-                            .filter(|kept| {
-                                page_start
-                                    .as_ref()
-                                    .is_some_and(|start| kept.timestamp < start.0)
-                            })
-                            .map(|kept| kept.id.clone());
-                    }
-                    let loaded = conversation.messages.len();
-                    conversation.merge(messages, older);
-                    let grew = conversation.messages.len() > loaded;
-                    if requested && !older {
-                        conversation.loading_initial = false;
-                        conversation.complete = complete;
-                    } else if older {
-                        conversation.loading_older = false;
-                        conversation.complete = complete;
-                    } else if was_empty {
-                        conversation.complete = complete;
-                    }
-                    // Load the archive rows between a kept row and the page that
-                    // replaced the window. Each chunk adjoins the loaded rows and
-                    // must add some, so this ends at the kept row.
-                    if (replaced || (older && requested))
-                        && let Some(target) = conversation.fill_gap_to.clone()
-                    {
-                        let reached = conversation
-                            .message(&target)
-                            .zip(page_start.as_ref())
-                            .is_none_or(|(kept, start)| kept.timestamp >= start.0);
-                        if reached || !(replaced || grew) {
-                            conversation.fill_gap_to = None;
-                        } else if let Some(before) = page_start.clone() {
-                            conversation.loading_older = true;
-                            self.backend.send(Command::LoadUntil {
-                                chat: chat.clone(),
-                                id: target,
-                                before,
-                            });
-                        }
-                    }
-                    // Request phone history when sync created a chat without messages.
-                    let bare = !older && complete && conversation.messages.is_empty();
-                    if self.open_chat.as_deref() == Some(chat.as_str()) {
-                        if !older && (self.at_bottom || was_empty) {
-                            self.scroll_to_bottom = true;
-                        }
-                        if bare {
-                            self.fetch_older(&chat);
-                        }
-                        // After the first page, load toward a pending search anchor.
-                        // A target further back than one chunk arrives over
-                        // several contiguous chunks; each must add rows, so the
-                        // chain ends at the target or the archive's start.
-                        if (!older || (requested && grew))
-                            && let Some(anchor) = self.scroll_anchor.clone()
-                            && let Some(conversation) = self.conversations.get_mut(&chat)
-                            && conversation.message(&anchor).is_none()
-                            && !(older && conversation.complete)
-                            && !conversation.loading_older
-                            && let Some(oldest) = conversation.messages.first()
-                        {
-                            conversation.loading_older = true;
-                            self.backend.send(Command::LoadUntil {
-                                chat,
-                                id: anchor,
-                                before: (oldest.timestamp, oldest.id.clone()),
-                            });
-                        }
-                    }
+                    self.receive_page(chat, messages, older, complete, requested);
                 }
                 Event::WindowAround { .. } | Event::NewerMessages { .. } => {} // Only requested by the iPhone window.
                 Event::ChatLoadFailed {
@@ -1243,13 +1120,7 @@ impl App {
                     error,
                 } => {
                     if let Some(conversation) = self.conversations.get_mut(&chat) {
-                        if initial {
-                            conversation.loading_initial = false;
-                            conversation.requested = false;
-                        } else {
-                            conversation.loading_older = false;
-                            conversation.fill_gap_to = None;
-                        }
+                        conversation.page_failed(initial);
                     }
                     self.toast_error(error);
                 }
@@ -1420,18 +1291,10 @@ impl App {
                 }
                 Event::SyncProgress(percent) => self.sync_percent = Some(percent),
                 Event::OlderFetched { chat, more } => {
-                    let conversation = self.conversations.entry(chat).or_default();
-                    conversation.fetching_phone = false;
-                    conversation.phone_exhausted = !more;
-                    conversation.phone_answered = Some(Instant::now());
-                    if conversation.phone_delivered {
-                        conversation.phone_misses = 0;
-                    } else {
-                        conversation.phone_misses = (conversation.phone_misses + 1).min(7);
-                    }
-                    conversation.phone_delivered = false;
-                    // Page the archive again after phone history arrives.
-                    conversation.complete = false;
+                    self.conversations
+                        .entry(chat)
+                        .or_default()
+                        .phone_answered(more);
                 }
                 Event::ReceiptsPrivacy { disabled } => self.account_receipts_off = disabled,
                 Event::ContactReady { id, name } => {
@@ -1555,11 +1418,8 @@ impl App {
         match self.chats.iter_mut().find(|known| known.id == chat.id) {
             Some(existing) => {
                 // History sync found earlier messages on the phone after all.
-                if existing.started_here
-                    && !chat.started_here
-                    && let Some(conversation) = self.conversations.get_mut(&chat.id)
-                {
-                    conversation.phone_exhausted = false;
+                if let Some(conversation) = self.conversations.get_mut(&chat.id) {
+                    conversation.sync_history(existing.started_here, chat.started_here);
                 }
                 *existing = chat;
             }
@@ -1592,95 +1452,6 @@ impl App {
                 media.state = MediaState::Failed(error);
             }
         }
-    }
-
-    fn ensure_loaded(&mut self, chat: &str) {
-        self.conversations_dirty = true;
-        let conversation = self.conversations.entry(chat.to_owned()).or_default();
-        conversation.last_viewed = Some(Instant::now());
-        // The next view can add layout allocations even without message edits.
-        conversation.cached_bytes = None;
-        if !conversation.requested {
-            conversation.requested = true;
-            conversation.loading_initial = true;
-            self.backend.send(Command::LoadChat {
-                chat: chat.to_owned(),
-                before: None,
-            });
-        }
-    }
-
-    pub fn load_older(&mut self, chat: &str) {
-        let Some(conversation) = self.conversations.get_mut(chat) else {
-            return;
-        };
-        if conversation.loading_older {
-            return;
-        }
-        if conversation.messages.is_empty() {
-            if conversation.complete {
-                // The first try may have been offline or in the cooldown.
-                self.fetch_older(chat);
-            } else if conversation.requested && !conversation.loading_initial {
-                // Phone history may have been archived since the empty page.
-                conversation.loading_initial = true;
-                self.backend.send(Command::LoadChat {
-                    chat: chat.to_owned(),
-                    before: None,
-                });
-            }
-            return;
-        }
-        let Some(oldest) = conversation.messages.first() else {
-            return;
-        };
-        if conversation.complete {
-            self.fetch_older(chat);
-            return;
-        }
-        conversation.loading_older = true;
-        let before = (oldest.timestamp, oldest.id.clone());
-        self.scroll_anchor = Some(oldest.id.clone());
-        self.backend.send(Command::LoadChat {
-            chat: chat.to_owned(),
-            before: Some(before),
-        });
-    }
-
-    /// Requests older phone history when available and outside the cooldown.
-    pub fn fetch_older(&mut self, chat: &str) {
-        let started_here = self.chat(chat).is_some_and(|known| known.started_here);
-        let Some(conversation) = self.conversations.get_mut(chat) else {
-            return;
-        };
-        if conversation.fetching_phone || conversation.phone_exhausted {
-            return;
-        }
-        // Neither the archive nor history sync had this chat before it was
-        // started here, so the phone has nothing older. It does not answer
-        // such a request; asking would show a loading banner until timeout.
-        if started_here {
-            conversation.phone_exhausted = true;
-            return;
-        }
-        // Back off after empty responses. Only a connected phone can answer.
-        if !matches!(self.link, LinkStatus::Connected) {
-            return;
-        }
-        let cooldown =
-            (PHONE_COOLDOWN * 2u32.pow(conversation.phone_misses)).min(Duration::from_secs(600));
-        if conversation
-            .phone_answered
-            .is_some_and(|answered| answered.elapsed() < cooldown)
-        {
-            return;
-        }
-        conversation.fetching_phone = true;
-        self.scroll_anchor = conversation
-            .messages
-            .first()
-            .map(|oldest| oldest.id.clone());
-        self.backend.send(Command::FetchOlder(chat.to_owned()));
     }
 
     fn mark_read(&mut self, chat: &str) {
@@ -1736,13 +1507,7 @@ impl App {
         self.at_bottom = true;
         self.focus_composer = true;
         self.ensure_loaded(&id);
-        if self
-            .conversations
-            .get(&id)
-            .is_some_and(|conversation| conversation.complete && conversation.messages.is_empty())
-        {
-            self.fetch_older(&id);
-        }
+        self.retry_empty(&id);
         if self.chat(&id).is_some_and(|chat| chat.unread > 0) {
             self.mark_read(&id);
         }
@@ -2134,20 +1899,7 @@ impl App {
                 // Keep the search result, not the chat end, in view.
                 self.scroll_to_bottom = false;
                 self.at_bottom = false;
-                self.scroll_anchor = Some(message.clone());
-                let conversation = self.conversations.entry(chat.clone()).or_default();
-                if conversation.message(&message).is_none()
-                    && !conversation.loading_older
-                    && let Some(oldest) = conversation.messages.first()
-                {
-                    // Load older archive pages toward the search result.
-                    conversation.loading_older = true;
-                    self.backend.send(Command::LoadUntil {
-                        chat,
-                        id: message,
-                        before: (oldest.timestamp, oldest.id.clone()),
-                    });
-                }
+                self.load_toward(chat, message);
             }
             Action::CloseChat => self.close_open_chat(),
             Action::SendText {
@@ -2748,20 +2500,7 @@ impl App {
                 let Some(chat) = self.open_chat.clone() else {
                     return;
                 };
-                let conversation = self.conversations.entry(chat.clone()).or_default();
-                if conversation.message(&id).is_none()
-                    && !conversation.loading_older
-                    && let Some(oldest) = conversation.messages.first()
-                {
-                    // Load older archive pages toward the target.
-                    conversation.loading_older = true;
-                    self.backend.send(Command::LoadUntil {
-                        chat,
-                        id: id.clone(),
-                        before: (oldest.timestamp, oldest.id.clone()),
-                    });
-                }
-                self.scroll_anchor = Some(id);
+                self.load_toward(chat, id);
             }
             Action::Search(text) => {
                 self.search = text;

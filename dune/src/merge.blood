@@ -1,0 +1,106 @@
+namespace whatsapp
+
+// Produce only the swaps needed to realize the selected rows on the
+// host's two vectors. The finalized prefix never moves again. An ordered
+// append (the common case) requires no swaps or position tables.
+fn page_moves(order:Vec<u64>,mut slots:[u64],mut out:[u64])->u64{
+    let start=0u64
+    while start<order.len()&&order[start]==start{start+=1}
+    if start==order.len(){return 0}
+    let moves=0u64
+    provide{std.mem.Arena}{
+        let at=std.slice.new<u64>(slots.len-start,0u64)
+        for i in start..slots.len{at[i-start]=i;slots[i]=i}
+        for i in start..order.len(){
+            let from=slots[order[i]]
+            if from==i{continue}
+            if from<i||from>=slots.len{return NONE}
+            out[3+2*moves]=i
+            out[4+2*moves]=from
+            moves+=1
+            slots[at[i-start]]=from
+            at[from-start]=at[i-start]
+        }
+    }
+    moves
+}
+
+// Each row is (local ID token, signed timestamp biased to u64 order,
+// busy / pinned / gap / jump flags). No body, media, chat ID or message
+// ID leaves the model. The header holds gap source, settlement flags and
+// final length, followed by pairs of positions in the two input vectors.
+@export("desk_merge")
+pub fn merge_history(mode:u32,old:u64,rows:[u64],mut out:[u64])->u64{
+    let n=rows.len/3
+    if rows.len%3!=0||mode>6||(mode&3)==3||old>n||out.len<2*n+3{return NONE}
+    let older=(mode&3)==1
+    let replace=(mode&3)==2
+    let moves=0u64
+    provide{std.mem.Arena}{
+        let slots=std.slice.new<u64>(n,NONE)
+        let order:Vec<u64> = []
+        order.reserve(n)
+        let kept=0u64
+        let gap=NONE
+        let missing=(mode&4)!=0
+        out[0]=NONE
+        for i in 0..n{
+            let token=rows[3*i]
+            if token>=n{return NONE}
+            let flags=rows[3*i+2]
+            // A previously removed gap target can return in this page.
+            if !replace&&(flags&4)!=0{gap=token}
+            if i>=old{continue}
+            let before=old==n||rows[3*i+1]<rows[3*old+1]
+            if replace{
+                if before&&(flags&3)==0{continue}
+                if kept==0&&before&&old<n{out[0]=i;gap=token}
+            }
+            if slots[token]==NONE{slots[token]=kept}
+            kept+=1
+            if !older{order.push(i)}
+        }
+        if older{
+            // An older chunk precedes existing rows on equal timestamps.
+            // Ignore IDs already loaded, not repeats within the chunk.
+            for i in old..n{
+                if slots[rows[3*i]]==NONE{order.push(i)}
+            }
+            for i in 0..old{order.push(i)}
+        }else{
+            // Newer observations replace the first matching slot in place.
+            for i in old..n{
+                let token=rows[3*i]
+                let slot=slots[token]
+                if slot==NONE{slots[token]=order.len();order.push(i)}
+                else{order[slot]=i}
+            }
+        }
+        // Most live updates are already ordered. Only pay for stable
+        // sorting on overlaps, delayed deliveries or corrected timestamps.
+        for i in 1..order.len(){
+            if rows[3*order[i]+1]<rows[3*order[i-1]+1]{
+                order.sort_by_key(|index:u64|->u64{rows[3*index+1]})
+                break
+            }
+        }
+        let facts=0u64
+        if replace{facts=facts|256}
+        if old==0{facts=facts|512}
+        if order.len()>kept{facts=facts|1024}
+        if order.len()!=0{facts=facts|8192}
+        for i in 0..order.len(){
+            let src=order[i]
+            if gap!=NONE&&rows[3*src]==gap{
+                if old<n&&rows[3*src+1]<rows[3*old+1]{facts=facts|2048}
+                gap=NONE
+            }
+            if (rows[3*src+2]&8)!=0{missing=false}
+        }
+        if missing{facts=facts|4096}
+        out[1]=facts
+        out[2]=order.len()
+        moves=page_moves(order,mut slots,mut out)
+    }
+    moves
+}

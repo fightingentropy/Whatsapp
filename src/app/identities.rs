@@ -65,12 +65,7 @@ impl App {
         // Reload from the committed union. Keep visible/pending rows until it
         // arrives, but never reuse an alias's exhausted local page boundary.
         if let Some(conversation) = self.conversations.get_mut(&into) {
-            conversation.complete = false;
-            conversation.requested = false;
-            conversation.loading_initial = false;
-            conversation.phone_exhausted = false;
-            conversation.replace_on_first_page = true;
-            conversation.fill_gap_to = None;
+            conversation.replace_history();
         }
         if self.chat_search.chat.as_deref() == Some(from.as_str()) {
             self.chat_search.chat = Some(into.clone());

@@ -22,6 +22,8 @@ extern float desk_card_width(float,float);
 extern float desk_edge_scroll(float,float,float,float);
 extern uint64_t desk_suggestions(uint32_t,const uint8_t *,size_t,const uint64_t *,size_t,const uint8_t *,size_t,const uint64_t *,size_t,uint64_t *,size_t);
 extern uint64_t desk_draft(const uint8_t *,size_t,const uint8_t *,size_t,const uint64_t *,size_t,uint8_t *,size_t,uint64_t *,size_t);
+extern uint32_t desk_page(uint32_t,uint32_t,uint64_t,uint64_t *,size_t);
+extern uint64_t desk_merge(uint32_t,uint64_t,const uint64_t *,size_t,uint64_t *,size_t);
 extern uint32_t desk_completion(const uint8_t *,size_t,uint64_t,uint32_t,uint64_t *,size_t);
 extern uint64_t desk_media_size(float,float,float,float,uint32_t,float *,size_t);
 extern uint64_t desk_markup(const uint32_t *,size_t,const uint32_t *,size_t,uint32_t *,size_t);
@@ -59,6 +61,8 @@ typedef struct {
     uint32_t (*selection)(uint32_t,const float *,size_t,float *,size_t);
     uint64_t (*suggestions)(uint32_t,const uint8_t *,size_t,const uint64_t *,size_t,const uint8_t *,size_t,const uint64_t *,size_t,uint64_t *,size_t);
     uint64_t (*draft)(const uint8_t *,size_t,const uint8_t *,size_t,const uint64_t *,size_t,uint8_t *,size_t,uint64_t *,size_t);
+    uint32_t (*page)(uint32_t,uint32_t,uint64_t,uint64_t *,size_t);
+    uint64_t (*merge)(uint32_t,uint64_t,const uint64_t *,size_t,uint64_t *,size_t);
     ConversationLayout layout;
 } WAEngine;
 typedef struct {

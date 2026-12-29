@@ -327,6 +327,8 @@ links and mentions, constrains selection drags, restores copied emoji and
 reconstructs quotes and message headers in both Metal and OpenGL windows.
 It schedules row layout using measured heights, preserves the reading position
 as history arrives, and decides which inactive chats can release memory.
+Blood also merges incoming and archived pages, follows jumps to earlier
+messages, and schedules retries after failed loads or empty phone responses.
 The shared Rust library paints egui controls, shapes glyphs, caches selection
 geometry and retains the multiline input widget, media controls, archive, agent
 transport, device linking and messaging engine. Use `--renderer open-gl` for

@@ -38,8 +38,7 @@ impl App {
             conversation.row_heights = Default::default();
             conversation.cached_bytes = None;
             conversation.cached_busy = None;
-            conversation.requested = false;
-            conversation.complete = false;
+            conversation.evict_history();
             // Keep phone_exhausted, cooldown and empty-response backoff. Clearing
             // those would ask the phone again just because RAM was reclaimed.
             evicted.push((id, messages));
@@ -138,7 +137,7 @@ fn eviction_order<'a>(
 }
 
 /// Whether a message has a send or download in progress.
-fn message_busy(message: &Message) -> bool {
+pub(super) fn message_busy(message: &Message) -> bool {
     message.status.in_flight()
         || message
             .content
@@ -151,24 +150,6 @@ impl Conversation {
         *self
             .cached_busy
             .get_or_insert_with(|| self.messages.iter().any(message_busy))
-    }
-
-    /// Drops loaded rows older than `cutoff` (all of them without one), except
-    /// busy rows and those `keep` names, so a fresh first page cannot join a
-    /// window across a gap.
-    pub(super) fn drop_rows_before(
-        &mut self,
-        cutoff: Option<i64>,
-        keep: impl Fn(&Message) -> bool,
-    ) {
-        self.messages.retain(|message| {
-            cutoff.is_some_and(|cutoff| message.timestamp >= cutoff)
-                || message_busy(message)
-                || keep(message)
-        });
-        self.row_heights.clear();
-        self.cached_bytes = None;
-        self.cached_busy = None;
     }
 
     fn estimated_bytes(&mut self) -> usize {

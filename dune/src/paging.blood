@@ -1,0 +1,124 @@
+namespace whatsapp
+
+// Each change runs synchronously, independent of chat, database or account.
+// Store flags separately so a failed page cannot clear an unrelated request.
+// p = archive complete, loading older, requested, loading initial,
+//     fetching phone, exhausted, delivered, replace, gap, consecutive misses.
+// Responses use flags for open, older, requested, complete and at bottom.
+const PG_FIRST:u32=1
+const PG_PREVIOUS:u32=2
+const PG_TRY_PHONE:u32=4
+const PG_FETCH:u32=8
+const PG_JUMP:u32=16
+const PG_GAP:u32=32
+const PG_FOLLOW:u32=64
+const PG_ACCEPT:u32=128
+const PG_REPLACE:u32=256
+const PG_REFRESH:u32=512
+
+// An update can refresh the search even if its chat is no longer resident.
+// Never re-create a closed, evicted window for already archived messages.
+fn admit_page(f:u32,mut p:[u64])->u32{
+    let older=(f&2)!=0
+    let requested=(f&4)!=0
+    let actions=0u32
+    if !requested&&(f&32)!=0{actions=PG_REFRESH}
+    if (f&64)==0||((f&1)==0&&p[2]==0){return actions}
+    if older&&(f&128)!=0{p[6]=1}
+    if requested&&!older&&p[7]!=0{
+        p[7]=0
+        actions=actions|PG_REPLACE
+    }
+    actions|PG_ACCEPT
+}
+
+// Only a first-page response completes its query. A live row can arrive
+// before that query and must not consume its pending replacement or gap.
+fn settle_page(f:u32,mut p:[u64])->u32{
+    let older=(f&2)!=0
+    let requested=(f&4)!=0
+    let complete=(f&8)!=0
+    let replaced=(f&256)!=0
+    let was_empty=(f&512)!=0
+    let grew=(f&1024)!=0
+    let gap_before=(f&2048)!=0
+    let missing=(f&4096)!=0
+    let any_rows=(f&8192)!=0
+    if older{p[1]=0}else if requested{p[3]=0}
+    if older||requested||was_empty{p[0]=if complete{1u64}else{0u64}}
+    let actions=0u32
+    // Seek from this chunk's boundary to the row preserved for a reply,
+    // edit or active transfer. A chunk with no progress ends the chain.
+    if p[8]!=0&&(replaced||(older&&requested)){
+        if gap_before&&(replaced||grew){
+            p[1]=1
+            actions=PG_GAP
+        }else{p[8]=0}
+    }
+    if (f&1)==0{return actions}
+    if !older{
+        if (f&16)!=0||was_empty{actions=actions|PG_FOLLOW}
+        if complete&&!any_rows{actions=actions|PG_TRY_PHONE}
+    }
+    // A gap owns the next request. A missing search or quote anchor then
+    // advances only along a contiguous, still-growing archive window.
+    if (!older||(requested&&grew&&p[0]==0))&&missing&&any_rows&&p[1]==0{
+        p[1]=1
+        actions=actions|PG_JUMP
+    }
+    actions
+}
+
+@export("desk_page")
+pub fn page_step(op:u32,f:u32,elapsed:u64,mut p:[u64])->u32{
+    if p.len!=10{return 0}
+    if op==0{ // visit
+        if p[2]!=0{return 0}
+        p[2]=1
+        p[3]=1
+        return PG_FIRST
+    }
+    if op==1{ // scroll to older messages
+        if p[1]!=0{return 0}
+        if p[0]!=0{return PG_TRY_PHONE}
+        if (f&1)!=0{p[1]=1;return PG_PREVIOUS}
+        if p[2]!=0&&p[3]==0{p[3]=1;return PG_FIRST}
+        return 0
+    }
+    if op==2{ // phone eligibility
+        if p[4]!=0||p[5]!=0{return 0}
+        // A chat started here has no earlier phone history and won't get
+        // a reply. A later sync can lift this restriction (op 11).
+        if (f&1)!=0{p[5]=1;return 0}
+        if (f&2)==0{return 0}
+        let cooldown=6u64
+        for i in 0..std.num.min(7u64,p[9]){cooldown*=2}
+        if elapsed<std.num.min(600u64,cooldown){return 0}
+        p[4]=1
+        return PG_FETCH
+    }
+    if op==3{ // explicit search or quote jump, missing in a nonempty chat
+        if f==3&&p[1]==0{p[1]=1;return PG_JUMP}
+        return 0
+    }
+    if op==4{return admit_page(f,mut p)}
+    if op==5{return settle_page(f,mut p)}
+    if op==6{ // failure, retryable on the next request
+        if f!=0{p[3]=0;p[2]=0}else{p[1]=0;p[8]=0}
+    }
+    if op==7{ // phone answered, check the local archive again
+        p[4]=0
+        p[5]=if f!=0{0u64}else{1u64}
+        p[9]=if p[6]!=0{0u64}else{std.num.min(7u64,p[9]+1)}
+        p[6]=0
+        p[0]=0
+    }
+    if op==8||op==9{ // alias merge or evicted archive window
+        p[0]=0
+        p[2]=0
+        if op==8{p[3]=0;p[5]=0;p[7]=1;p[8]=0}
+    }
+    if op==10&&p[0]!=0&&f==0{return PG_TRY_PHONE}
+    if op==11&&f==1{p[5]=0}
+    0
+}

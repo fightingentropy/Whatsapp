@@ -42,6 +42,8 @@ pub struct Engine {
     pub selection: Selection,
     pub suggestions: Suggestions,
     pub draft: Draft,
+    pub page: extern "C" fn(u32, u32, u64, *mut u64, usize) -> u32,
+    pub merge: extern "C" fn(u32, u64, *const u64, usize, *mut u64, usize) -> u64,
     pub layout: crate::ui::conversation::host::ConversationLayout,
 }
 static TEXT: OnceLock<Engine> = OnceLock::new();
