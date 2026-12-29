@@ -93,7 +93,7 @@ impl Session {
             "header":header,"find":find,"hints":app.settings.show_shortcut_hints,
             "empty":app.chats.is_empty(),"syncing":app.syncing,"updating":app.update.is_some(),"notices":!app.toasts.is_empty(),"side":self.sidebar&&linked,"settings":settings,
             "guide":guide(app),"enterSends":app.settings.enter_sends,"version":env!("CARGO_PKG_VERSION"),
-            "blocked":self.blocked,"search":app.search,"archived":app.show_archived,
+            "blocked":self.blocked,"dropFlags":events::drop_flags(app,self.blocked),"search":app.search,"archived":app.show_archived,
             "dark":app.palette.dark,"zoom":app.settings.zoom,"width":app.settings.sidebar_width,
             "connected":app.is_connected(),"status":status,
             "keep":app.hides_to_tray(),"id":app.open_chat,
@@ -127,6 +127,7 @@ impl Session {
         self.dirty = true;
         let action = match op {
             "open" => Action::OpenChat(id),
+            "navigate" if app.is_linked() && app.chat(&id).is_some() => Action::OpenChat(id),
             "hit" => Action::OpenMessage {
                 chat: id,
                 message: value.into(),
@@ -196,6 +197,7 @@ impl Session {
                 },
             ),
             "read" => Action::MarkRead(id),
+            "findInbox" => Action::FocusSearch,
             "chatFind" => Action::OpenChatSearch,
             "closeChat" => Action::CloseChat,
             "closeFind" => Action::CloseChatSearch,

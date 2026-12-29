@@ -81,6 +81,10 @@ static NSString *Plain(id text){return [text isKindOfClass:NSAttributedString.cl
     if(self.hasMarkedText){[self interpretKeyEvents:@[e]];return;}
     NSString *key=KeyName(e);
     NSUInteger flags=Flags(e).unsignedIntegerValue;
+    if(flags==2 && (e.keyCode==125||e.keyCode==126) && [Host.inbox[@"linked"] boolValue] && ![Host.inbox[@"blocked"] boolValue]){
+        Post(@{@"kind":@"navigate",@"down":@(e.keyCode==125)});
+        return;
+    }
     if(flags&8){
         if([key isEqual:@"C"]){[self copy:nil];return;}
         if([key isEqual:@"X"]){[self cut:nil];return;}
@@ -111,10 +115,14 @@ static NSString *Plain(id text){return [text isKindOfClass:NSAttributedString.cl
     return [self.window convertRectToScreen:[self convertRect:r toView:nil]];
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender{
-    return !fixture&&[sender.draggingPasteboard canReadObjectForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}]?NSDragOperationCopy:NSDragOperationNone;
+    BOOL allowed=!fixture&&[Host.inbox[@"linked"] boolValue]&&![Host.inbox[@"blocked"] boolValue]&&[sender.draggingPasteboard canReadObjectForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+    if(allowed)Post(@{@"kind":@"dropHover",@"inside":@YES});
+    return allowed?NSDragOperationCopy:NSDragOperationNone;
 }
+- (void)draggingExited:(id<NSDraggingInfo>)sender{Post(@{@"kind":@"dropHover",@"inside":@NO});}
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender{
-    if(fixture)return NO;
+    [self draggingExited:sender];
+    if(fixture||![Host.inbox[@"linked"] boolValue]||[Host.inbox[@"blocked"] boolValue])return NO;
     NSArray *items=[sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
     NSMutableArray *paths=[NSMutableArray array];
     for(NSURL *url in items)if(url.isFileURL&&url.path.length)[paths addObject:url.path];

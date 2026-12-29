@@ -73,7 +73,10 @@ fn sync_page(mut s:State) needs{Host,ui.WindowHost}{
     s.page.empty=yes("empty")
     s.page.hints=yes("hints")
     presence(mut s.page)
+    let was_hit=s.page.find.selected
     sync_find(mut s.page.find)
+    if s.page.find.id==""{s.rail_focus=false;s.show_hit=NONE}
+    if s.page.find.selected!=was_hit&&s.page.find.selected>0{s.show_hit=s.page.find.selected-1}
     let portrait=text("header.avatar")
     if portrait!=s.page.portrait{
         s.page.portrait=move portrait
@@ -108,7 +111,8 @@ fn conversation(s:State,mut v:ui.View<Msg>,c:Colors){
             v.spacer("gap",.Fill,.Fixed(14.0))
             label(mut v,"title","Whatsapp",24.0,c.ink,true)
             v.spacer("after",.Fill,.Fixed(10.0))
-            label(mut v,"body",if page.empty{"Your chats appear here as they load."}else{"Select a chat to start reading."},14.0,c.muted)
+            if s.dragging{label(mut v,"drop",drop_warning(s.drop_flags),14.0,c.danger)}
+            else{label(mut v,"body",if page.empty{"Your chats appear here as they load."}else{"Select a chat to start reading."},14.0,c.muted)}
             if page.hints{
                 v.spacer("hints",.Fill,.Fixed(16.0))
                 v.row("actions",ui.Box{w:.Hug,gap:10.0}){mut v=>
@@ -132,7 +136,11 @@ fn conversation(s:State,mut v:ui.View<Msg>,c:Colors){
                 }else{v.image("photo",ui.Size{w:40.0,h:40.0},page.photo)}
                 v.col("titles",ui.Box{gap:2.0}){mut v=>
                     line(mut v,"title",page.title,15.5,c.ink,true)
-                    if page.subtitle!=""{line(mut v,"subtitle",page.subtitle,12.5,if page.active{c.good}else{c.muted})}
+                    if s.dragging{
+                        let warning=drop_warning(s.drop_flags)
+                        if warning==""{line(mut v,"drop","Drop files to attach",12.5,c.good)}
+                        else{line(mut v,"drop",warning,12.5,c.danger)}
+                    }else if page.subtitle!=""{line(mut v,"subtitle",page.subtitle,12.5,if page.active{c.good}else{c.muted})}
                 }
             }
             click(mut v,"Chat info",.Action("info"))

@@ -107,3 +107,62 @@ pub fn verify(layout: ConversationLayout, dir: &std::path::Path) {
     assert!(app.composer.ends_with("\ncontinued"));
     app.shutdown();
 }
+
+// Exercise the same Dune policy and path gate as a desktop drop, without
+// opening a pasteboard, attaching a worker or submitting the composer.
+pub fn verify_drops(policy: extern "C" fn(u32, *mut u8, usize) -> u64, dir: &std::path::Path) {
+    use super::events::dropped_files;
+    use whatsapp::app::Pending;
+    let dirs = AppDirs::under(&dir.join("drops"));
+    dirs.ensure().expect("isolated drop directory");
+    let (mut app, _events) = App::headless(dirs, Settings::default());
+    whatsapp::demo::populate(&mut app);
+    let ctx = Context::default();
+    app.attach(&ctx);
+    let paths = (0..40)
+        .map(|ix| {
+            let file = dir.join(format!("test drop {ix} 😊.txt"));
+            std::fs::write(&file, "test").unwrap();
+            file
+        })
+        .collect::<Vec<_>>();
+    let mut files = serde_json::json!(paths);
+    let input = files.as_array_mut().unwrap();
+    input.push(serde_json::json!(dir));
+    input.push(serde_json::json!("relative-path"));
+    input.push(serde_json::json!(dir.join("missing")));
+    app.composer = "draft".into();
+    let chat = app.open_chat.take().unwrap();
+    dropped_files(&mut app, policy, true, &files);
+    assert!(app.toasts.is_empty() && app.actions.is_empty());
+    dropped_files(&mut app, policy, false, &files);
+    assert_eq!(app.toasts.pop().unwrap().message, "Open a chat first");
+    app.open_chat = Some(chat.clone());
+    app.editing = Some("ada-link".into());
+    dropped_files(&mut app, policy, false, &files);
+    assert_eq!(
+        app.toasts.pop().unwrap().message,
+        "Finish editing before adding attachments"
+    );
+    assert_eq!(app.editing.take().as_deref(), Some("ada-link"));
+    app.chat_mut(&chat).unwrap().read_only = true;
+    dropped_files(&mut app, policy, false, &files);
+    assert_eq!(
+        app.toasts.pop().unwrap().message,
+        "Only admins can send messages"
+    );
+    assert!(app.actions.is_empty() && app.pending.is_empty());
+    assert_eq!(app.composer, "draft");
+    app.chat_mut(&chat).unwrap().read_only = false;
+    app.reply_to = Some("ada-link".into());
+    dropped_files(&mut app, policy, false, &files);
+    assert!(matches!(&app.actions[..],[Action::SendFiles(batch)] if batch == &paths));
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.reply_to.is_none());
+    assert_eq!(app.composer, "draft");
+    assert_eq!(app.pending.len(), paths.len());
+    for (item, path) in app.pending.iter().zip(&paths) {
+        assert!(matches!(item, Pending::File(file) if file == path));
+    }
+    app.shutdown();
+}

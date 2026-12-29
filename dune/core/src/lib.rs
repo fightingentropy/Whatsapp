@@ -93,7 +93,7 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 112 } else { 111 }
+    if cfg!(feature = "fixture") { 114 } else { 113 }
 }
 
 // Invoked before the host starts AppKit. The read-only archive agent and
@@ -169,6 +169,13 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
         whatsapp::demo::apply_flags(&mut app, page.as_deref());
         match page.as_deref() {
             Some("shortcuts,dune-enter") => app.settings.enter_sends = false,
+            Some("chat-search,dune-keys") => {
+                // Repeat a known local hit to exercise scrolling without
+                // loading more history or triggering an archive lookup.
+                let sample = app.chat_search.hits.first().unwrap().clone();
+                app.chat_search.hits = vec![sample; 24];
+            }
+            Some("dune-drops") => replay::verify_drops(hooks.drop_policy, &dir),
             Some("dune-controls") => {
                 replay::verify(hooks.layout, &dir);
                 app.actions.push(Action::Reply("ada-link".into()));

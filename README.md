@@ -150,6 +150,8 @@ See [PERFORMANCE.md](PERFORMANCE.md) for measurements, remaining costs and valid
   picture, drop files, or use the file picker. Copied files attach the original
   document, not Finder's icon preview; filenames do not become captions.
   Each ⌘V or Edit > Paste adds the copied attachment once.
+  Dropping files stages the full batch of regular files in order. The window
+  warns if you need to open a chat, finish editing or have permission to post.
   Animated GIF files, and GIFs copied with a browser's Copy Image, are sent as
   looping GIFs. Browsers copy only a GIF's first frame. When that frame comes
   with the address of an HTTPS `.gif` or `.webp` original, sending fetches the
@@ -277,11 +279,13 @@ See [PERFORMANCE.md](PERFORMANCE.md) for measurements, remaining costs and valid
 - **Copy text.** Select part of a message or copy across messages in
   WhatsApp's `[time, date] Name:` format. Contact names and numbers are also
   selectable.
-- **Keyboard shortcuts.** `⌘K` searches, `Alt+↑/↓` switches chats and
-  keeps the active chat visible in the list, and `Esc` cancels the current action.
+- **Keyboard shortcuts.** `⌘K` focuses inbox search. `Option+↑/↓` switches
+  chats in the displayed order, follows the active filter across pages and
+  scrolls the selected chat into view. In chat search, Enter and Shift+Enter
+  step forward and backward through matches. Escape cancels the current action.
   The keyboard button next to the microphone/send button (or `⌘/`) opens controls,
   formatting help and shortcuts, including your current Enter-key setting.
-  Close this sheet with **Done** or Escape to return to your draft.
+  Choose **Done**, press Escape or click outside the sheet to return to your draft.
 - **Local storage.** Messages are stored in one SQLite file and attachments
   in the cache directory. Unlinking deletes both and removes this device from
   your phone.

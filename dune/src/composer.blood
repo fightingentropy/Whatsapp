@@ -111,3 +111,23 @@ pub fn field_layout(width:f32,line:f32,previous:f32,gap:f32,mut out:[f32])->u64{
     out[3]=cap
     4u64
 }
+
+// A file drop never sends. Stage all valid paths through the existing app
+// action. A warning leaves the draft, quoted message and edit untouched.
+// 0 ignores blocked surfaces, 1 stages, other lengths carry a warning.
+fn drop_warning(flags:u32)->str{
+    if (flags&2)==0{"Open a chat first"}
+    else if (flags&4)!=0{"Finish editing before adding attachments"}
+    else if (flags&8)!=0{"Only admins can send messages"}
+    else{""}
+}
+@export("desk_drop_policy")
+pub fn drop_policy(flags:u32,mut out:[u8])->u64{
+    if (flags&1)!=0{return 0}
+    let note=drop_warning(flags)
+    if note==""{return 1}
+    let bytes:[u8]=note
+    if out.len<bytes.len{return 0}
+    for i in 0..bytes.len{out[i]=bytes[i]}
+    bytes.len
+}

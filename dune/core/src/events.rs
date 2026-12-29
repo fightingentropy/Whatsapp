@@ -68,6 +68,11 @@ impl Session {
                 let Some(key) = Key::from_name(key) else {
                     return;
                 };
+                // Escape can clear the inbox or close the search rail from
+                // the child editor. Refresh that projection on this frame.
+                if k == "key" && key == Key::Escape {
+                    self.dirty = true;
+                }
                 Event::Key {
                     key,
                     physical_key: None,
@@ -86,23 +91,14 @@ impl Session {
             }),
             "commit" => Event::Ime(ImeEvent::Commit(value.to_owned())),
             "drop" if !cfg!(feature = "fixture") => {
-                let files: Vec<_> = v["files"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .take(32)
-                    .filter_map(V::as_str)
-                    .map(std::path::PathBuf::from)
-                    .filter(|p| p.is_absolute() && p.is_file())
-                    .collect();
                 self.app.dropping = false;
-                if !files.is_empty()
-                    && self.app.open_chat.is_some()
-                    && self.app.editing.is_none()
-                    && !self.blocked
-                {
-                    self.app.actions.push(Action::SendFiles(files));
-                }
+                dropped_files(
+                    &mut self.app,
+                    self.hooks.drop_policy,
+                    self.blocked,
+                    &v["files"],
+                );
+                self.dirty = true;
                 return;
             }
             _ => {
@@ -115,4 +111,46 @@ impl Session {
         }
         self.pending.events.push(event);
     }
+}
+
+/// Only the production AppKit drag handler can supply paths. The policy
+/// callback gets state flags, never the paths or their file contents.
+pub(super) fn dropped_files(
+    app: &mut App,
+    policy: extern "C" fn(u32, *mut u8, usize) -> u64,
+    blocked: bool,
+    files: &V,
+) {
+    let flags = drop_flags(app, blocked);
+    let mut notice = [0u8; 128];
+    let result = policy(flags, notice.as_mut_ptr(), notice.len()) as usize;
+    match result {
+        0 => return,
+        1 if !blocked && app.open_chat.is_some() && app.editing.is_none() => {}
+        n if n > 1 && n <= notice.len() => {
+            if let Ok(text) = std::str::from_utf8(&notice[..n]) {
+                app.toast_error(text);
+            }
+            return;
+        }
+        _ => return,
+    }
+    let paths = files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(V::as_str)
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_file())
+        .collect::<Vec<_>>();
+    if !paths.is_empty() {
+        app.actions.push(Action::SendFiles(paths));
+    }
+}
+
+pub(super) fn drop_flags(app: &App, blocked: bool) -> u32 {
+    u32::from(blocked || !app.is_linked())
+        | (u32::from(app.open_chat.is_some()) << 1)
+        | (u32::from(app.editing.is_some()) << 2)
+        | (u32::from(app.current_chat().is_some_and(|c| c.read_only)) << 3)
 }

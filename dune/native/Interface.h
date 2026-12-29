@@ -28,6 +28,16 @@ uint64_t desk_cmd(const uint8_t *o,uintptr_t no,const uint8_t *k,uintptr_t nk,co
         if([op isEqual:@"field"]){[Host.window makeFirstResponder:Host.metal];return 0;}
         NSString *key=Decode(k,nk);
         if([op isEqual:@"tip"]){ShowPreview(Decode(v,nv));return 0;}
+        if([op isEqual:@"navigate"]){
+            if(key.length&&[Host.inbox[@"linked"] boolValue]&&![Host.inbox[@"blocked"] boolValue]){
+                [Host.window makeFirstResponder:Host.pane];
+                Command(op,key,@"",0);
+                // Consume before the next repeat so the next projection sees
+                // the selected model ID even for a batch of key presses.
+                Step();
+            }
+            return 0;
+        }
         if([op isEqual:@"menu"]){Menu(key);return 0;}
         if([op isEqual:@"open"]||[op isEqual:@"contact"]||[op isEqual:@"hit"]||[op isEqual:@"settings"]||[op isEqual:@"new"]||[op isEqual:@"chats"]||[op isEqual:@"chatFind"]||[op isEqual:@"compose"]){
             [Host.window makeFirstResponder:Host.pane];
@@ -97,8 +107,8 @@ uint64_t desk_avatar(uint64_t ix,uint8_t *out,uintptr_t cap){
 
 // The catalog and window share the main thread. No pointer escapes a call.
 // A scan sends two integer words per chat, even for the largest histories.
-uint64_t desk_index(uint64_t *words,uintptr_t count){
-    return core.index(words,count);
+uint64_t desk_index(uint64_t *words,uintptr_t count,uint32_t navigate){
+    return core.index(words,count,navigate);
 }
 uint64_t desk_lookup(uint64_t field,uint64_t i,uint8_t *out,uintptr_t cap){
     return core.lookup(field,i,out,cap);

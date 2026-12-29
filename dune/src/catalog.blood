@@ -7,6 +7,7 @@ const UNREAD:u64=2
 const GROUP:u64=4
 const PINNED:u64=8
 const OWN_CHAT:u64=16
+const ACTIVE_CHAT:u64=32
 const PAGE_SIZE:u64=100
 const PEOPLE_SIZE:u64=15
 
@@ -45,13 +46,26 @@ fn contacts(meta:[u64],needle:str,mut buf:[u8])->Vec<Person> needs{Host}{
     }
     move people
 }
-fn project(mut s:State) needs{Host}{
+// Navigation uses the very same stable projection as the visible page.
+// Option+arrows cycle chats only. Supplementary contact and message hits
+// have their own search cursor. A jump from a different page starts at the
+// appropriate visible end, while stepping off a page crosses its boundary.
+fn target_index(count:u64,active:u64,offset:u64,down:bool)->u64{
+    if count==0{return NONE}
+    let start=if offset<count{offset}else{0u64}
+    let end=std.num.min(count,start+PAGE_SIZE)
+    if active==NONE{return start}
+    if active<start||active>=end{return if down{start}else{end-1}}
+    if down{return if active+1==count{0u64}else{active+1}}
+    if active==0{count-1}else{active-1}
+}
+fn project(mut s:State,navigate:u32=0)->bool needs{Host}{
     provide{std.mem.Arena}{
         let small:[u64]=std.slice.new<u64>(0,0u64)
-        let words=Host.index(mut small)
-        if words<3{return}
+        let words=Host.index(mut small,navigate)
+        if words<3{return false}
         let meta:[u64]=std.slice.new<u64>(words,0u64)
-        if Host.index(mut meta)!=words{return}
+        if Host.index(mut meta,navigate)!=words{return false}
         let buf:[u8]=std.slice.new<u8>(2048,0u8)
         let needle=lookup(0,0,mut buf)
         let own=needle!=""&&(std.text.contains("me",needle)||std.text.contains(lookup(1,0,mut buf),needle))
@@ -68,6 +82,30 @@ fn project(mut s:State) needs{Host}{
         // Stable passes keep incoming order on ties, newest pinned chats first.
         chats.sort_by_key(|i:u64|->u64{NONE-meta[4+2*i]})
         chats.sort_by_key(|i:u64|->u64{PINNED-(meta[3+2*i]&PINNED)})
+        let active=NONE
+        if navigate!=0||!s.side{
+            for i in 0..chats.len(){
+                if (meta[3+2*chats[i]]&ACTIVE_CHAT)!=0{active=i;break}
+            }
+        }
+        // A hidden sidebar has no rendered page. Follow the open chat
+        // there, then restore its page and scroll position on reopening.
+        if !s.side&&active!=NONE{
+            s.offset=(active/PAGE_SIZE)*PAGE_SIZE
+            s.cursor=active-s.offset
+            s.show_entry=s.cursor
+        }
+        if navigate!=0{
+            let selected=target_index(chats.len(),active,s.offset,navigate==1)
+            if selected==NONE{return false}
+            let id=lookup(8,chats[selected],mut buf)
+            if id==""{return false}
+            s.offset=(selected/PAGE_SIZE)*PAGE_SIZE
+            s.cursor=selected-s.offset
+            s.show_entry=s.cursor
+            act("navigate",id)
+            return true
+        }
         let people=contacts(meta,needle,mut buf)
         if chats.is_empty(){s.offset=0}
         else if s.offset>=chats.len(){s.offset=((chats.len()-1)/PAGE_SIZE)*PAGE_SIZE}
@@ -86,6 +124,7 @@ fn project(mut s:State) needs{Host}{
         for i in 0..extra{request[5+size+i]=people[i].index}
         Host.project(request)
     }
+    true
 }
 fn preview(i:u64,mut buf:[u8])->str needs{Host}{
     if field("kind",i,mut buf)=="contact"{return "Start a conversation"}

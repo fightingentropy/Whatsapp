@@ -82,6 +82,8 @@ fn preferences(s:State,mut v:ui.View<Msg>,c:Colors){
             icon(mut v,"lens","magnifyingglass",14.0,c.muted)
             let st=v.style(ui.Style{bg:.Some(rgb(c.base)),color:.Some(rgb(c.ink)),font:ui.Font.sized(14.0,ui.FACE_REGULAR)})
             v.field("query","Search settings",p.query,ui.FieldSpec{h:.Fixed(32.0),style:st},|move q| .SettingsQuery(move q))
+            chat_keys(mut v,true)
+            v.on_key(.Escape,ui.Mods{},.ExitSettings)
             if p.query!=""{icon(mut v,"clear","xmark.circle.fill",14.0,c.muted);click(mut v,"Clear",.SettingsQuery(""))}
         }
         v.spacer("padding",.Fill,.Fixed(6.0))

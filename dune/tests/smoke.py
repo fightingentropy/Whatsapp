@@ -23,7 +23,9 @@ SCENES = ("chat", "chat,light", "settings", "settings-search", "empty", "dune-fl
           "image-preview", "photos", "long", "many-chats", "dune-archive", "many-chats,dune-pages", "dune-markup",
           "chat-search,dune-calendar","settings,dune-settings","dune-pull",
           "dune-controls","dune-edit","dune-read-only","typing","emoji-complete",
-          "compose-emoji","picker","recording","staged","settings,dune-guide","shortcuts,dune-enter")
+          "compose-emoji","picker","recording","staged","settings,dune-guide","shortcuts,dune-enter",
+          "dune-drops","dune-keys","many-chats,dune-keys","settings-search,dune-keys",
+          "chat-search,dune-keys","about,dune-backdrop","shortcuts,dune-backdrop")
 
 def store(home):
     folder = home / "offline-archive" / "state"

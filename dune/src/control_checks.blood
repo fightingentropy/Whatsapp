@@ -1,0 +1,194 @@
+namespace whatsapp
+
+// Replay through Dune's input router. AppKit, the pasteboard, live profiles
+// and transport are never involved in this detached screenshot path.
+fn control_scene(scene:str)->bool{
+    scene=="many-chats,dune-keys"||scene=="settings-search,dune-keys"||
+    scene=="dune-keys"||scene=="dune-drops"||scene=="chat-search,dune-keys"||
+    scene=="about,dune-backdrop"||scene=="shortcuts,dune-backdrop"
+}
+fn replay_control(mut w:ui.Scene<Msg>,mut s:State,move msg:Msg) needs{Host,ui.WindowHost}{
+    ui.dispatch_with(mut w,mut s,move msg,draw,|mut a,move b,move c|on(mut a,move b,move c))
+}
+fn replay_event(mut w:ui.Scene<Msg>,mut s:State,move e:ui.Input) needs{Host,ui.WindowHost}{
+    w.input_with(mut s,e,draw,|mut a,move b,move c|on(mut a,move b,move c))
+}
+fn in_view(w:ui.Scene<Msg>,list:ui.Id,id:ui.Id)->bool{
+    let .Some(view)=w.rect_of(list) else{return false}
+    let .Some(row)=w.rect_of(id) else{return false}
+    row.y>=view.y-0.5&&row.y+row.h<=view.y+view.h+0.5
+}
+fn control_check(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State,stage:u64)->u8 needs{Host,ui.WindowHost}{
+    let frame=layout_frame(mut w,mut sh,mut s)
+    let _=sh.present_offscreen(mut w,frame,false)
+    let cmd=ui.Mods{cmd:true}
+    let opt=ui.Mods{opt:true}
+    let root=ui.key("workspace")
+    let inbox=root.child("inbox").child("search").child("query")
+    if s.scene=="dune-drops"{
+        if stage==0{
+            if s.drop_flags!=2||drop_warning(s.drop_flags)!=""{return 97u8}
+            s.dragging=true
+            w.invalidate()
+        }else{
+            let title=root.child("chat").child("bar").child("info").child("titles").child("drop")
+            if w.rect_of(title) is .None{return 98u8}
+            return 0u8
+        }
+    }else if s.scene=="many-chats,dune-keys"{
+        let list=chat_list(s)
+        if stage==0{
+            if target_index(0,NONE,0,true)!=NONE||target_index(101,100,100,true)!=0||
+               target_index(101,0,0,false)!=100||target_index(101,NONE,100,true)!=100{return 60u8}
+            replay_control(mut w,mut s,.Filter("groups"))
+        }else if stage==1{
+            if s.rows.len()!=100||s.more<4000{return 61u8}
+            replay_control(mut w,mut s,.Select(99))
+        }else if stage==2{
+            if s.id!=s.rows[99].id{return 62u8}
+            replay_event(mut w,mut s,.Key{key:.Down,mods:opt})
+        }else if stage==3{
+            if s.offset!=100||s.filter!="groups"||s.cursor!=0||s.id!=s.rows[0].id{return 63u8}
+            replay_event(mut w,mut s,.Key{key:.Up,mods:opt})
+        }else if stage==4{
+            if s.offset!=0||s.cursor!=99||s.id!=s.rows[99].id{return 64u8}
+            if w.scroll_of(list)<=0.0||!in_view(w,list,list.child("entry").index(99)){return 65u8}
+            replay_event(mut w,mut s,.Key{key:.Char{ch:107u32},mods:cmd})
+        }else if stage==5{
+            if w.focused()!=inbox{return 66u8}
+            replay_event(mut w,mut s,.Commit{text:"Project group 000"})
+        }else if stage==6{
+            if s.query!="Project group 000"||s.rows.len()<20||s.filter!=""{return 67u8}
+            for i in 0..18{replay_event(mut w,mut s,.Key{key:.Down})}
+        }else if stage==7{
+            if s.cursor!=18||!in_view(w,list,list.child("entry").index(18)){return 68u8}
+            replay_event(mut w,mut s,.Key{key:.Enter})
+        }else if stage==8{
+            if s.id!=s.rows[18].id{return 69u8}
+            replay_event(mut w,mut s,.Key{key:.Down,mods:opt})
+        }else if stage==9{
+            if s.query==""||s.id!=s.rows[19].id{return 70u8}
+            replay_control(mut w,mut s,.Search(""))
+        }else if stage==10{
+            replay_control(mut w,mut s,.Action("next"))
+        }else if stage==11{
+            if s.offset!=100||s.rows.len()!=100{return 99u8}
+            replay_control(mut w,mut s,.Select(78))
+        }else if stage==12{
+            replay_control(mut w,mut s,.Action("sidebar"))
+        }else if stage==13{
+            if s.side{return 100u8}
+            replay_event(mut w,mut s,.Key{key:.Down,mods:opt})
+        }else if stage==14{
+            replay_control(mut w,mut s,.Action("sidebar"))
+        }else{
+            if !s.side||s.offset!=100||s.rows.len()!=100||s.id!=s.rows[79].id{return 101u8}
+            if !in_view(w,list,list.child("entry").index(79)){return 102u8}
+            return 0u8
+        }
+    }else if s.scene=="dune-keys"{
+        if stage==0{
+            replay_event(mut w,mut s,.Key{key:.Char{ch:107u32},mods:cmd})
+        }else if stage==1{
+            if w.focused()!=inbox{return 71u8}
+            replay_event(mut w,mut s,.Commit{text:"Berlin"})
+        }else if stage==2{
+            if s.query!="Berlin"||s.rows.len()<2{return 72u8}
+            replay_event(mut w,mut s,.Key{key:.Down})
+        }else if stage==3{
+            if s.cursor!=1{return 73u8}
+            replay_event(mut w,mut s,.Key{key:.Up})
+        }else if stage==4{
+            if s.cursor!=0{return 74u8}
+            replay_event(mut w,mut s,.Key{key:.Escape})
+        }else if stage==5{
+            if s.query!=""||s.confirmed_query!=""||w.focused()==inbox{return 75u8}
+            replay_control(mut w,mut s,.Action("folder"))
+        }else if stage==6{
+            if !s.archived||s.rows.len()!=1{return 76u8}
+            replay_event(mut w,mut s,.Key{key:.Down,mods:opt})
+        }else if stage==7{
+            if !s.archived||s.id!=s.rows[0].id{return 77u8}
+            replay_control(mut w,mut s,.Search("Berlin"))
+        }else if stage==8{
+            if s.query!="Berlin"||s.confirmed_query!="Berlin"{return 95u8}
+            // Escape from the child editor clears its model-side query.
+            act("key","Escape")
+            act("up","Escape")
+        }else if stage==9{
+            if s.query!=""||s.confirmed_query!=""{return 96u8}
+            replay_control(mut w,mut s,.Find)
+        }else if stage==10{
+            replay_event(mut w,mut s,.Commit{text:"no-matching-name-479015"})
+        }else if stage==11{
+            if !s.rows.is_empty(){return 103u8}
+            replay_event(mut w,mut s,.Key{key:.Down,mods:opt})
+        }else if stage==12{
+            if w.focused()!=inbox{return 104u8}
+            replay_event(mut w,mut s,.Key{key:.Escape})
+        }else{
+            if s.query!=""{return 105u8}
+            return 0u8
+        }
+    }else if s.scene=="settings-search,dune-keys"{
+        let field=root.child("settings").child("search").child("query")
+        if stage==0{
+            if !s.settings||s.prefs.query==""{return 78u8}
+            replay_event(mut w,mut s,.Key{key:.Char{ch:102u32},mods:cmd})
+        }else if stage==1{
+            if w.focused()!=field{return 79u8}
+            replay_event(mut w,mut s,.Key{key:.Escape})
+        }else if stage==2{
+            if !s.settings||s.prefs.query!=""||w.focused()!=field{return 80u8}
+            replay_event(mut w,mut s,.Key{key:.Escape})
+        }else if stage==3{
+            if s.settings{return 81u8}
+            replay_control(mut w,mut s,.Action("settings"))
+        }else if stage==4{
+            replay_event(mut w,mut s,.Key{key:.Char{ch:107u32},mods:cmd})
+        }else{
+            if s.settings||w.focused()!=inbox{return 82u8}
+            return 0u8
+        }
+    }else if s.scene=="chat-search,dune-keys"{
+        let list=root.child("find").child("matches")
+        let field=root.child("find").child("input").child("text")
+        if stage==0{
+            if s.page.find.hits.len()!=24{return 83u8}
+            replay_event(mut w,mut s,.Key{key:.Char{ch:102u32},mods:cmd})
+        }else if stage==1{
+            if w.focused()!=field{return 84u8}
+            replay_event(mut w,mut s,.Key{key:.Enter,mods:ui.Mods{shift:true}})
+        }else if stage==2{
+            if s.page.find.selected!=24{return 85u8}
+            if w.scroll_of(list)<=0.0||!in_view(w,list,list.child("result").index(23)){return 86u8}
+            replay_event(mut w,mut s,.Key{key:.Down})
+        }else if stage==3{
+            if s.page.find.selected!=1||!in_view(w,list,list.child("result").index(0)){return 87u8}
+            replay_control(mut w,mut s,.Calendar)
+        }else if stage==4{
+            if !s.page.find.calendar{return 88u8}
+            replay_event(mut w,mut s,.Key{key:.Escape})
+        }else if stage==5{
+            if s.page.find.calendar||s.page.find.id==""{return 89u8}
+            replay_event(mut w,mut s,.Key{key:.Escape})
+        }else{
+            if s.page.find.id!=""||s.rail_focus{return 90u8}
+            return 0u8
+        }
+    }else{
+        if stage==0{
+            if s.guide.page==""{return 91u8}
+            let .Some(view)=w.rect_of(ui.key("guide").child("body").child("left")) else{return 92u8}
+            if view.w<1.0{return 93u8}
+            let x=view.x+view.w*0.5
+            let y=view.y+view.h*0.5
+            replay_event(mut w,mut s,.Down{x:x,y:y})
+            replay_event(mut w,mut s,.Up{x:x,y:y})
+        }else{
+            if s.guide.page!=""||s.blocked{return 94u8}
+            return 0u8
+        }
+    }
+    1u8
+}

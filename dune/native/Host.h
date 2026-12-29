@@ -29,6 +29,7 @@ extern uint64_t desk_field_layout(float,float,float,float,float *,size_t);
 extern uint64_t desk_body_layout(float,float,float,float,float,float *,size_t);
 extern uint64_t desk_footer_layout(float,float,uint32_t,float *,size_t);
 extern uint64_t desk_reactions(const uint64_t *,size_t,uint64_t *,size_t);
+extern uint64_t desk_drop_policy(uint32_t,uint8_t *,size_t);
 extern uint32_t desk_history(float,float,float,uint32_t);
 typedef struct {
     uint32_t (*row)(float,float,float,float,uint32_t);
@@ -57,6 +58,7 @@ typedef struct {
     void (*mesh)(uint64_t,float,float,float,float,const uint8_t *,size_t,const uint32_t *,size_t);
     void (*end)(void);
     ConversationLayout layout;
+    uint64_t (*drop_policy)(uint32_t,uint8_t *,size_t);
 } WAHooks;
 static struct {
     uint32_t (*abi)(void);
@@ -65,7 +67,7 @@ static struct {
     uint64_t (*receive)(void);
     size_t (*request)(uint64_t,uint8_t *,size_t);
     void (*answer)(uint64_t,const uint8_t *,size_t,const uint8_t *,size_t);
-    size_t (*index)(uint64_t *,size_t);
+    size_t (*index)(uint64_t *,size_t,uint32_t);
     size_t (*lookup)(uint64_t,uint64_t,uint8_t *,size_t);
     void (*project)(const uint64_t *,size_t);
     void (*input)(const uint8_t *,size_t);
@@ -74,7 +76,7 @@ static struct {
 } core;
 
 @class WAPane;
-@interface WAHost : NSObject<NSWindowDelegate>
+@interface WAHost : NSObject<NSWindowDelegate,NSDraggingDestination>
 @property NSWindow *window;
 @property (strong) id<NSWindowDelegate> previous;
 @property NSView *metal;

@@ -14,6 +14,11 @@ fn title(s:State,mut v:ui.View<Msg>,c:Colors){
         icon(mut v,"lens","magnifyingglass",14.0,c.muted)
         let st=v.style(ui.Style{bg:.Some(rgb(c.surface)),color:.Some(rgb(c.ink)),font:ui.Font.sized(14.0,ui.FACE_REGULAR)})
         v.field("query","Search",s.query,ui.FieldSpec{h:.Fixed(31.0),style:st},|move q| .Search(move q))
+        chat_keys(mut v,true)
+        v.on_key(.Up,ui.Mods{},.InboxMove(false))
+        v.on_key(.Down,ui.Mods{},.InboxMove(true))
+        v.on_key(.Enter,ui.Mods{},.Select(s.cursor))
+        v.on_key(.Escape,ui.Mods{},.ExitInbox)
         if s.query!=""{icon(mut v,"clear","xmark.circle.fill",14.0,c.muted);click(mut v,"Clear search",.Search(""))}
         else{label(mut v,"hint","⌘K",12.0,c.dim)}
     }

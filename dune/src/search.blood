@@ -91,6 +91,13 @@ fn find_panel(s:State,mut v:ui.View<Msg>,c:Colors){
             icon(mut v,"lens","magnifyingglass",14.0,c.muted)
             let st=v.style(ui.Style{bg:.Some(rgb(c.surface)),color:.Some(rgb(c.ink)),font:ui.Font.sized(14.0,ui.FACE_REGULAR)})
             v.field("text","Search messages",p.query,ui.FieldSpec{h:.Fixed(31.0),style:st},|move q| .Query(move q))
+            chat_keys(mut v,true)
+            v.on_key(.Up,ui.Mods{},.FindStep(false))
+            v.on_key(.Down,ui.Mods{},.FindStep(true))
+            v.on_key(.Enter,ui.Mods{},.FindStep(true))
+            v.on_key(.Enter,ui.Mods{shift:true},.FindStep(false))
+            if p.calendar{v.on_key(.Escape,ui.Mods{},.Calendar)}
+            else{v.on_key(.Escape,ui.Mods{},.Action("closeFind"))}
             if p.query!=""{icon(mut v,"clear","xmark.circle.fill",14.0,c.muted);click(mut v,"Clear",.Query(""))}
         }
         v.row("date",ui.Box{h:.Fixed(30.0),align:.Center,gap:5.0}){mut v=>

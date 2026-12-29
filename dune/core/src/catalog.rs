@@ -7,11 +7,11 @@ use whatsapp::model::phone_of;
 /// # Safety
 /// When nonempty, the output is a unique host allocation of 'len' u64 words.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn wa_index(words: *mut u64, len: usize) -> usize {
+pub unsafe extern "C" fn wa_index(words: *mut u64, len: usize, navigate: u32) -> usize {
     let mut needed = 0;
     borrowed(|s| {
         let app = &s.app;
-        let live = s.sidebar && app.is_linked();
+        let live = (s.sidebar || navigate != 0) && app.is_linked();
         let n = if live { app.chats.len() } else { 0 };
         let m = if live && !app.search.trim().is_empty() {
             app.contacts.len()
@@ -30,7 +30,8 @@ pub unsafe extern "C" fn wa_index(words: *mut u64, len: usize) -> usize {
                 | (u64::from(c.unread > 0) << 1)
                 | (u64::from(c.is_group()) << 2)
                 | (u64::from(c.pinned) << 3)
-                | (u64::from(app.me.as_ref() == Some(&c.id)) << 4);
+                | (u64::from(app.me.as_ref() == Some(&c.id)) << 4)
+                | (u64::from(app.open_chat.as_ref() == Some(&c.id)) << 5);
             // Preserve the signed Unix timestamp ordering in an unsigned key.
             out[4 + i * 2] = (c.last_activity as u64) ^ (1 << 63);
         }
@@ -70,10 +71,16 @@ pub unsafe extern "C" fn wa_lookup(field: u64, i: usize, dst: *mut u8, len: usiz
             5 => contact().and_then(|c| c.display_name()),
             6 => contact().and_then(|c| phone_of(&c.id)),
             7 => contact().map(|c| c.id.as_str()),
+            8 => chat().map(|c| c.id.as_str()),
             _ => None,
         };
         let Some(raw) = raw else { return };
-        let folded = raw.to_lowercase();
+        // Navigation needs an exact identifier, never a normalized search key.
+        let folded = if field == 8 {
+            raw.to_owned()
+        } else {
+            raw.to_lowercase()
+        };
         needed = folded.len();
         if !dst.is_null() && needed != 0 && needed <= len {
             // SAFETY: source is owned by this stack frame, no overlap with the host.

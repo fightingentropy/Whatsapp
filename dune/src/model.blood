@@ -4,7 +4,7 @@ extern service Host {
     fn cmd(op:[u8],key:[u8],value:[u8],index:u64) -> u64 = "desk_cmd"
     fn text(name:[u8],i:u64,mut out:[u8]) -> u64 = "desk_text"
     fn val(name:[u8],i:u64) -> u64 = "desk_val"
-    fn index(mut words:[u64]) -> u64 = "desk_index"
+    fn index(mut words:[u64],navigate:u32) -> u64 = "desk_index"
     fn lookup(field:u64,i:u64,mut out:[u8]) -> u64 = "desk_lookup"
     fn surface(mode:u64,header:u64,rail:u64) = "desk_surface"
     fn project(words:[u64]) = "desk_project"
@@ -42,15 +42,17 @@ struct State {
     guide:Guide=Guide{},page:Conversation=Conversation{},prefs:Preferences=Preferences{},viewport:f32=1180.0
     dark:bool=true,linked:bool=false,connected:bool=false,settings:bool=false,side:bool=true,blocked:bool=false
     width:f32=320.0,archived:bool=false,archives:u64=0,more:u64=0,previous:bool=false
-    query:str="",offset:u64=0,cursor:u64=0,filter:str="",status:str="Starting",ready:bool=false
+    query:str="",confirmed_query:str="",offset:u64=0,cursor:u64=0,filter:str="",status:str="Starting",ready:bool=false
     rail_focus:bool=false,pending_find:bool=false,
+    show_entry:u64=NONE,show_hit:u64=NONE,dragging:bool=false,drop_flags:u32=1u32,
     hover_id:str="",hover_no:u64=0,pull:f32=0.0,reveal:bool=false,wheel:u64=0,
     host:u64=0,shot:str="",scene:str="",delay:u64=0
 }
 enum Msg {
     Hover(str), Preview(str,u64), Pull(f32,bool),
     Pref(str,str), Panel(str), SettingsQuery(str), FindSettings,
-    Tick, Query(str), Choose(str), Calendar, Month(bool), Day(u64), Rail(f32), FocusSearch, Search(str), Select(u64), Action(str), Menu(str), Filter(str), Resize(f32), Find, Move(bool), Escape
+    Navigate(bool), InboxMove(bool), ExitInbox, FindStep(bool), ExitSettings,
+    Receive, Tick, Query(str), Choose(str), Calendar, Month(bool), Day(u64), Rail(f32), FocusSearch, Search(str), Select(u64), Action(str), Menu(str), Filter(str), Resize(f32), Find, Move(bool), Escape
 }
 
 fn inbox(mut s:State) needs {Host,ui.WindowHost}{
@@ -84,8 +86,20 @@ fn inbox(mut s:State) needs {Host,ui.WindowHost}{
         act("tip")
     }
     s.rows=move next
+    // Composer Escape can also clear the inbox query. Accept model-side
+    // edits without replacing a newer keystroke awaiting acknowledgement.
+    let confirmed=text("search")
+    if s.query==s.confirmed_query&&s.query!=confirmed{
+        s.query=confirmed.clone()
+        s.offset=0
+        s.cursor=0
+        s.show_entry=0
+    }
+    s.confirmed_query=move confirmed
     s.side=yes("side")
     s.blocked=yes("blocked")
+    s.drop_flags=number("dropFlags").to_u32()
+    if (s.drop_flags&1)!=0{s.dragging=false}
     s.width=call("size").to_f32()
     s.id=text("id")
     s.status=text("status")
@@ -103,7 +117,7 @@ fn inbox(mut s:State) needs {Host,ui.WindowHost}{
     if dark!=s.dark{s.dark=dark;let _=ui.WindowHost.set_theme(s.host,if dark{0u64}else{1u64})}
 }
 fn receive(mut s:State,mut cmds:ui.Cmds<Msg>) needs {Host,ui.WindowHost}{
-    if call("catalog")!=0{project(mut s)}
+    if call("catalog")!=0{let _=project(mut s)}
     while call("poll")!=0{
         let kind=text("kind")
         if kind=="inbox"{
@@ -120,6 +134,8 @@ fn receive(mut s:State,mut cmds:ui.Cmds<Msg>) needs {Host,ui.WindowHost}{
                 if sender!=""{act("tip","","${sender}: ${full}")}else{act("tip","",full)}
             }
         }
+        else if kind=="dropHover"{s.dragging=yes("inside")&&(s.drop_flags&1)==0}
+        else if kind=="navigate"{cmds.send(.Navigate(yes("down")))}
         else if kind=="findPreferences"{cmds.send(.FindSettings)}
         else if kind=="size"{s.viewport=call("viewport").to_f32();s.width=number("width").to_f32();s.page.rail=number("rail").to_f32()}
         else if kind=="find"{cmds.send(.Find)}

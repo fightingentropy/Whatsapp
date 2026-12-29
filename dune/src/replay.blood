@@ -6,10 +6,22 @@ fn capture(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->u8 needs{Host,ui.W
     let start=call("clock")
     let steps=0u64
     let stage=0u64
+    let controls=control_scene(s.scene)
+    let verified=false
     loop{
         act("service")
-        let cmds=ui.Cmds.new<Msg>()
-        receive(mut s,mut cmds)
+        if controls{
+            replay_control(mut w,mut s,.Receive)
+            if s.ready&&!verified{
+                let status=control_check(mut w,mut sh,mut s,stage)
+                if status>1{return status}
+                if status==1{stage+=1;continue}
+                verified=true
+            }
+        }else{
+            let cmds=ui.Cmds.new<Msg>()
+            receive(mut s,mut cmds)
+        }
         if s.ready&&(s.scene=="shortcuts"||s.scene=="shortcuts,dune-enter"){
             if s.guide.page!="shortcuts"||s.page.mode!=2||s.guide.rows.len()!=26{return 47u8}
             if s.scene=="shortcuts,dune-enter"&&s.guide.enter{return 54u8}
@@ -188,7 +200,7 @@ fn capture(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->u8 needs{Host,ui.W
         if elapsed>35000{return 1u8}
     }
     w.invalidate()
-    let frame=w.step_host_with(s,mut sh,draw)
+    let frame=layout_frame(mut w,mut sh,mut s)
     let _=sh.flush_offscreen(w.slab.v.decl.bytes.view_of(),frame,false)
     if !sh.screenshot(s.shot)||call("capture")==0{return 1u8}
     0u8

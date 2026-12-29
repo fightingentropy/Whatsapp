@@ -1,0 +1,64 @@
+namespace whatsapp
+
+fn chat_keys(mut v:ui.View<Msg>,field:bool){
+    let opt=ui.Mods{opt:true}
+    if field{
+        v.on_key(.Down,opt,.Navigate(true))
+        v.on_key(.Up,opt,.Navigate(false))
+    }else{
+        v.key(.Down,opt,.Navigate(true))
+        v.key(.Up,opt,.Navigate(false))
+    }
+}
+fn chat_list(s:State)->ui.Id{
+    ui.key("workspace").child("inbox").child(if s.archived{"archived"}else{"list"})
+}
+// Use actual laid-out heights. Section labels and page controls can appear
+// between the first row and the cursor. Do not take over normal wheel input.
+fn reveal_row(mut w:ui.Scene<Msg>,list:ui.Id,id:ui.Id)->bool{
+    let .Some(view)=w.rect_of(list) else{return false}
+    let .Some(row)=w.rect_of(id) else{return false}
+    let delta=if row.y<view.y{row.y-view.y}else{std.num.max(0.0,row.y+row.h-view.y-view.h)}
+    if std.f32.abs(delta)<0.5{return false}
+    let .Some(range)=w.scroll_range(view.x+view.w*0.5,view.y+view.h*0.5) else{return false}
+    w.eph.scroll_by(list,delta,range.most,w.now_ns)
+}
+fn layout_frame(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->ui.engine.FrameKind needs{ui.WindowHost}{
+    if s.show_entry==NONE&&s.show_hit==NONE{return w.step_host_with(s,mut sh,draw)}
+    let kind=w.step_host_with_deferred(s,mut sh,draw)
+    let moved=false
+    if s.show_entry!=NONE{
+        let list=chat_list(s)
+        moved=reveal_row(mut w,list,list.child("entry").index(s.show_entry))
+        s.show_entry=NONE
+    }
+    if s.show_hit!=NONE{
+        let list=ui.key("workspace").child("find").child("matches")
+        if reveal_row(mut w,list,list.child("result").index(s.show_hit)){moved=true}
+        s.show_hit=NONE
+    }
+    if moved{
+        w.invalidate()
+        return w.step_host_with(s,mut sh,draw)
+    }
+    if !(kind is .Idle){sh.encode(w,kind)}
+    kind
+}
+// Keep the standard Dune host event router for timers, clipboard, IME and
+// live resize. Insert a cursor reveal after layout and before GPU encoding.
+fn run_desktop(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State) needs{Host,ui.WindowHost}{
+    let empty=ui.engine.HostEvent{kind:0u32,mods:0u32,a:0,b:0,t_ns:0u64}
+    let events=std.buf.filled<ui.engine.HostEvent>(32u64,empty)
+    let armed=false
+    loop{
+        let kind=layout_frame(mut w,mut sh,mut s)
+        let active=w.wants_frame()
+        if !(kind is .Idle)||sh.has_pending_submit()||(armed&&!active){
+            let _=sh.present(mut w,kind,active)
+            armed=active
+        }
+        if w.quit{break}
+        let batch:[ui.engine.HostEvent]=std.buf.slice_mut<ui.engine.HostEvent>(mut events,0u64,32u64)
+        if !sh.poll_inputs_with(180,mut batch,mut w,mut s,ui.OutlineText{},draw,|mut a,move b,move c|on(mut a,move b,move c)){break}
+    }
+}

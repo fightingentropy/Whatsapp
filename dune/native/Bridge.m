@@ -145,6 +145,11 @@ static void Menu(NSString *key){
     [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
 }
 @implementation WAHost
+// The Dune sidebar and empty state are outside the rich editor's NSView.
+// Register the window as a fallback and use the same admission path.
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender{return [Host.pane draggingEntered:sender];}
+- (void)draggingExited:(id<NSDraggingInfo>)sender{[Host.pane draggingExited:sender];}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender{return [Host.pane performDragOperation:sender];}
 - (BOOL)respondsToSelector:(SEL)s{return [super respondsToSelector:s]||[_previous respondsToSelector:s];}
 - (id)forwardingTargetForSelector:(SEL)s{return [_previous respondsToSelector:s]?_previous:[super forwardingTargetForSelector:s];}
 - (BOOL)windowShouldClose:(NSWindow *)w{Close(NO);return NO;}
