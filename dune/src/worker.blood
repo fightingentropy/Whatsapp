@@ -1,0 +1,11 @@
+namespace whatsapp
+
+// Worker events wake a quiet window immediately. During reconnect or a
+// history burst, share one pending repaint and keep later frames at least
+// 33 ms apart. The platform owns the monotonic clock. All values are ns.
+@export("desk_worker_wake")
+pub fn worker_wake(phase:u32,span:u64)->u64{
+    if phase==2{return span}
+    if phase==1&&span<33000000{return 33000000-span}
+    0
+}

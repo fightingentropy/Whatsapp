@@ -1,0 +1,126 @@
+namespace whatsapp
+
+// The worker supplies a mapping already established by the protocol.
+// The program only chooses how to reconcile the local rows. Keep each
+// move in the original transaction, including the group audience update.
+const MAP_RECORD:u64=4
+const MAP_SOURCE:u64=5
+const MAP_TARGET:u64=6
+const MAP_BOTH:u64=7
+const MAP_EXISTS:u64=8
+
+fn history_identity(step:u32,had:u32,mut dst:[u8])->u64{
+    if step>18||had>1||(step<=3&&had!=0){return 0}
+    // A stale contact or sender can exist without a chat. In that case
+    // changing the destination unread count would discard valid history.
+    let stage=if had==0&&step>=13{step+1}else{step}
+    if stage==0{return planned(sql(mut dst,0,"INSERT INTO lids (lid, pn) VALUES (?1, ?2) ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn"),MAP_RECORD)}
+
+    // Keep the newest explicit timer, including a disabled timer.
+    if stage==1{
+        let n=sql(mut dst,0,"INSERT INTO chat_timers (chat, seconds, updated_at) SELECT ?2, seconds, updated_at FROM chat_timers WHERE ")
+        n=sql(mut dst,n,"chat = ?1 ON CONFLICT(chat) DO UPDATE SET seconds = excluded.seconds, updated_at = excluded.updated_at ")
+        n=sql(mut dst,n,"WHERE excluded.updated_at > chat_timers.updated_at")
+        return planned(n,MAP_BOTH)
+    }
+    if stage==2{return planned(sql(mut dst,0,"DELETE FROM chat_timers WHERE chat = ?1"),MAP_SOURCE)}
+    if stage==3{return planned(sql(mut dst,0,"SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1)"),MAP_EXISTS)}
+
+    // Combine chat state before moving unique messages in place.
+    if stage==4{
+        let n=sql(mut dst,0,"INSERT INTO chats (id, name, kind, last_activity, unread, archived, pinned, muted_until, participants, ")
+        n=sql(mut dst,n,"read_only, read_through, pending_read, started_here) SELECT ?2, name, kind, last_activity, unread, ")
+        n=sql(mut dst,n,"archived, pinned, muted_until, participants, read_only, read_through, pending_read, started_here FROM ")
+        n=sql(mut dst,n,"chats WHERE id = ?1 ON CONFLICT(id) DO UPDATE SET started_here = MIN(started_here, ")
+        n=sql(mut dst,n,"excluded.started_here), last_activity = MAX(last_activity, excluded.last_activity), unread = MAX(unread, ")
+        n=sql(mut dst,n,"excluded.unread), archived = MIN(archived, excluded.archived), pinned = MAX(pinned, excluded.pinned), ")
+        n=sql(mut dst,n,"muted_until = CASE WHEN muted_until = 0 OR excluded.muted_until = 0 THEN 0 ELSE COALESCE(MAX(muted_until, ")
+        n=sql(mut dst,n,"excluded.muted_until), muted_until, excluded.muted_until) END, read_through = COALESCE(MAX(read_through, ")
+        n=sql(mut dst,n,"excluded.read_through), read_through, excluded.read_through), pending_read = COALESCE(MAX(pending_read, ")
+        n=sql(mut dst,n,"excluded.pending_read), pending_read, excluded.pending_read)")
+        return planned(n,MAP_BOTH)
+    }
+    if stage==5{
+        let n=sql(mut dst,0,"INSERT OR IGNORE INTO chats (id, name, kind) SELECT ?2, ?2, 'direct' WHERE EXISTS (SELECT 1 FROM messages ")
+        n=sql(mut dst,n,"WHERE chat = ?1)")
+        return planned(n,MAP_BOTH)
+    }
+    if stage==6{
+        let n=sql(mut dst,0,"UPDATE messages SET chat = ?2 WHERE chat = ?1 AND NOT EXISTS (SELECT 1 FROM messages destination WHERE ")
+        n=sql(mut dst,n,"destination.chat = ?2 AND destination.id = messages.id)")
+        return planned(n,MAP_BOTH)
+    }
+
+    // Duplicates keep edits, revocations, media paths, reactions, receipts and raw keys.
+    if stage==7{
+        let n=sql(mut dst,0,"UPDATE messages SET content = json_set(content, '$.media.path', (SELECT json_extract(destination.content, ")
+        n=sql(mut dst,n,"'$.media.path') FROM messages destination WHERE destination.chat = ?2 AND destination.id = messages.id)) ")
+        n=sql(mut dst,n,"WHERE chat = ?1 AND json_valid(content) AND json_extract(content, '$.media') IS NOT NULL AND ")
+        n=sql(mut dst,n,"json_extract(content, '$.media.path') IS NULL AND EXISTS (SELECT 1 FROM messages destination WHERE ")
+        n=sql(mut dst,n,"destination.chat = ?2 AND destination.id = messages.id AND json_valid(destination.content) AND ")
+        n=sql(mut dst,n,"json_extract(destination.content, '$.media.path') IS NOT NULL)")
+        return planned(n,MAP_BOTH)
+    }
+    if stage==8{
+        let n=sql(mut dst,0,"INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, ")
+        n=sql(mut dst,n,"reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at) SELECT ?2, id, sender, ")
+        n=sql(mut dst,n,"sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, ")
+        n=sql(mut dst,n,"forwarded, delivered_at, read_at FROM messages WHERE chat = ?1 ON CONFLICT(chat, id) DO UPDATE SET ")
+        n=sql(mut dst,n,"sender_name = COALESCE(messages.sender_name, excluded.sender_name), content = CASE WHEN ")
+        n=sql(mut dst,n,"json_valid(messages.content) AND json_valid(excluded.content) THEN CASE WHEN ")
+        n=sql(mut dst,n,"json_extract(messages.content, '$.kind') = 'revoked' THEN messages.content WHEN ")
+        n=sql(mut dst,n,"json_extract(excluded.content, '$.kind') = 'revoked' OR json_extract(messages.content, '$.kind') = ")
+        n=sql(mut dst,n,"'unsupported' OR excluded.edited > messages.edited THEN excluded.content WHEN ")
+        n=sql(mut dst,n,"json_extract(messages.content, '$.media') IS NOT NULL AND json_extract(messages.content, '$.media.path') ")
+        n=sql(mut dst,n,"IS NULL AND json_extract(excluded.content, '$.media.path') IS NOT NULL THEN json_set(messages.content, ")
+        n=sql(mut dst,n,"'$.media.path', json_extract(excluded.content, '$.media.path')) ELSE messages.content END ELSE ")
+        n=sql(mut dst,n,"messages.content END, status = CASE WHEN messages.status BETWEEN 2 AND 5 OR excluded.status BETWEEN 2 AND ")
+        n=sql(mut dst,n,"5 THEN MAX(CASE WHEN messages.status = 6 THEN 0 ELSE messages.status END, CASE WHEN excluded.status = 6 ")
+        n=sql(mut dst,n,"THEN 0 ELSE excluded.status END) ELSE MAX(messages.status, excluded.status) END, quoted = ")
+        n=sql(mut dst,n,"COALESCE(messages.quoted, excluded.quoted), reactions = (SELECT json_group_array(json(value)) FROM ( ")
+        n=sql(mut dst,n,"SELECT value FROM json_each(messages.reactions) UNION ALL SELECT value FROM json_each(excluded.reactions) ")
+        n=sql(mut dst,n,"source WHERE NOT EXISTS (SELECT 1 FROM json_each(messages.reactions) destination WHERE ")
+        n=sql(mut dst,n,"json_extract(destination.value, '$.sender') = json_extract(source.value, '$.sender')))), edited = ")
+        n=sql(mut dst,n,"MAX(messages.edited, excluded.edited), raw = CASE WHEN excluded.edited > messages.edited THEN ")
+        n=sql(mut dst,n,"COALESCE(excluded.raw, messages.raw) ELSE COALESCE(messages.raw, excluded.raw) END, thumbnail = ")
+        n=sql(mut dst,n,"COALESCE(messages.thumbnail, excluded.thumbnail), mentions = CASE WHEN messages.mentions = '[]' THEN ")
+        n=sql(mut dst,n,"excluded.mentions ELSE messages.mentions END, forwarded = MAX(messages.forwarded, excluded.forwarded), ")
+        n=sql(mut dst,n,"delivered_at = COALESCE(MIN(messages.delivered_at, excluded.delivered_at), messages.delivered_at, ")
+        n=sql(mut dst,n,"excluded.delivered_at), read_at = COALESCE(MIN(messages.read_at, excluded.read_at), messages.read_at, ")
+        n=sql(mut dst,n,"excluded.read_at)")
+        return planned(n,MAP_BOTH)
+    }
+    if stage==9{return planned(sql(mut dst,0,"DELETE FROM messages WHERE chat = ?1"),MAP_SOURCE)}
+    if stage==10{return planned(sql(mut dst,0,"DELETE FROM chats WHERE id = ?1"),MAP_SOURCE)}
+
+    // Use the indexed privacy-id predicate when redirecting group senders.
+    if stage==11{return planned(sql(mut dst,0,"UPDATE messages SET sender = ?2 WHERE sender = ?1 AND sender LIKE '%@lid'"),MAP_BOTH)}
+
+    // Recompute the latest activity and honor the furthest read position.
+    if stage==12{
+        let n=sql(mut dst,0,"UPDATE chats SET last_activity = MAX(last_activity, COALESCE((SELECT MAX(timestamp) FROM messages WHERE ")
+        n=sql(mut dst,n,"chat = ?1), 0)) WHERE id = ?1")
+        return planned(n,MAP_TARGET)
+    }
+    if stage==13{
+        let n=sql(mut dst,0,"UPDATE chats SET unread = MIN(unread, (SELECT COUNT(*) FROM messages WHERE chat = ?1 AND from_me = 0 AND ")
+        n=sql(mut dst,n,"timestamp > read_through)) WHERE id = ?1 AND read_through IS NOT NULL")
+        return planned(n,MAP_TARGET)
+    }
+
+    // Resolve the contact before coalescing group receipts.
+    if stage==14{
+        let n=sql(mut dst,0,"INSERT INTO contacts (id, full_name, push_name) SELECT ?2, full_name, push_name FROM contacts WHERE id = ")
+        n=sql(mut dst,n,"?1 ON CONFLICT(id) DO UPDATE SET full_name = COALESCE(NULLIF(contacts.full_name, ''), ")
+        n=sql(mut dst,n,"excluded.full_name), push_name = COALESCE(NULLIF(contacts.push_name, ''), excluded.push_name)")
+        return planned(n,MAP_BOTH)
+    }
+    if stage==15{return planned(sql(mut dst,0,"DELETE FROM contacts WHERE id = ?1"),MAP_SOURCE)}
+    if stage==16||stage==17{
+        let size=history_group(if stage==16{30u32}else{31u32},0,mut dst)
+        if size==0{return 0}
+        return planned(size,if stage==16{MAP_BOTH}else{MAP_SOURCE})
+    }
+    if stage==18{return planned(0,HIST_DONE)}
+    0
+}

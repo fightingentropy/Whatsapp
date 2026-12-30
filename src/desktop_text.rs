@@ -46,9 +46,6 @@ pub struct Engine {
     pub merge: extern "C" fn(u32, u64, *const u64, usize, *mut u64, usize) -> u64,
     pub layout: crate::ui::conversation::host::ConversationLayout,
     pub playback: crate::animation::Playback,
-    pub history_query: extern "C" fn(u32, u32, u64, u64, *mut u8, usize) -> u64,
-    pub history_terms:
-        extern "C" fn(*const u8, usize, *const u8, usize, *mut u8, usize, *mut u64, usize) -> u64,
 }
 static TEXT: OnceLock<Engine> = OnceLock::new();
 

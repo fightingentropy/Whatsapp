@@ -18,7 +18,7 @@ POLICY = """(version 1)(allow default)(deny network*)(deny process-fork)(deny fi
 STUB = r"""
 #import "Host.h"
 uint32_t wa_abi(void) { return ABI; }
-uint32_t wa_prepare(WAEngine engine, const uint8_t *data, size_t size) {
+uint32_t wa_prepare(WAEngine engine, WAWorker worker, const uint8_t *data, size_t size) {
     return fwrite(data, 1, size, stdout) == size ? 0 : 1;
 }
 void wa_start(void) { abort(); }
@@ -86,8 +86,8 @@ def diagnostics(binary, home, reference):
 def routing(binary, home):
     live = binary.parent/"libwhatsapp_core.dylib"
     demo = binary.parent/"libwhatsapp_fixture.dylib"
-    stub(live, 139)
-    stub(demo, 140)
+    stub(live, 141)
+    stub(demo, 142)
     defaults = dict(fixture=False, recovery=False, demo=False, verbose=False, demo_macos=False,
                     width=1180, height=780, delay=1000, demo_shot_delay=1500, demo_size=None,
                     demo_shot=None, demo_page=None, demo_tour=False, demo_tour_events=None,

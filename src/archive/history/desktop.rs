@@ -38,9 +38,11 @@ pub(super) enum Op {
     Expect,
     Receipt,
     Progress,
+    #[cfg(feature = "demo")]
     Merge,
+    #[cfg(feature = "demo")]
     Remove,
-    Insert,
+    Insert = 32,
     Activity,
 }
 use Op::*;
@@ -51,9 +53,7 @@ const MATCH: u32 = 4;
 const STAMP: u32 = 8;
 const DONE: u32 = 16;
 
-fn engine() -> Result<&'static crate::desktop_text::Engine> {
-    crate::desktop_text::current().ok_or(Error::InvalidQuery)
-}
+use super::engine;
 
 impl Archive {
     pub(super) fn query(
@@ -436,7 +436,8 @@ impl Archive {
         tx.commit()?;
         Ok(changed)
     }
-    // Participates in the existing identity merge transaction.
+    // The isolated receipt regression exercises these two stages on their own.
+    #[cfg(feature = "demo")]
     pub(in crate::archive) fn merge_group_recipient(&self, lid: &str, pn: &str) -> Result<()> {
         self.change(Merge, [lid, pn])?;
         self.change(Remove, [lid])

@@ -1,0 +1,107 @@
+namespace whatsapp
+
+// A complete plan runs on the caller's SQLite connection, one fixed step
+// at a time. Changes to the FTS column, index and triggers commit together.
+const BOOT_BATCH:u64=1
+const BOOT_FACTS:u64=2
+const BOOT_ATOMIC:u64=3
+const BOOT_COLUMNS:u32=1023
+const BOOT_SEARCH:u32=1024
+
+fn history_schema(mut dst:[u8])->u64{
+    let n=sql(mut dst,0,"\nCREATE TABLE IF NOT EXISTS chats (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    kind TEXT NOT NULL,\n")
+    n=sql(mut dst,n,"    last_activity INTEGER NOT NULL DEFAULT 0,\n    unread INTEGER NOT NULL DEFAULT 0,\n")
+    n=sql(mut dst,n,"    archived INTEGER NOT NULL DEFAULT 0,\n    pinned INTEGER NOT NULL DEFAULT 0,\n    muted_until INTEGER\n);\n")
+    n=sql(mut dst,n,"CREATE TABLE IF NOT EXISTS messages (\n    chat TEXT NOT NULL,\n    id TEXT NOT NULL,\n    sender TEXT NOT NULL,\n")
+    n=sql(mut dst,n,"    sender_name TEXT,\n    from_me INTEGER NOT NULL,\n    timestamp INTEGER NOT NULL,\n    content TEXT NOT NULL,\n")
+    n=sql(mut dst,n,"    status INTEGER NOT NULL DEFAULT 0,\n    quoted TEXT,\n    reactions TEXT NOT NULL DEFAULT '[]',\n")
+    n=sql(mut dst,n,"    edited INTEGER NOT NULL DEFAULT 0,\n    raw BLOB,\n    PRIMARY KEY (chat, id)\n);\n")
+    n=sql(mut dst,n,"CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, timestamp);\n")
+    n=sql(mut dst,n,"CREATE INDEX IF NOT EXISTS messages_by_window ON messages (chat, timestamp, id);\n")
+    n=sql(mut dst,n,"CREATE TABLE IF NOT EXISTS contacts (\n    id TEXT PRIMARY KEY,\n    full_name TEXT,\n    push_name TEXT\n);\n")
+    n=sql(mut dst,n,"CREATE TABLE IF NOT EXISTS meta (\n    key TEXT PRIMARY KEY,\n    value TEXT NOT NULL\n);\n")
+    n=sql(mut dst,n,"CREATE TABLE IF NOT EXISTS lids (\n    lid TEXT PRIMARY KEY,\n    pn TEXT NOT NULL\n);\n")
+    n=sql(mut dst,n,"CREATE TABLE IF NOT EXISTS chat_timers (\n    chat TEXT PRIMARY KEY,\n    seconds INTEGER NOT NULL,\n")
+    n=sql(mut dst,n,"    updated_at INTEGER NOT NULL\n);\nCREATE TABLE IF NOT EXISTS stickers (\n    hash TEXT PRIMARY KEY,\n")
+    n=sql(mut dst,n,"    raw BLOB NOT NULL,\n    last_used INTEGER NOT NULL DEFAULT 0,\n    weight REAL NOT NULL DEFAULT 0,\n    path TEXT\n")
+    n=sql(mut dst,n,");\nCREATE TABLE IF NOT EXISTS group_receipts (\n    chat TEXT NOT NULL,\n    id TEXT NOT NULL,\n")
+    n=sql(mut dst,n,"    recipient TEXT NOT NULL,\n    expected INTEGER NOT NULL DEFAULT 0,\n    status INTEGER NOT NULL DEFAULT 0,\n")
+    n=sql(mut dst,n,"    delivered_at INTEGER,\n    read_at INTEGER,\n    played_at INTEGER,\n    PRIMARY KEY (chat, id, recipient)\n);\n")
+    n=sql(mut dst,n,"CREATE INDEX IF NOT EXISTS messages_lid_sender ON messages (sender) WHERE sender LIKE '%@lid';\n")
+    n=sql(mut dst,n,"CREATE INDEX IF NOT EXISTS group_receipts_by_recipient ON group_receipts (recipient);\n")
+    n=sql(mut dst,n,"CREATE INDEX IF NOT EXISTS messages_stickers ON messages (from_me, timestamp, chat, id)\n")
+    n=sql(mut dst,n,"    WHERE CASE WHEN json_valid(content) THEN json_extract(content, '$.kind') END = 'sticker';\n")
+    n=sql(mut dst,n,"CREATE INDEX IF NOT EXISTS messages_outgoing_status ON messages (chat, status, timestamp) WHERE from_me = 1;\n")
+    n=sql(mut dst,n,"CREATE TRIGGER IF NOT EXISTS delete_group_receipts AFTER DELETE ON messages BEGIN\n")
+    n=sql(mut dst,n,"    DELETE FROM group_receipts WHERE chat = OLD.chat AND id = OLD.id;\nEND;\n")
+    planned(n,BOOT_BATCH)
+}
+fn history_build_search(mut dst:[u8])->u64{
+    let n=sql(mut dst,0,"ALTER TABLE messages ADD COLUMN search_text TEXT GENERATED ALWAYS AS (CASE WHEN json_valid(content) THEN lower(\n")
+    n=sql(mut dst,n,"    coalesce(json_extract(content, '$.text'), '') || char(10) ||\n")
+    n=sql(mut dst,n,"    coalesce(json_extract(content, '$.caption'), '') || char(10) ||\n")
+    n=sql(mut dst,n,"    coalesce(json_extract(content, '$.file_name'), '') || char(10) ||\n")
+    n=sql(mut dst,n,"    coalesce(json_extract(content, '$.question'), '') || char(10) ||\n")
+    n=sql(mut dst,n,"    coalesce(json_extract(content, '$.display_name'), '') || char(10) ||\n")
+    n=sql(mut dst,n,"    coalesce(json_extract(content, '$.name'), '')) ELSE '' END) VIRTUAL;\n")
+    n=sql(mut dst,n,"         CREATE INDEX messages_by_global_time ON messages(timestamp DESC);\n")
+    n=sql(mut dst,n,"         CREATE VIRTUAL TABLE message_search USING fts5(\n")
+    n=sql(mut dst,n,"             search_text, content='messages', content_rowid='rowid',\n")
+    n=sql(mut dst,n,"             tokenize='trigram case_sensitive 1'\n         );\n")
+    n=sql(mut dst,n,"         CREATE TRIGGER message_search_insert AFTER INSERT ON messages BEGIN\n")
+    n=sql(mut dst,n,"             INSERT INTO message_search(rowid, search_text) VALUES (new.rowid, new.search_text);\n         END;\n")
+    n=sql(mut dst,n,"         CREATE TRIGGER message_search_delete AFTER DELETE ON messages BEGIN\n")
+    n=sql(mut dst,n,"             INSERT INTO message_search(message_search, rowid, search_text)\n")
+    n=sql(mut dst,n,"                 VALUES ('delete', old.rowid, old.search_text);\n         END;\n")
+    n=sql(mut dst,n,"         CREATE TRIGGER message_search_update AFTER UPDATE OF content ON messages\n")
+    n=sql(mut dst,n,"         WHEN old.content IS NOT new.content BEGIN\n")
+    n=sql(mut dst,n,"             INSERT INTO message_search(message_search, rowid, search_text)\n")
+    n=sql(mut dst,n,"                 VALUES ('delete', old.rowid, old.search_text);\n")
+    n=sql(mut dst,n,"             INSERT INTO message_search(rowid, search_text) VALUES (new.rowid, new.search_text);\n         END;\n")
+    n=sql(mut dst,n,"         INSERT INTO message_search(message_search) VALUES ('rebuild');")
+    planned(n,BOOT_ATOMIC)
+}
+
+// One snapshot of each table replaces the per-column PRAGMA scans. Each bit
+// marks a column already present, including partially upgraded archives.
+fn history_columns(mut dst:[u8])->u64{
+    let n=sql(mut dst,0,"SELECT (SELECT coalesce(sum(CASE name WHEN 'thumbnail' THEN 1 WHEN 'mentions' THEN 2 WHEN 'forwarded' ")
+    n=sql(mut dst,n,"THEN 16 WHEN 'delivered_at' THEN 32 WHEN 'read_at' THEN 64 ELSE 0 END),0) FROM ")
+    n=sql(mut dst,n,"pragma_table_info('messages')) + (SELECT coalesce(sum(CASE name WHEN 'participants' THEN 4 WHEN ")
+    n=sql(mut dst,n,"'read_only' THEN 8 WHEN 'read_through' THEN 128 WHEN 'pending_read' THEN 256 WHEN 'started_here' THEN 512 ")
+    n=sql(mut dst,n,"ELSE 0 END),0) FROM pragma_table_info('chats')) + 1024*EXISTS(SELECT 1 FROM sqlite_master WHERE ")
+    n=sql(mut dst,n,"name='message_search')")
+    planned(n,BOOT_FACTS)
+}
+fn history_alter(facts:u32,mut dst:[u8])->u64{
+    let n=0u64
+    if facts&1==0{n=sql(mut dst,n,"ALTER TABLE messages ADD COLUMN thumbnail BLOB;")}
+    if facts&2==0{n=sql(mut dst,n,"ALTER TABLE messages ADD COLUMN mentions TEXT NOT NULL DEFAULT '[]';")}
+    if facts&4==0{n=sql(mut dst,n,"ALTER TABLE chats ADD COLUMN participants TEXT NOT NULL DEFAULT '[]';")}
+    if facts&8==0{n=sql(mut dst,n,"ALTER TABLE chats ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;")}
+    if facts&16==0{n=sql(mut dst,n,"ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0;")}
+    if facts&32==0{n=sql(mut dst,n,"ALTER TABLE messages ADD COLUMN delivered_at INTEGER;")}
+    if facts&64==0{n=sql(mut dst,n,"ALTER TABLE messages ADD COLUMN read_at INTEGER;")}
+    if facts&128==0{n=sql(mut dst,n,"ALTER TABLE chats ADD COLUMN read_through INTEGER;")}
+    if facts&256==0{n=sql(mut dst,n,"ALTER TABLE chats ADD COLUMN pending_read INTEGER;")}
+    if facts&512==0{n=sql(mut dst,n,"ALTER TABLE chats ADD COLUMN started_here INTEGER NOT NULL DEFAULT 0;")}
+    planned(n,BOOT_BATCH)
+}
+fn history_boot(step:u32,facts:u32,mut dst:[u8])->u64{
+    if step<=2&&facts!=0{return 0}
+    if step==0{return planned(sql(mut dst,0,"PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"),BOOT_BATCH)}
+    if step==1{return history_schema(mut dst)}
+    if step==2{return history_columns(mut dst)}
+    if facts>BOOT_COLUMNS+BOOT_SEARCH{return 0}
+    let stage=3u32
+    if (facts&BOOT_COLUMNS)!=BOOT_COLUMNS{
+        if step==stage{return history_alter(facts,mut dst)}
+        stage+=1
+    }
+    if (facts&BOOT_SEARCH)==0{
+        if step==stage{return history_build_search(mut dst)}
+        stage+=1
+    }
+    if step==stage{return planned(0,HIST_DONE)}
+    0
+}

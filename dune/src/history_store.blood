@@ -1,0 +1,119 @@
+namespace whatsapp
+
+// Worker-only operation numbers. The host binds each statement with the
+// existing typed SQLite API. Neither tool arguments nor message bytes can
+// become part of a template.
+@export("desk_history_store")
+pub fn history_store(kind:u32,step:u32,facts:u32,mut dst:[u8])->u64{
+    if kind==100{return history_boot(step,facts,mut dst)}
+    if kind==101{return history_identity(step,facts,mut dst)}
+    if step!=0||facts!=0{return 0}
+    if kind==102{
+        let n=sql(mut dst,0,"SELECT lid, pn FROM lids WHERE EXISTS (SELECT 1 FROM chats WHERE id = lid || '@lid') OR EXISTS (SELECT 1 ")
+        n=sql(mut dst,n,"FROM contacts WHERE id = lid || '@lid') OR EXISTS (SELECT 1 FROM messages WHERE chat = lid || '@lid') OR ")
+        n=sql(mut dst,n,"EXISTS (SELECT 1 FROM chat_timers WHERE chat = lid || '@lid')")
+        return planned(n,0)
+    }
+
+    // Chat creation, phone sync, group and inbox state.
+    if kind==1{
+        let n=sql(mut dst,0,"INSERT INTO chats (id, name, kind, last_activity, unread, archived, pinned, muted_until) VALUES (?1, ?2, ")
+        n=sql(mut dst,n,"?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(id) DO UPDATE SET name = excluded.name, last_activity = ")
+        n=sql(mut dst,n,"MAX(last_activity, excluded.last_activity), archived = excluded.archived, pinned = excluded.pinned, ")
+        n=sql(mut dst,n,"muted_until = excluded.muted_until")
+        return planned(n,0)
+    }
+    if kind==2{return planned(sql(mut dst,0,"INSERT OR IGNORE INTO chats (id, name, kind) VALUES (?1, ?2, ?3)"),0)}
+    if kind==3{return planned(sql(mut dst,0,"INSERT OR IGNORE INTO chats (id, name, kind, started_here) VALUES (?1, ?2, ?3, 1)"),0)}
+    if kind==4{return planned(sql(mut dst,0,"UPDATE chats SET started_here = 0 WHERE id = ?1 AND started_here <> 0"),0)}
+    if kind==5{return planned(sql(mut dst,0,"UPDATE chats SET name = COALESCE(?2, name), participants = ?3, read_only = ?4 WHERE id = ?1"),0)}
+    if kind==6{return planned(sql(mut dst,0,"UPDATE chats SET name = ?2 WHERE id = ?1"),0)}
+    if kind==7{return planned(sql(mut dst,0,"UPDATE chats SET archived = ?2 WHERE id = ?1"),0)}
+    if kind==8{return planned(sql(mut dst,0,"UPDATE chats SET pinned = ?2 WHERE id = ?1"),0)}
+    if kind==9{return planned(sql(mut dst,0,"UPDATE chats SET muted_until = ?2 WHERE id = ?1"),0)}
+
+    // Storage pressure. Keep the partial-index predicate identical to the scan.
+    if kind==10{
+        let n=sql(mut dst,0,"CREATE INDEX IF NOT EXISTS messages_local_media ON messages (from_me, CASE WHEN json_valid(content) THEN ")
+        n=sql(mut dst,n,"json_extract(content,'$.media.path') END, chat, id) WHERE CASE WHEN json_valid(content) THEN ")
+        n=sql(mut dst,n,"json_extract(content,'$.media.path') END IS NOT NULL")
+        return planned(n,0)
+    }
+    if kind==11{
+        let n=sql(mut dst,0,"SELECT from_me, CASE WHEN json_valid(content) THEN json_extract(content,'$.media.path') END, chat, id ")
+        n=sql(mut dst,n,"FROM messages WHERE CASE WHEN json_valid(content) THEN json_extract(content,'$.media.path') END IS NOT ")
+        n=sql(mut dst,n,"NULL")
+        return planned(n,0)
+    }
+    if kind==12{return planned(sql(mut dst,0,"SELECT chat, id, json_extract(content, '$.media.path') AS path FROM messages WHERE path IS NOT NULL"),0)}
+
+    // Identity lookup and the stable sticker queue, including equal times.
+    if kind==13{return planned(sql(mut dst,0,"SELECT lid, pn FROM lids"),0)}
+    if kind==14{
+        let n=sql(mut dst,0,"SELECT json_extract(content, '$.media.path') AS path, MAX(timestamp), raw FROM messages WHERE CASE WHEN ")
+        n=sql(mut dst,n,"json_valid(content) THEN json_extract(content, '$.kind') END = 'sticker' AND path IS NOT NULL GROUP BY ")
+        n=sql(mut dst,n,"path ORDER BY 2 DESC LIMIT ?1")
+        return planned(n,0)
+    }
+    if kind==15{
+        let n=sql(mut dst,0,"SELECT chat, id, from_me, timestamp FROM messages WHERE CASE WHEN json_valid(content) THEN ")
+        n=sql(mut dst,n,"json_extract(content, '$.kind') END = 'sticker' AND json_extract(content, '$.media.path') IS NULL AND raw ")
+        n=sql(mut dst,n,"IS NOT NULL AND (?2 IS NULL OR (from_me, timestamp, chat, id) < (?2, ?3, ?4, ?5)) ORDER BY from_me DESC, ")
+        n=sql(mut dst,n,"timestamp DESC, chat DESC, id DESC LIMIT ?1")
+        return planned(n,0)
+    }
+    if kind==16{
+        let n=sql(mut dst,0,"INSERT INTO stickers (hash, raw, last_used, weight) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(hash) DO UPDATE ")
+        n=sql(mut dst,n,"SET raw = excluded.raw, last_used = MAX(stickers.last_used, excluded.last_used), weight = excluded.weight")
+        return planned(n,0)
+    }
+    if kind==17{return planned(sql(mut dst,0,"SELECT hash, raw, last_used, path FROM stickers ORDER BY last_used DESC, weight DESC LIMIT 120"),0)}
+    if kind==18{return planned(sql(mut dst,0,"UPDATE stickers SET path = ?2 WHERE hash = ?1"),0)}
+
+    // Downloaded content, edits, rollback and reactions.
+    if kind==19{return planned(sql(mut dst,0,"SELECT chat, id, raw FROM messages WHERE raw IS NOT NULL"),0)}
+    if kind==20{
+        let n=sql(mut dst,0,"UPDATE messages SET content = ?3, mentions = ?4, thumbnail = COALESCE(?5, thumbnail), forwarded = ?6 ")
+        n=sql(mut dst,n,"WHERE chat = ?1 AND id = ?2")
+        return planned(n,0)
+    }
+    if kind==21{return planned(sql(mut dst,0,"DELETE FROM messages WHERE chat = ?1 AND id = ?2"),0)}
+    if kind==22{return planned(sql(mut dst,0,"SELECT raw FROM messages WHERE chat = ?1 AND id = ?2"),0)}
+    if kind==23{return planned(sql(mut dst,0,"UPDATE messages SET content = ?3, edited = ?4 WHERE chat = ?1 AND id = ?2"),0)}
+    if kind==24{return planned(sql(mut dst,0,"UPDATE messages SET content = ?3, mentions = ?4, edited = 1 WHERE chat = ?1 AND id = ?2"),0)}
+    if kind==25{return planned(sql(mut dst,0,"UPDATE messages SET content = ?3, mentions = ?4, edited = ?5 WHERE chat = ?1 AND id = ?2"),0)}
+    if kind==26{return planned(sql(mut dst,0,"SELECT pn FROM lids WHERE lid = ?1"),0)}
+    if kind==27{return planned(sql(mut dst,0,"UPDATE messages SET reactions = ?3 WHERE chat = ?1 AND id = ?2"),0)}
+
+    // Contact and archive metadata.
+    if kind==28{
+        let n=sql(mut dst,0,"INSERT INTO contacts (id, full_name, push_name) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET ")
+        n=sql(mut dst,n,"full_name = COALESCE(excluded.full_name, full_name), push_name = COALESCE(excluded.push_name, push_name)")
+        return planned(n,0)
+    }
+    if kind==29{return planned(sql(mut dst,0,"SELECT id, full_name, push_name FROM contacts WHERE id = ?1"),0)}
+    if kind==30{return planned(sql(mut dst,0,"SELECT id, full_name, push_name FROM contacts"),0)}
+    if kind==31{return planned(sql(mut dst,0,"SELECT value FROM meta WHERE key = ?1"),0)}
+    if kind==32{return planned(sql(mut dst,0,"INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value"),0)}
+    if kind==33{
+        let n=sql(mut dst,0,"DELETE FROM group_receipts; DELETE FROM messages; DELETE FROM chats; DELETE FROM contacts; DELETE FROM ")
+        n=sql(mut dst,n,"meta; DELETE FROM lids; DELETE FROM chat_timers; DELETE FROM stickers;")
+        return planned(n,0)
+    }
+
+    // Timer hints ignore forwarded messages and cap the selected body at 256 KiB.
+    if kind==34{return planned(sql(mut dst,0,"SELECT seconds, updated_at FROM chat_timers WHERE chat = ?1"),0)}
+    if kind==35{
+        let n=sql(mut dst,0,"INSERT INTO chat_timers (chat, seconds, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(chat) DO UPDATE SET ")
+        n=sql(mut dst,n,"seconds = excluded.seconds, updated_at = excluded.updated_at WHERE excluded.updated_at >= ")
+        n=sql(mut dst,n,"chat_timers.updated_at")
+        return planned(n,0)
+    }
+    if kind==36{
+        let n=sql(mut dst,0,"SELECT timestamp, CASE WHEN length(raw) <= 262144 THEN raw END FROM messages WHERE chat = ?1 AND from_me ")
+        n=sql(mut dst,n,"= 0 AND forwarded = 0 ORDER BY timestamp DESC, rowid DESC LIMIT 1")
+        return planned(n,0)
+    }
+    if kind==37{return planned(sql(mut dst,0,"UPDATE messages SET raw = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND status = ?4"),0)}
+    0
+}

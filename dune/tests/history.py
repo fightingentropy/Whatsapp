@@ -20,6 +20,7 @@ def exercise(exe, home):
         cwd=home, env=BENCH["isolated"](home), timeout=120, text=True)
     result = json.loads(output)
     assert not list(home.rglob("*.db"))
+    assert result["catalog"] == {"wake_frames": 33, "templates": 37, "migrations": 15, "identity_transitions": 64}
     assert result["history_comparisons"] == 3247
     assert result["worker_comparisons"] == 144
     assert result["group_comparisons"] == 283
@@ -27,7 +28,8 @@ def exercise(exe, home):
     assert result["term_comparisons"] == 3645
     assert len(result["indexes"]) == 6
     assert set(result["timing"]) == {"oldest", "single", "page", "range", "recent",
-                                     "older", "scope", "unread", "status", "batch"}
+                                     "older", "scope", "unread", "status", "batch",
+                                     "existing_schema", "identity_merge", "identity_replay", "pending_aliases"}
     for case in result["timing"].values():
         for i, key in enumerate(("rust_ns", "dune_ns")):
             assert len(case[key]) == 11

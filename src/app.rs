@@ -20,6 +20,18 @@ use crate::single_instance::{ControlCommand, Guard};
 use crate::theme::Palette;
 use crate::tray::{TrayCommand, TrayService};
 
+impl Waker {
+    /// Keep renderer ownership and wake scheduling on opposite sides of
+    /// the worker interface. Reattachment resets the previous frame clock.
+    pub fn attach(&self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.listen(move |delay| match delay {
+            Some(after) => ctx.request_repaint_after(after),
+            None => ctx.request_repaint(),
+        });
+    }
+}
+
 mod cache;
 mod directory;
 pub use directory::Directory;

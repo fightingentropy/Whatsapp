@@ -77,7 +77,7 @@ fn borrowed(f: impl FnOnce(&mut Session)) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_abi() -> u32 {
-    if cfg!(feature = "fixture") { 140 } else { 139 }
+    if cfg!(feature = "fixture") { 142 } else { 141 }
 }
 
 /// Called before AppKit starts. The host selects the core and supplies
@@ -88,6 +88,7 @@ pub extern "C" fn wa_abi() -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wa_prepare(
     text: whatsapp::desktop_text::Engine,
+    worker: whatsapp::backend::desktop::Engine,
     data: *const u8,
     len: usize,
 ) -> u32 {
@@ -107,14 +108,11 @@ pub unsafe extern "C" fn wa_prepare(
     if fixture != cfg!(feature = "fixture") || (recovery && fixture != options.offline()) {
         return 64;
     }
-    if !whatsapp::desktop_text::install(text) {
+    if !whatsapp::backend::desktop::install(worker) {
         return 70;
     }
-    if recovery {
-        return u32::from(whatsapp::recovery::run_with(options).is_err());
-    }
     #[cfg(feature = "fixture")]
-    if options.demo_page.as_deref() == Some("dune-history-db") {
+    if !recovery && options.demo_page.as_deref() == Some("dune-history-db") {
         return match whatsapp::archive::history::compare() {
             Ok(result) => {
                 println!("{result}");
@@ -125,6 +123,12 @@ pub unsafe extern "C" fn wa_prepare(
                 1
             }
         };
+    }
+    if !whatsapp::desktop_text::install(text) {
+        return 70;
+    }
+    if recovery {
+        return u32::from(whatsapp::recovery::run_with(options).is_err());
     }
     #[cfg(feature = "fixture")]
     if options.demo_page.as_deref() == Some("dune-preview") {

@@ -76,9 +76,15 @@ typedef struct {
     uint64_t (*merge)(uint32_t,uint64_t,const uint64_t *,size_t,uint64_t *,size_t);
     ConversationLayout layout;
     WAPlayback playback;
+} WAEngine;
+typedef struct {
     uint64_t (*history_query)(uint32_t,uint32_t,uint64_t,uint64_t,uint8_t *,size_t);
     uint64_t (*history_terms)(const uint8_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t,uint64_t *,size_t);
-} WAEngine;
+    uint64_t (*wake_delay)(uint32_t,uint64_t);
+    uint64_t (*store)(uint32_t,uint32_t,uint32_t,uint8_t *,size_t);
+} WAWorker;
+extern uint64_t desk_worker_wake(uint32_t,uint64_t);
+extern uint64_t desk_history_store(uint32_t,uint32_t,uint32_t,uint8_t *,size_t);
 extern uint64_t desk_history_query(uint32_t,uint32_t,uint64_t,uint64_t,uint8_t *,size_t);
 extern uint64_t desk_history_terms(const uint8_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t,uint64_t *,size_t);
 typedef struct {
@@ -92,7 +98,7 @@ typedef struct {
 } WAHooks;
 static struct {
     uint32_t (*abi)(void);
-    uint32_t (*prepare)(WAEngine,const uint8_t *,size_t);
+    uint32_t (*prepare)(WAEngine,WAWorker,const uint8_t *,size_t);
     uint32_t (*start)(WAHooks);
     size_t (*index)(uint64_t *,size_t,uint32_t);
     size_t (*lookup)(uint64_t,uint64_t,uint8_t *,size_t);

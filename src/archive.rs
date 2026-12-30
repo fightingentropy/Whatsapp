@@ -20,13 +20,18 @@ mod history;
 #[cfg(test)]
 use history::{ADVANCED_STATUSES, like_pattern};
 
-#[path = "archive/identities.rs"]
-mod identities;
+// Keep the worker's platform selection in the desktop-only history module.
+// iOS continues to build the original store and all its original bindings.
+#[cfg(target_os = "macos")]
+use history::catalog;
+#[cfg(not(target_os = "macos"))]
+#[path = "archive/catalog.rs"]
+mod catalog;
+#[cfg(test)]
+use catalog::{LOCAL_MEDIA, MISSING_STICKERS, RECENT_STICKERS, SCHEMA};
 #[cfg(test)]
 #[path = "archive/receipts.rs"]
 mod receipts;
-#[path = "archive/search.rs"]
-mod search;
 pub use disappearing::DisappearingTimer;
 
 /// Stable position in the missing-sticker queue, including equal timestamps.
@@ -61,121 +66,49 @@ pub struct Archive {
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS chats (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    last_activity INTEGER NOT NULL DEFAULT 0,
-    unread INTEGER NOT NULL DEFAULT 0,
-    archived INTEGER NOT NULL DEFAULT 0,
-    pinned INTEGER NOT NULL DEFAULT 0,
-    muted_until INTEGER
-);
-CREATE TABLE IF NOT EXISTS messages (
-    chat TEXT NOT NULL,
-    id TEXT NOT NULL,
-    sender TEXT NOT NULL,
-    sender_name TEXT,
-    from_me INTEGER NOT NULL,
-    timestamp INTEGER NOT NULL,
-    content TEXT NOT NULL,
-    status INTEGER NOT NULL DEFAULT 0,
-    quoted TEXT,
-    reactions TEXT NOT NULL DEFAULT '[]',
-    edited INTEGER NOT NULL DEFAULT 0,
-    raw BLOB,
-    PRIMARY KEY (chat, id)
-);
-CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, timestamp);
-CREATE INDEX IF NOT EXISTS messages_by_window ON messages (chat, timestamp, id);
-CREATE TABLE IF NOT EXISTS contacts (
-    id TEXT PRIMARY KEY,
-    full_name TEXT,
-    push_name TEXT
-);
-CREATE TABLE IF NOT EXISTS meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS lids (
-    lid TEXT PRIMARY KEY,
-    pn TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS chat_timers (
-    chat TEXT PRIMARY KEY,
-    seconds INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS stickers (
-    hash TEXT PRIMARY KEY,
-    raw BLOB NOT NULL,
-    last_used INTEGER NOT NULL DEFAULT 0,
-    weight REAL NOT NULL DEFAULT 0,
-    path TEXT
-);
-CREATE TABLE IF NOT EXISTS group_receipts (
-    chat TEXT NOT NULL,
-    id TEXT NOT NULL,
-    recipient TEXT NOT NULL,
-    expected INTEGER NOT NULL DEFAULT 0,
-    status INTEGER NOT NULL DEFAULT 0,
-    delivered_at INTEGER,
-    read_at INTEGER,
-    played_at INTEGER,
-    PRIMARY KEY (chat, id, recipient)
-);
-CREATE INDEX IF NOT EXISTS messages_lid_sender ON messages (sender) WHERE sender LIKE '%@lid';
-CREATE INDEX IF NOT EXISTS group_receipts_by_recipient ON group_receipts (recipient);
-CREATE INDEX IF NOT EXISTS messages_stickers ON messages (from_me, timestamp, chat, id)
-    WHERE CASE WHEN json_valid(content) THEN json_extract(content, '$.kind') END = 'sticker';
-CREATE INDEX IF NOT EXISTS messages_outgoing_status ON messages (chat, status, timestamp) WHERE from_me = 1;
-CREATE TRIGGER IF NOT EXISTS delete_group_receipts AFTER DELETE ON messages BEGIN
-    DELETE FROM group_receipts WHERE chat = OLD.chat AND id = OLD.id;
-END;
-";
-
-// Include both owners. A forward can reuse a received file. Keep the
-// predicate identical to the partial index and tolerate unreadable rows.
-const MEDIA_INDEX: &str = "CREATE INDEX IF NOT EXISTS messages_local_media
-    ON messages (from_me, CASE WHEN json_valid(content) THEN json_extract(content,'$.media.path') END, chat, id)
-    WHERE CASE WHEN json_valid(content) THEN json_extract(content,'$.media.path') END IS NOT NULL";
-const LOCAL_MEDIA: &str = "SELECT from_me, CASE WHEN json_valid(content) THEN json_extract(content,'$.media.path') END, chat, id
-    FROM messages WHERE CASE WHEN json_valid(content) THEN json_extract(content,'$.media.path') END IS NOT NULL";
-
-// Both sticker queries repeat the `messages_stickers` partial index's
-// condition verbatim, so SQLite reads only sticker rows instead of parsing the
-// content of every message. The json_valid guard keeps an unreadable row from
-// failing the index, and with it every insert.
-const RECENT_STICKERS: &str =
-    "SELECT json_extract(content, '$.media.path') AS path, MAX(timestamp), raw
-     FROM messages
-     WHERE CASE WHEN json_valid(content) THEN json_extract(content, '$.kind') END = 'sticker'
-       AND path IS NOT NULL
-     GROUP BY path
-     ORDER BY 2 DESC
-     LIMIT ?1";
-const MISSING_STICKERS: &str = "SELECT chat, id, from_me, timestamp FROM messages
-     WHERE CASE WHEN json_valid(content) THEN json_extract(content, '$.kind') END = 'sticker'
-       AND json_extract(content, '$.media.path') IS NULL
-       AND raw IS NOT NULL
-       AND (?2 IS NULL OR (from_me, timestamp, chat, id) < (?2, ?3, ?4, ?5))
-     ORDER BY from_me DESC, timestamp DESC, chat DESC, id DESC
-     LIMIT ?1";
-
-/// Adds columns introduced after the initial schema when missing.
-const MIGRATIONS: &[(&str, &str, &str)] = &[
-    ("messages", "thumbnail", "BLOB"),
-    ("messages", "mentions", "TEXT NOT NULL DEFAULT '[]'"),
-    ("chats", "participants", "TEXT NOT NULL DEFAULT '[]'"),
-    ("chats", "read_only", "INTEGER NOT NULL DEFAULT 0"),
-    ("messages", "forwarded", "INTEGER NOT NULL DEFAULT 0"),
-    ("messages", "delivered_at", "INTEGER"),
-    ("messages", "read_at", "INTEGER"),
-    ("chats", "read_through", "INTEGER"),
-    ("chats", "pending_read", "INTEGER"),
-    ("chats", "started_here", "INTEGER NOT NULL DEFAULT 0"),
-];
+// Stable operation numbers in desk_history_store. Neither program text
+// nor data reaches the planner through this interface.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug)]
+enum Field {
+    UpsertChat = 1,
+    EnsureChat = 2,
+    StartChat = 3,
+    Synced = 4,
+    Group = 5,
+    Rename = 6,
+    Archived = 7,
+    Pinned = 8,
+    Muted = 9,
+    MediaIndex = 10,
+    LocalMedia = 11,
+    MediaPaths = 12,
+    Lids = 13,
+    RecentStickers = 14,
+    MissingStickers = 15,
+    UpsertSticker = 16,
+    PhoneStickers = 17,
+    StickerPath = 18,
+    RawRows = 19,
+    Derived = 20,
+    Delete = 21,
+    Raw = 22,
+    Content = 23,
+    Edit = 24,
+    Restore = 25,
+    Resolve = 26,
+    Reactions = 27,
+    UpsertContact = 28,
+    Contact = 29,
+    Contacts = 30,
+    Meta = 31,
+    SetMeta = 32,
+    Clear = 33,
+    Timer = 34,
+    SetTimer = 35,
+    TimerSource = 36,
+    PendingBody = 37,
+}
 fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
     let content: Option<String> = row.get(10)?;
     let last = match content {
@@ -265,36 +198,10 @@ impl Archive {
         Self::prepare(Connection::open_in_memory()?)
     }
 
-    fn prepare(connection: Connection) -> Result<Self> {
-        connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        connection.execute_batch(SCHEMA)?;
-        for (table, column, definition) in MIGRATIONS {
-            let exists = connection
-                .prepare(&format!("PRAGMA table_info({table})"))?
-                .query_map([], |row| row.get::<_, String>(1))?
-                .any(|name| name.as_deref() == Ok(*column));
-            if !exists {
-                connection.execute_batch(&format!(
-                    "ALTER TABLE {table} ADD COLUMN {column} {definition}"
-                ))?;
-            }
-        }
-        search::install(&connection)?;
-        connection.set_prepared_statement_cache_capacity(64);
-        Ok(Self { connection })
-    }
-
     /// Creates a chat or replaces a phone-number title with a better name.
     pub fn upsert_chat(&self, chat: &Chat) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO chats (id, name, kind, last_activity, unread, archived, pinned, muted_until)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                last_activity = MAX(last_activity, excluded.last_activity),
-                archived = excluded.archived,
-                pinned = excluded.pinned,
-                muted_until = excluded.muted_until",
+            catalog::template(Field::UpsertChat)?,
             params![
                 chat.id,
                 chat.name,
@@ -312,7 +219,7 @@ impl Archive {
     /// Inserts a chat row only when missing.
     pub fn ensure_chat(&self, id: &str, name: &str) -> Result<()> {
         self.connection.execute(
-            "INSERT OR IGNORE INTO chats (id, name, kind) VALUES (?1, ?2, ?3)",
+            catalog::template(Field::EnsureChat)?,
             params![id, name, kind_name(ChatKind::from_id(id))],
         )?;
         Ok(())
@@ -322,7 +229,7 @@ impl Archive {
     /// history on the phone. An existing chat keeps its row and is not marked.
     pub fn start_chat(&self, id: &str, name: &str) -> Result<()> {
         self.connection.execute(
-            "INSERT OR IGNORE INTO chats (id, name, kind, started_here) VALUES (?1, ?2, ?3, 1)",
+            catalog::template(Field::StartChat)?,
             params![id, name, kind_name(ChatKind::from_id(id))],
         )?;
         Ok(())
@@ -330,10 +237,8 @@ impl Archive {
 
     /// Clears the started-here mark once history sync brings the chat.
     pub fn mark_synced(&self, id: &str) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET started_here = 0 WHERE id = ?1 AND started_here <> 0",
-            [id],
-        )?;
+        self.connection
+            .execute(catalog::template(Field::Synced)?, [id])?;
         Ok(())
     }
 
@@ -346,7 +251,7 @@ impl Archive {
         read_only: bool,
     ) -> Result<()> {
         self.connection.execute(
-            "UPDATE chats SET name = COALESCE(?2, name), participants = ?3, read_only = ?4 WHERE id = ?1",
+            catalog::template(Field::Group)?,
             params![
                 id,
                 name,
@@ -358,34 +263,26 @@ impl Archive {
     }
 
     pub fn rename_chat(&self, id: &str, name: &str) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET name = ?2 WHERE id = ?1",
-            params![id, name],
-        )?;
+        self.connection
+            .execute(catalog::template(Field::Rename)?, params![id, name])?;
         Ok(())
     }
 
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET archived = ?2 WHERE id = ?1",
-            params![id, archived],
-        )?;
+        self.connection
+            .execute(catalog::template(Field::Archived)?, params![id, archived])?;
         Ok(())
     }
 
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET pinned = ?2 WHERE id = ?1",
-            params![id, pinned],
-        )?;
+        self.connection
+            .execute(catalog::template(Field::Pinned)?, params![id, pinned])?;
         Ok(())
     }
 
     pub fn set_muted(&self, id: &str, until: Option<i64>) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET muted_until = ?2 WHERE id = ?1",
-            params![id, until],
-        )?;
+        self.connection
+            .execute(catalog::template(Field::Muted)?, params![id, until])?;
         Ok(())
     }
 
@@ -416,8 +313,11 @@ impl Archive {
     pub fn received_media_paths(&self) -> Result<Vec<(String, String, std::path::PathBuf)>> {
         // Build once on first storage pressure. Unbounded desktop archives
         // never pay the migration or ongoing index maintenance cost.
-        self.connection.execute_batch(MEDIA_INDEX)?;
-        let mut statement = self.connection.prepare_cached(LOCAL_MEDIA)?;
+        self.connection
+            .execute_batch(catalog::template(Field::MediaIndex)?)?;
+        let mut statement = self
+            .connection
+            .prepare_cached(catalog::template(Field::LocalMedia)?)?;
         let mut rows = statement.query([])?;
         let mut protected = std::collections::HashSet::new();
         let mut received = Vec::new();
@@ -440,10 +340,9 @@ impl Archive {
 
     /// Returns all recorded attachment paths.
     pub fn media_paths(&self) -> Result<Vec<(String, String, std::path::PathBuf)>> {
-        let mut statement = self.connection.prepare(
-            "SELECT chat, id, json_extract(content, '$.media.path') AS path
-             FROM messages WHERE path IS NOT NULL",
-        )?;
+        let mut statement = self
+            .connection
+            .prepare(catalog::template(Field::MediaPaths)?)?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get(0)?,
@@ -454,29 +353,17 @@ impl Archive {
         rows.collect()
     }
 
-    /// Stores a privacy id to phone-number mapping without JID domains.
-    pub fn put_lid(&self, lid: &str, pn: &str) -> Result<()> {
-        let transaction = self.connection.unchecked_transaction()?;
-        self.connection.execute(
-            "INSERT INTO lids (lid, pn) VALUES (?1, ?2) ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
-            params![lid, pn],
-        )?;
-        let from = format!("{lid}@lid");
-        let into = format!("{pn}@s.whatsapp.net");
-        self.merge_chat_identity(&from, &into)?;
-        self.merge_group_recipient(&from, &into)?;
-        transaction.commit()
-    }
-
     pub fn lids(&self) -> Result<Vec<(String, String)>> {
-        let mut statement = self.connection.prepare("SELECT lid, pn FROM lids")?;
+        let mut statement = self.connection.prepare(catalog::template(Field::Lids)?)?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.collect()
     }
 
     /// Returns downloaded chat stickers for the picker, newest first.
     pub fn recent_stickers(&self, limit: usize) -> Result<Vec<ArchivedSticker>> {
-        let mut statement = self.connection.prepare(RECENT_STICKERS)?;
+        let mut statement = self
+            .connection
+            .prepare(catalog::template(Field::RecentStickers)?)?;
         let rows = statement.query_map(params![limit as i64], |row| {
             Ok(ArchivedSticker {
                 last_used: row.get(1)?,
@@ -505,7 +392,9 @@ impl Archive {
         limit: usize,
         after: Option<&MissingSticker>,
     ) -> Result<Vec<MissingSticker>> {
-        let mut statement = self.connection.prepare(MISSING_STICKERS)?;
+        let mut statement = self
+            .connection
+            .prepare(catalog::template(Field::MissingStickers)?)?;
         let rows = statement.query_map(
             params![
                 limit as i64,
@@ -535,11 +424,7 @@ impl Archive {
         weight: f32,
     ) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO stickers (hash, raw, last_used, weight) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(hash) DO UPDATE SET
-                 raw = excluded.raw,
-                 last_used = MAX(stickers.last_used, excluded.last_used),
-                 weight = excluded.weight",
+            catalog::template(Field::UpsertSticker)?,
             params![hash, raw, last_used, weight as f64],
         )?;
         Ok(())
@@ -547,11 +432,9 @@ impl Archive {
 
     /// Returns recent phone stickers by latest use.
     pub fn phone_stickers(&self) -> Result<Vec<PhoneSticker>> {
-        let mut statement = self.connection.prepare(
-            "SELECT hash, raw, last_used, path FROM stickers
-             ORDER BY last_used DESC, weight DESC
-             LIMIT 120",
-        )?;
+        let mut statement = self
+            .connection
+            .prepare(catalog::template(Field::PhoneStickers)?)?;
         let rows = statement.query_map([], |row| {
             Ok(PhoneSticker {
                 hash: row.get(0)?,
@@ -567,7 +450,7 @@ impl Archive {
 
     pub fn set_sticker_path(&self, hash: &str, path: &Path) -> Result<()> {
         self.connection.execute(
-            "UPDATE stickers SET path = ?2 WHERE hash = ?1",
+            catalog::template(Field::StickerPath)?,
             params![hash, path.to_string_lossy()],
         )?;
         Ok(())
@@ -577,7 +460,7 @@ impl Archive {
     pub fn rows_with_raw(&self) -> Result<Vec<(String, String, Vec<u8>)>> {
         let mut statement = self
             .connection
-            .prepare("SELECT chat, id, raw FROM messages WHERE raw IS NOT NULL")?;
+            .prepare(catalog::template(Field::RawRows)?)?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.collect()
     }
@@ -593,8 +476,7 @@ impl Archive {
         forwarded: bool,
     ) -> Result<()> {
         self.connection.execute(
-            "UPDATE messages SET content = ?3, mentions = ?4, thumbnail = COALESCE(?5, thumbnail), forwarded = ?6
-             WHERE chat = ?1 AND id = ?2",
+            catalog::template(Field::Derived)?,
             params![
                 chat,
                 id,
@@ -608,21 +490,18 @@ impl Archive {
     }
 
     pub fn delete_message(&self, chat: &str, id: &str) -> Result<bool> {
-        let deleted = self.connection.execute(
-            "DELETE FROM messages WHERE chat = ?1 AND id = ?2",
-            params![chat, id],
-        )?;
+        let deleted = self
+            .connection
+            .execute(catalog::template(Field::Delete)?, params![chat, id])?;
         Ok(deleted > 0)
     }
 
     /// Returns a message's raw protobuf for attachment downloads.
     pub fn raw(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
         self.connection
-            .query_row(
-                "SELECT raw FROM messages WHERE chat = ?1 AND id = ?2",
-                params![chat, id],
-                |row| row.get(0),
-            )
+            .query_row(catalog::template(Field::Raw)?, params![chat, id], |row| {
+                row.get(0)
+            })
             .optional()
             .map(Option::flatten)
     }
@@ -635,7 +514,7 @@ impl Archive {
         edited: bool,
     ) -> Result<bool> {
         let changed = self.connection.execute(
-            "UPDATE messages SET content = ?3, edited = ?4 WHERE chat = ?1 AND id = ?2",
+            catalog::template(Field::Content)?,
             params![
                 chat,
                 id,
@@ -655,7 +534,7 @@ impl Archive {
         mentions: &[crate::model::MentionRef],
     ) -> Result<bool> {
         let changed = self.connection.execute(
-            "UPDATE messages SET content = ?3, mentions = ?4, edited = 1 WHERE chat = ?1 AND id = ?2",
+            catalog::template(Field::Edit)?,
             params![
                 chat,
                 id,
@@ -670,7 +549,7 @@ impl Archive {
     /// a local edit or delete that could not be sent.
     pub fn restore_content(&self, chat: &str, id: &str, previous: &Message) -> Result<bool> {
         let changed = self.connection.execute(
-            "UPDATE messages SET content = ?3, mentions = ?4, edited = ?5 WHERE chat = ?1 AND id = ?2",
+            catalog::template(Field::Restore)?,
             params![
                 chat,
                 id,
@@ -689,7 +568,7 @@ impl Archive {
         };
         let pn: Option<String> = self
             .connection
-            .prepare_cached("SELECT pn FROM lids WHERE lid = ?1")?
+            .prepare_cached(catalog::template(Field::Resolve)?)?
             .query_row([lid], |row| row.get(0))
             .optional()?;
         Ok(pn.map_or_else(|| id.to_owned(), |pn| format!("{pn}@s.whatsapp.net")))
@@ -745,7 +624,7 @@ impl Archive {
             });
         }
         self.connection.execute(
-            "UPDATE messages SET reactions = ?3 WHERE chat = ?1 AND id = ?2",
+            catalog::template(Field::Reactions)?,
             params![
                 chat,
                 id,
@@ -757,10 +636,7 @@ impl Archive {
 
     pub fn upsert_contact(&self, contact: &Contact) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO contacts (id, full_name, push_name) VALUES (?1, ?2, ?3)
-             ON CONFLICT(id) DO UPDATE SET
-                full_name = COALESCE(excluded.full_name, full_name),
-                push_name = COALESCE(excluded.push_name, push_name)",
+            catalog::template(Field::UpsertContact)?,
             params![contact.id, contact.full_name, contact.push_name],
         )?;
         Ok(())
@@ -769,24 +645,20 @@ impl Archive {
     /// Returns a contact by id.
     pub fn contact(&self, id: &str) -> Result<Option<Contact>> {
         self.connection
-            .query_row(
-                "SELECT id, full_name, push_name FROM contacts WHERE id = ?1",
-                params![id],
-                |row| {
-                    Ok(Contact {
-                        id: row.get(0)?,
-                        full_name: row.get(1)?,
-                        push_name: row.get(2)?,
-                    })
-                },
-            )
+            .query_row(catalog::template(Field::Contact)?, params![id], |row| {
+                Ok(Contact {
+                    id: row.get(0)?,
+                    full_name: row.get(1)?,
+                    push_name: row.get(2)?,
+                })
+            })
             .optional()
     }
 
     pub fn contacts(&self) -> Result<Vec<Contact>> {
         let mut statement = self
             .connection
-            .prepare("SELECT id, full_name, push_name FROM contacts")?;
+            .prepare(catalog::template(Field::Contacts)?)?;
         let rows = statement.query_map([], |row| {
             Ok(Contact {
                 id: row.get(0)?,
@@ -799,19 +671,15 @@ impl Archive {
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         self.connection
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
-            )
+            .query_row(catalog::template(Field::Meta)?, params![key], |row| {
+                row.get(0)
+            })
             .optional()
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        )?;
+        self.connection
+            .execute(catalog::template(Field::SetMeta)?, params![key, value])?;
         Ok(())
     }
 
@@ -820,9 +688,8 @@ impl Archive {
         // One transaction, so a failure part-way keeps the old data whole
         // instead of leaving a partial wipe.
         let transaction = self.connection.unchecked_transaction()?;
-        self.connection.execute_batch(
-            "DELETE FROM group_receipts; DELETE FROM messages; DELETE FROM chats; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM chat_timers; DELETE FROM stickers;",
-        )?;
+        self.connection
+            .execute_batch(catalog::template(Field::Clear)?)?;
         transaction.commit()
     }
 }

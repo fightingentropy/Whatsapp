@@ -278,7 +278,7 @@ fn plans(a: &Archive) -> anyhow::Result<Vec<String>> {
         );
         indexes.push(index.to_owned());
     }
-    let engine = crate::desktop_text::current().context("missing launcher")?;
+    let engine = super::engine()?;
     let mut bytes = [0u8; 768];
     for (op, flags, limit, found) in [
         (0, 0, 0, u64::MAX),
@@ -513,6 +513,50 @@ fn measurements(old: &Original, new: &Archive) -> Result<Value> {
         2,
         insert_messages(replay.iter().map(|m| (m, None)))
     );
+    // Use fresh, already migrated connections for every comparison.
+    // Seed the duplicate histories outside the timing interval. Never
+    // benchmark a merge by replaying the same completed identity move.
+    for name in ["existing_schema", "identity_merge"] {
+        let mut samples = [Vec::new(), Vec::new()];
+        for i in 0..12 {
+            for side in [i % 2, 1 - i % 2] {
+                let db = Archive::in_memory()?.connection;
+                let start;
+                let db = if name == "existing_schema" {
+                    start = Instant::now();
+                    if side == 0 {
+                        Original::prepare(db)?.connection
+                    } else {
+                        Archive::prepare(db)?.connection
+                    }
+                } else {
+                    super::catalog_checks::seed(&db, 7)?;
+                    start = Instant::now();
+                    if side == 0 {
+                        let a = Original { connection: db };
+                        a.put_lid("55", "10")?;
+                        a.connection
+                    } else {
+                        let a = Archive { connection: db };
+                        a.put_lid("55", "10")?;
+                        a.connection
+                    }
+                };
+                let elapsed = start.elapsed().as_nanos() as u64;
+                drop(db);
+                if i != 0 {
+                    samples[side].push(elapsed)
+                }
+            }
+        }
+        let mut sorted = samples.clone();
+        for values in &mut sorted {
+            values.sort_unstable()
+        }
+        data[name] = json!({"calls":1,"rust_ns":samples[0],"dune_ns":samples[1],"median_ns":[sorted[0][5],sorted[1][5]]});
+    }
+    pair!("identity_replay", 10, put_lid("55", "10"));
+    pair!("pending_aliases", 25, pending_lid_merges());
     Ok(data)
 }
 
@@ -546,7 +590,12 @@ fn workers() -> anyhow::Result<usize> {
 }
 
 pub fn compare() -> anyhow::Result<Value> {
+    ensure!(
+        crate::desktop_text::current().is_none(),
+        "worker checks must run without a text renderer"
+    );
     let isolated = workers()?;
+    let catalog = super::catalog_checks::compare()?;
     let (old, new) = sample()?;
     let terms = check_terms()?;
     let indexes = plans(&new)?;
@@ -555,6 +604,6 @@ pub fn compare() -> anyhow::Result<Value> {
     let checks = compare_history(&old, &new)?;
     let timings = measurements(&old, &new)?;
     Ok(
-        json!({"term_comparisons":terms,"history_comparisons":checks,"worker_comparisons":isolated,"group_comparisons":groups,"replay_comparisons":writes,"indexes":indexes,"timing":timings}),
+        json!({"catalog":catalog,"term_comparisons":terms,"history_comparisons":checks,"worker_comparisons":isolated,"group_comparisons":groups,"replay_comparisons":writes,"indexes":indexes,"timing":timings}),
     )
 }

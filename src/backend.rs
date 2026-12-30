@@ -4,6 +4,7 @@
 //! work. Commands and events cross channels, and events wake the UI.
 
 use std::path::PathBuf;
+#[cfg(target_os = "ios")]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -610,85 +611,11 @@ pub enum Event {
     Error(String),
 }
 
-/// Shortest gap between frames drawn for worker events. Repaints are not
-/// vsync-limited, so a burst of events (a reconnect catch-up, a history
-/// chunk) would otherwise draw back-to-back frames.
-#[cfg(not(target_os = "ios"))]
-const EVENT_BATCH: std::time::Duration = std::time::Duration::from_millis(33);
-
-/// When the frame for a worker event should run: at once after a quiet
-/// spell, otherwise one [`EVENT_BATCH`] after the previous event frame.
-/// Returns the delay from `now` and the time of that frame, which may still
-/// lie ahead when a burst has already scheduled it.
-#[cfg(not(target_os = "ios"))]
-fn event_frame(
-    last: Option<std::time::Instant>,
-    now: std::time::Instant,
-) -> (std::time::Duration, std::time::Instant) {
-    match last {
-        // A frame is already scheduled; ask again in case another repaint
-        // superseded that request.
-        Some(last) if last > now => (last - now, last),
-        Some(last) if now - last < EVENT_BATCH => {
-            let due = last + EVENT_BATCH;
-            (due - now, due)
-        }
-        _ => (std::time::Duration::ZERO, now),
-    }
-}
-
-/// Cross-thread window wake handle.
-#[derive(Clone, Default)]
-#[cfg(not(target_os = "ios"))]
-pub struct Waker(
-    Arc<std::sync::Mutex<Option<egui::Context>>>,
-    /// Time of the latest frame drawn or scheduled for a worker event.
-    Arc<std::sync::Mutex<Option<std::time::Instant>>>,
-);
-
-#[cfg(not(target_os = "ios"))]
-impl Waker {
-    pub fn attach(&self, ctx: &egui::Context) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(ctx.clone());
-        *self.1.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
-
-    pub fn detach(&self) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
-
-    pub fn wake(&self) {
-        if let Some(ctx) = self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-            ctx.request_repaint();
-        } else {
-            #[cfg(target_os = "macos")]
-            crate::background::wake();
-        }
-    }
-
-    /// Wakes for worker events. The first event after a quiet spell repaints
-    /// at once, so a reply to the reader's own click is not held back; the
-    /// rest of a burst shares one frame per `EVENT_BATCH`. Input still
-    /// repaints at once.
-    pub fn wake_batched(&self) {
-        if let Some(ctx) = self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-            let mut last = self.1.lock().unwrap_or_else(|p| p.into_inner());
-            let (delay, frame) = event_frame(*last, std::time::Instant::now());
-            *last = Some(frame);
-            ctx.request_repaint_after(delay);
-        } else {
-            #[cfg(target_os = "macos")]
-            crate::background::wake();
-        }
-    }
-
-    /// Schedules a delayed repaint.
-    pub fn wake_after(&self, delay: std::time::Duration) {
-        if let Some(ctx) = self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-            ctx.request_repaint_after(delay);
-        }
-    }
-}
+#[cfg(target_os = "macos")]
+#[path = "backend/desktop.rs"]
+pub mod desktop;
+#[cfg(target_os = "macos")]
+pub use desktop::Waker;
 
 /// iOS delivers events to Swift's main queue without an egui context.
 #[cfg(target_os = "ios")]
@@ -862,7 +789,7 @@ mod status_tests {
 
 #[cfg(all(test, not(target_os = "ios")))]
 mod waker_tests {
-    use super::{EVENT_BATCH, Waker, event_frame};
+    use super::desktop::{EVENT_BATCH, Waker, event_frame};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -883,7 +810,12 @@ mod waker_tests {
         let seen = Arc::clone(&requests);
         ctx.set_request_repaint_callback(move |info| seen.lock().unwrap().push(info.delay));
         let waker = Waker::default();
-        waker.attach(&ctx);
+        // The iOS host tests also compile this worker without the app.
+        // Install the same kind of listener the desktop window supplies.
+        waker.listen(move |delay| match delay {
+            Some(after) => ctx.request_repaint_after(after),
+            None => ctx.request_repaint(),
+        });
         for _ in 0..3 {
             waker.wake_batched();
         }

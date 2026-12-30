@@ -1,6 +1,6 @@
 //! Persist chat timers separately from display metadata, including explicit off.
 
-use super::{Archive, Delivery, OptionalExtension, Result, params, status_rank};
+use super::{Archive, Delivery, Field, OptionalExtension, Result, catalog, params, status_rank};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisappearingTimer {
@@ -13,26 +13,19 @@ pub struct DisappearingTimer {
 impl Archive {
     pub fn chat_timer(&self, chat: &str) -> Result<Option<DisappearingTimer>> {
         self.connection
-            .query_row(
-                "SELECT seconds, updated_at FROM chat_timers WHERE chat = ?1",
-                [chat],
-                |row| {
-                    Ok(DisappearingTimer {
-                        seconds: row.get(0)?,
-                        updated_at: row.get(1)?,
-                    })
-                },
-            )
+            .query_row(catalog::template(Field::Timer)?, [chat], |row| {
+                Ok(DisappearingTimer {
+                    seconds: row.get(0)?,
+                    updated_at: row.get(1)?,
+                })
+            })
             .optional()
     }
 
     /// History can arrive after a live timer change. Never roll it backwards.
     pub fn set_chat_timer(&self, chat: &str, timer: DisappearingTimer) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO chat_timers (chat, seconds, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(chat) DO UPDATE SET seconds = excluded.seconds,
-                 updated_at = excluded.updated_at
-             WHERE excluded.updated_at >= chat_timers.updated_at",
+            catalog::template(Field::SetTimer)?,
             params![chat, timer.seconds, timer.updated_at],
         )?;
         Ok(())
@@ -43,21 +36,16 @@ impl Archive {
     /// no body for a large/missing source prevents reaching past it to stale data.
     pub fn latest_timer_source(&self, chat: &str) -> Result<Option<(i64, Option<Vec<u8>>)>> {
         self.connection
-            .query_row(
-                "SELECT timestamp, CASE WHEN length(raw) <= 262144 THEN raw END
-                 FROM messages WHERE chat = ?1 AND from_me = 0 AND forwarded = 0
-                 ORDER BY timestamp DESC, rowid DESC LIMIT 1",
-                [chat],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .query_row(catalog::template(Field::TimerSource)?, [chat], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()
     }
 
     /// A send cannot leave the worker until its final body is durable for retry.
     pub fn prepare_send_raw(&self, chat: &str, id: &str, raw: &[u8]) -> Result<bool> {
         Ok(self.connection.execute(
-            "UPDATE messages SET raw = ?3 WHERE chat = ?1 AND id = ?2
-                 AND from_me = 1 AND status = ?4",
+            catalog::template(Field::PendingBody)?,
             params![chat, id, raw, status_rank(Delivery::Pending)],
         )? == 1)
     }
