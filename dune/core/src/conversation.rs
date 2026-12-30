@@ -1,4 +1,4 @@
-//! Selected chat metadata and existing local index results. The Dune host
+//! Selected chat metadata and existing local index results. The Blood host
 //! decides layout, presence phrasing, controls and calendar navigation.
 use super::*;
 use whatsapp::util;

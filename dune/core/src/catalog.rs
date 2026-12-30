@@ -1,5 +1,5 @@
 //! Synchronous reads of the already-loaded model on its owner thread.
-//! Dune selects and sorts rows. No protocol data or history loading here.
+//! Blood selects and sorts rows. No protocol data or history loading here.
 use super::*;
 
 /// # Safety
@@ -65,7 +65,7 @@ pub unsafe extern "C" fn wa_project(words: *const u64, len: usize) {
     if words.is_null() || !(5..=120).contains(&len) {
         return;
     }
-    // SAFETY: Dune holds the view for this synchronous call only.
+    // SAFETY: Blood holds the view for this synchronous call only.
     let data = unsafe { std::slice::from_raw_parts(words, len) };
     let n = data[0] as usize;
     if n > 100 || n + 5 > len || len - n - 5 > 15 {

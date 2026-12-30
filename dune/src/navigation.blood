@@ -44,7 +44,7 @@ fn layout_frame(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->ui.engine.Fra
     if !(kind is .Idle){sh.encode(w,kind)}
     kind
 }
-// Keep the standard Dune host event router for timers, clipboard, IME and
+// Keep the standard Blood host event router for timers, clipboard, IME and
 // live resize. Insert a cursor reveal after layout and before GPU encoding.
 fn run_desktop(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State) needs{Host,ui.WindowHost}{
     let empty=ui.engine.HostEvent{kind:0u32,mods:0u32,a:0,b:0,t_ns:0u64}

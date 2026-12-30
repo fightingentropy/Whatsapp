@@ -1,4 +1,4 @@
-//! MP4 and egui adapters for Dune preview playback. The media reader and
+//! MP4 and egui adapters for Blood preview playback. The media reader and
 //! ordinary eight-frame mailbox stay on the worker. Native callbacks can
 //! only transfer pixels to a separate store that lives until the last wait.
 use super::*;

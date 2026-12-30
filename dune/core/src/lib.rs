@@ -1,4 +1,4 @@
-//! Desktop compatibility layer. The Dune host owns the window and inbox.
+//! Desktop compatibility layer. The Blood host owns the window and inbox.
 //! Existing App actions, background loop and rich conversation renderer share
 //! one state object and one worker for the entire lifetime of the process.
 //! No protocol types or pairing strings cross the ABI. Text processing uses
@@ -263,7 +263,7 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
     });
     waker.attach(&ctx);
     app.attach(&ctx);
-    // The left pane is a Dune view. The existing chat component is rendered
+    // The left pane is a Blood view. The existing chat component is rendered
     // into the remaining rectangle and always sees a collapsed stock sidebar.
     let sidebar = app.sidebar_visible;
     app.sidebar_visible = false;

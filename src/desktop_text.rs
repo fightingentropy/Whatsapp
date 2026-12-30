@@ -76,7 +76,7 @@ pub(crate) fn selection(view: egui::Rect, kind: u32, point: &mut egui::Pos2) -> 
             let flags = standalone_selection(view, kind, &mut expected);
             assert!(
                 flags == bits && pos == [expected.x, expected.y],
-                "Dune selection differed from standalone"
+                "Blood selection differed from standalone"
             );
         }
         *point = egui::pos2(pos[0], pos[1]);

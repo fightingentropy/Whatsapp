@@ -1,5 +1,5 @@
 //! Original SQLite history engine for iOS, standalone Cargo and detached comparisons.
-//! The production Dune library excludes this implementation.
+//! The production Blood library excludes this implementation.
 #[cfg(target_os = "macos")]
 use super::Original;
 #[cfg(not(target_os = "macos"))]

@@ -75,7 +75,7 @@ pub(super) fn copy(pass: CopyText, text: &str, rows: &[impl Borrow<Row>]) -> Opt
 
 #[cfg(feature = "demo")]
 pub fn verify() {
-    let engine = crate::desktop_text::current().expect("Dune copy callback");
+    let engine = crate::desktop_text::current().expect("Blood copy callback");
     let row = |body: &str, header: &str| Row {
         header: header.to_owned(),
         body: body.to_owned(),
@@ -102,7 +102,7 @@ pub fn verify() {
     let compare = |text: &str, rows: &[Row], case: usize| {
         assert!(
             copy(engine.copy, text, rows) == super::standalone::refine(text, rows),
-            "Dune copy mismatch at case {case}"
+            "Blood copy mismatch at case {case}"
         );
     };
     for (i, s) in [

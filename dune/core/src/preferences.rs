@@ -1,4 +1,4 @@
-//! Public, non-secret preferences exposed to Dune. Never serialize the
+//! Public, non-secret preferences exposed to Blood. Never serialize the
 //! Settings struct itself. Key entry stays inside the account controls.
 use super::*;
 use whatsapp::settings::ThemeChoice;

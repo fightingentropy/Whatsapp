@@ -1,6 +1,6 @@
 namespace whatsapp
 
-// The model calls the shared Dune directory projection synchronously. The
+// The model calls the shared Blood directory projection synchronously. The
 // window pages its ordered indices and fetches the exact navigation ID only
 // when requested. No per-field search round trips or retained pointers.
 const ARCHIVED:u64=1

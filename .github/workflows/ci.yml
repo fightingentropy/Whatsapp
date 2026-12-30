@@ -74,7 +74,7 @@ jobs:
           path: ${{ runner.temp }}/whatsapp-*.png
 
   dune:
-    name: Dune desktop
+    name: Blood desktop
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -93,14 +93,14 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-targets --all-features
-      - name: Install the pinned Dune SDK
-        if: vars.DUNE_SDK_URL != ''
+      - name: Install the pinned Blood SDK
+        if: (vars.BLOOD_SDK_URL != '' || vars.DUNE_SDK_URL != '')
         env:
-          DUNE_SDK_URL: ${{ vars.DUNE_SDK_URL }}
-          DUNE_SDK_SHA256: ${{ vars.DUNE_SDK_SHA256 }}
+          BLOOD_SDK_URL: ${{ vars.BLOOD_SDK_URL || vars.DUNE_SDK_URL }}
+          BLOOD_SDK_SHA256: ${{ vars.BLOOD_SDK_SHA256 || vars.DUNE_SDK_SHA256 }}
         run: bash scripts/ci-sdk.sh
       - name: Exercise the packaged window on synthetic conversations
-        if: vars.DUNE_SDK_URL != ''
+        if: (vars.BLOOD_SDK_URL != '' || vars.DUNE_SDK_URL != '')
         run: |
           cargo fetch --manifest-path dune/core/Cargo.toml --locked --target aarch64-apple-darwin
           bash packaging/macos/build-app.sh

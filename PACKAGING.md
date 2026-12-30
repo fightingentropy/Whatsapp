@@ -9,7 +9,7 @@ The artifact is `whatsapp-vX.Y.Z-macos-arm64.dmg` and contains
 
 ## Local build
 
-Install the matching Blood Dune SDK and Rust toolchain as described in
+Install the matching Blood SDK and Rust toolchain as described in
 [Build and run](README.md#build-and-run). Run on an Apple Silicon Mac with
 the locked dependencies cached, CMake and Xcode Command Line Tools.
 
@@ -17,7 +17,7 @@ the locked dependencies cached, CMake and Xcode Command Line Tools.
 bash packaging/macos/build-local.sh
 ```
 
-The helper selects the repository-pinned compiler through rustup, builds the Dune launcher and the in-process ARM64 library, stages and signs the app in a
+The helper selects the repository-pinned compiler through rustup, builds the Blood launcher and the in-process ARM64 library, stages and signs the app in a
 fresh temporary directory, creates and verifies the DMG, then writes
 `dist/Whatsapp-VERSION-local-arm64.dmg`. An optional first argument
 chooses another `.dmg` output path. It uses the same bundle and disk-image
@@ -42,7 +42,7 @@ creates a DMG, verifies its signature and notarization, then publishes it and
 not produce a successful public release: the final notarization check fails.
 No Linux/Windows packages, AUR recipes, upstream tap or website are published.
 
-Set DUNE_SDK_URL and DUNE_SDK_SHA256 as repository variables. Both the
+Set BLOOD_SDK_URL and BLOOD_SDK_SHA256 as repository variables. Both the
 release and the optional packaged CI checks use a pinned HTTPS tar.gz
 containing `blood`, `std-store`, license notices and `src/` at the archive root.
 The SDK setup adds that directory to PATH for subsequent steps. The

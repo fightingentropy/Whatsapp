@@ -1,4 +1,4 @@
-//! Host side of the Dune history pager. Model ownership, clocks and backend
+//! Host side of the Blood history pager. Model ownership, clocks and backend
 //! commands stay here. Only scalar facts and temporary row tokens cross the ABI.
 use super::{App, ChatId, Command, Conversation, Instant, LinkStatus, Message};
 use crate::desktop_text::current;

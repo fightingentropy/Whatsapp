@@ -374,7 +374,7 @@ pub(super) fn sheet<const N: usize>(kind: u32, f: u32) -> Plan<N> {
 pub(super) fn check<const N: usize>(kind: u32, f: u32, actual: &Plan<N>) {
     let expected = sheet::<N>(kind, f);
     if matches!(kind, 12 | 13) {
-        // Dune uses the same Mac-specific text in Metal and recovery.
+        // Blood uses the same Mac-specific text in Metal and recovery.
         // The standalone harness has platform-specific key names.
         assert!(
             actual

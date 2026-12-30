@@ -77,7 +77,7 @@ pub fn refine(copied: &str, rows: &[impl Borrow<Row>]) -> Option<String> {
         #[cfg(feature = "demo")]
         assert!(
             output == standalone::refine(copied, rows),
-            "Dune transcript differed from standalone"
+            "Blood transcript differed from standalone"
         );
         return output;
     }

@@ -2,7 +2,7 @@
 #import "Host.h"
 
 // One attached child layer for the existing rich chat component. The parent
-// Dune Metal layer remains responsible for the window and the chat browser.
+// Blood Metal layer remains responsible for the window and the chat browser.
 static id<MTLDevice> gpu;
 static id<MTLCommandQueue> paintQueue;
 static id<MTLRenderPipelineState> pipeline;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare a detached prior agent with a Dune executable staged without any dylib.
+"""Compare a detached prior agent with a Blood executable staged without any dylib.
 
 The reference directory needs the 'whatsapp' launcher and its own detached
 'libwhatsapp_fixture.dylib'. The candidate is just the new 'whatsapp' file.

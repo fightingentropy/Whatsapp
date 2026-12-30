@@ -204,7 +204,7 @@ fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
         #[cfg(feature = "demo")]
         assert!(
             spans == standalone::parse(text, mentions),
-            "Dune markup differed from standalone"
+            "Blood markup differed from standalone"
         );
         return spans;
     }

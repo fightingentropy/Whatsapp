@@ -104,7 +104,7 @@ pub(super) fn verify() {
     for flags in 0..8 {
         Sheet::new(21, flags);
     }
-    assert!(Sheet::new(13, 0).label(4).contains("Blood Dune"));
+    assert!(Sheet::new(13, 0).label(4).contains("Blood, Rust"));
     for h in [0., 320., 420., 600., 730., 920., 1320.] {
         for kind in [10, 11, 12] {
             layout(kind, h, 0., &mut [0.; 8]);

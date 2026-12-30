@@ -1,5 +1,5 @@
 //! Compatibility API for standalone Rust clients of the archive reader.
-//! The Dune app does not compile or load this module.
+//! The Blood app does not compile or load this module.
 use super::*;
 
 /// Only these operations can be selected by the desktop program.

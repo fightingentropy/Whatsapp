@@ -3,7 +3,7 @@
 # Whatsapp
 
 A small native WhatsApp companion for **Apple Silicon Macs (M1 and newer)**.
-Built with Blood Dune, AppKit, Metal, Rust, [egui](https://github.com/emilk/egui) and
+Built with Blood, AppKit, Metal, Rust, [egui](https://github.com/emilk/egui) and
 [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust). Warm paper and
 charcoal surfaces with a single ink accent (shared with health.erlin.org), soft
 rounded tiles instead of borders, a large handset-and-chat mark on a dark Dock
@@ -301,8 +301,8 @@ The selected September 2026 upstream ports and deferred changes are recorded in
 ## Build and run
 
 Use macOS 15 or newer on Apple Silicon with Xcode Command Line Tools, CMake,
-rustup and the `blood` launcher on PATH. Install the Blood Dune SDK in
-`~/.local/share/blood` or set `DUNE_ROOT` to its directory.
+rustup and the `blood` launcher on PATH. Install the Blood SDK in
+`~/.local/share/blood` or set `BLOOD_ROOT` to its directory.
 The repository pins Rust 1.98.0. Prepare locked dependencies once, then build
 and test a signed local bundle with the following commands.
 
@@ -317,7 +317,7 @@ The installer requires a stable Developer ID, verifies the app and library,
 and rolls back if its isolated checks fail. Quit the app first, including
 any menu-bar process. For a first installation supply CODESIGN_IDENTITY.
 
-The [Dune desktop](dune/README.md) draws the inbox, conversation header,
+The [Blood desktop](dune/README.md) draws the inbox, conversation header,
 in-chat search, calendar, Settings, About and keyboard shortcut sheets.
 The inbox, keyboard navigation and forwarding picker share one Blood query
 engine. It orders chats, searches local previews and filters writable destinations.
@@ -344,7 +344,7 @@ geometry and retains the multiline input widget, media controls, archive,
 read-only SQLite adapter, device linking and messaging engine. Use `--renderer open-gl` for
 renderer recovery. The Cargo diagnostic harness and older measurements in
 [PERFORMANCE.md](PERFORMANCE.md) cover the compatibility renderer. Use the
-Dune test script above to check the packaged window.
+Blood test script above to check the packaged window.
 
 Offline measurements (no linked account required):
 
@@ -469,7 +469,7 @@ The standalone diagnostic binary is still named `whatsapp`. Its workspace
 package is now `whatsapp-cli`. The commands below run from the repository
 root. For a separate Cargo installation on a Mac, use
 `cargo install --locked --path cli --features whatsapp/metal`. Omit the
-feature for an OpenGL-only build. The signed app uses the Dune packaging
+feature for an OpenGL-only build. The signed app uses the Blood packaging
 commands above.
 
 ```sh

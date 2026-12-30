@@ -36,10 +36,10 @@ jobs:
         with:
           key: macos-arm64
 
-      - name: Verify and install the pinned Blood Dune SDK
+      - name: Verify and install the pinned Blood SDK
         env:
-          DUNE_SDK_URL: ${{ vars.DUNE_SDK_URL }}
-          DUNE_SDK_SHA256: ${{ vars.DUNE_SDK_SHA256 }}
+          BLOOD_SDK_URL: ${{ vars.BLOOD_SDK_URL || vars.DUNE_SDK_URL }}
+          BLOOD_SDK_SHA256: ${{ vars.BLOOD_SDK_SHA256 || vars.DUNE_SDK_SHA256 }}
         run: bash scripts/ci-sdk.sh
       - name: Build Apple Silicon
         run: |

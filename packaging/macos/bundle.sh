@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Whatsapp.app from Dune and its linked-account library on macOS.
+# Build Whatsapp.app from Blood and its linked-account library on macOS.
 #
 #   packaging/macos/bundle.sh <binary> <output.app> <version> <core.dylib>
 #
@@ -14,7 +14,7 @@ binary="$1"
 app="$2"
 version="$3"
 core="$4"
-sdk="${DUNE_ROOT:-$HOME/.local/share/blood}"
+sdk="${BLOOD_ROOT:-${DUNE_ROOT:-$HOME/.local/share/blood}}"
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $app == *.app && ! -e $app && ! -L $app ]]
 [[ $(basename "$core") = libwhatsapp_core.dylib && $(lipo -archs "$core") = arm64 ]]
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -35,7 +35,7 @@ sed "s/__VERSION__/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 cp "$here/../../LICENSE" "$app/Contents/Resources/LICENSE"
 
 for notice in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
-    cp "$sdk/$notice" "$app/Contents/Resources/Dune-$notice"
+    cp "$sdk/$notice" "$app/Contents/Resources/Blood-$notice"
 done
 icon_temp="$(mktemp -d)"
 trap 'rm -rf "$icon_temp"' EXIT

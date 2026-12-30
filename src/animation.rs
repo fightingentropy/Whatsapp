@@ -68,7 +68,7 @@ struct Playing {
     texture: Option<(usize, TextureHandle)>,
     bytes: usize,
     total: Duration,
-    // Dune searches cumulative frame deadlines without scanning image metadata.
+    // Blood searches cumulative frame deadlines without scanning image metadata.
     ends: Vec<u64>,
     started: Instant,
     last_drawn: Instant,

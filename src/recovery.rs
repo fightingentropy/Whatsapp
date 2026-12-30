@@ -1,4 +1,4 @@
-//! Recovery renderer and diagnostics shared with the packaged Dune client.
+//! Recovery renderer and diagnostics shared with the packaged Blood client.
 
 use crate::{app, backend, paths, settings, single_instance};
 

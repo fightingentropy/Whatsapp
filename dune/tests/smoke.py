@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the shipped Dune window against a detached, offline demo core.
+"""Exercise the shipped Blood window against a detached, offline demo core.
 
 Neither production code for creating a linked worker nor a user profile is
 required. No device interactions, message sends or networking are tested.
@@ -176,7 +176,7 @@ def main():
             shots[scene] = image_test(target)
         assert len(set(shots.values())) >= 7
         assert not list(home.rglob("session.db"))
-        print(f"{len(shots)} offline Dune and Metal scenes passed from {source}")
+        print(f"{len(shots)} offline Blood and Metal scenes passed from {source}")
 
 if __name__=="__main__":
     main()

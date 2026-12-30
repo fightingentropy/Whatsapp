@@ -108,7 +108,7 @@ pub fn verify(layout: ConversationLayout, dir: &std::path::Path) {
     app.shutdown();
 }
 
-// Exercise the same Dune policy and path gate as a desktop drop, without
+// Exercise the same Blood policy and path gate as a desktop drop, without
 // opening a pasteboard, attaching a worker or submitting the composer.
 pub fn verify_drops(policy: extern "C" fn(u32, *mut u8, usize) -> u64, dir: &std::path::Path) {
     use super::events::dropped_files;

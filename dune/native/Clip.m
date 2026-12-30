@@ -1,4 +1,4 @@
-// VideoToolbox adapter for the Dune animated preview scheduler. No globals,
+// VideoToolbox adapter for the Blood animated preview scheduler. No globals,
 // UI state, files or network. One synchronous call owns a session and waits
 // for all callbacks before returning, including cancellation and failure.
 #import "Clip.h"

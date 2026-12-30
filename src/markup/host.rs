@@ -1,4 +1,4 @@
-//! Translate Dune's per-scalar source roles to egui spans. The same adapter
+//! Translate Blood's per-scalar source roles to egui spans. The same adapter
 //! supplies plain-text previews and the clickable ranges of painted messages.
 use super::{Mention, Span};
 use crate::desktop_text::Markup;
@@ -91,7 +91,7 @@ pub(super) fn parse(pass: Markup, text: &str, mentions: &[Mention]) -> Vec<Span>
 /// supplied text, whether a comparison succeeds or fails.
 #[cfg(feature = "demo")]
 pub fn verify() {
-    let engine = crate::desktop_text::current().expect("Dune markup callback");
+    let engine = crate::desktop_text::current().expect("Blood markup callback");
     let users = [
         Mention {
             user: "003900001".into(),
@@ -105,7 +105,7 @@ pub fn verify() {
     let check = |case: usize, line: &str| {
         assert!(
             parse(engine.markup, line, &users) == super::standalone::parse(line, &users),
-            "Dune markup mismatch at case {case}"
+            "Blood markup mismatch at case {case}"
         );
     };
     for (case, line) in [

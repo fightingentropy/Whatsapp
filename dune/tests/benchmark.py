@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two Blood Dune launchers and their own detached demo libraries."""
+"""Compare two Blood launchers and their own detached demo libraries."""
 import argparse
 from contextlib import contextmanager
 import json

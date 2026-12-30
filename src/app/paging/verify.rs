@@ -275,7 +275,7 @@ fn replay(root: &std::path::Path) {
 
 #[cfg(feature = "demo")]
 impl App {
-    /// Dedicated detached fixture, invoked only from the Dune demo library.
+    /// Dedicated detached fixture, invoked only from the Blood demo library.
     pub fn verify_paging(root: &std::path::Path) {
         assert!(current().is_some());
         transitions();

@@ -127,7 +127,7 @@ static void Menu(NSString *key){
         flags=(phone?8:0)|([chat[@"pinned"] boolValue]?64:0)|([chat[@"archived"] boolValue]?128:0)
             |([chat[@"muted"] boolValue]?256:0)|([chat[@"unread"] integerValue]?16384:0)|(current?32768:0);
     }
-    // Dune decides visibility, captions and order. Only recognized roles
+    // Blood decides visibility, captions and order. Only recognized roles
     // can bind to existing commands on the selected model identifier.
     uint8_t bytes[512];
     size_t end=desk_controls(key.length?15:16,flags,bytes,sizeof bytes);
@@ -162,7 +162,7 @@ static void Menu(NSString *key){
     [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
 }
 @implementation WAHost
-// The Dune sidebar and empty state are outside the rich editor's NSView.
+// The Blood sidebar and empty state are outside the rich editor's NSView.
 // Register the window as a fallback and use the same admission path.
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender{return [Host.pane draggingEntered:sender];}
 - (void)draggingExited:(id<NSDraggingInfo>)sender{[Host.pane draggingExited:sender];}

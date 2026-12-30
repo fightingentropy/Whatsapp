@@ -37,7 +37,7 @@ fn sync_preferences(mut s:State) needs{Host}{
     add_pref(mut p,"Account","Account",if s.name==""{"Linked device"}else{s.name},"View your profile, phone number or unlink this computer.")
     add_pref(mut p,"Files","Files","Archive and downloads","Open the message archive folder, downloaded attachments or log of this run.")
     let version=text("pref.version")
-    add_pref(mut p,"about","About","Whatsapp ${version}","Blood Dune for macOS")
+    add_pref(mut p,"about","About","Whatsapp ${version}","Blood for macOS")
     s.prefs=move p
 }
 fn matches_pref(row:Preference,query:str)->bool{

@@ -78,7 +78,7 @@ impl Layout {
         let _ = standalone;
         let result = delegate(host);
         #[cfg(feature = "demo")]
-        assert_eq!(result, standalone(), "Dune conversation layout diverged");
+        assert_eq!(result, standalone(), "Blood conversation layout diverged");
         result
     }
 

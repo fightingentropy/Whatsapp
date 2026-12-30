@@ -1,6 +1,6 @@
 namespace whatsapp
 
-// Replay through Dune's input router. AppKit, the pasteboard, live profiles
+// Replay through Blood's input router. AppKit, the pasteboard, live profiles
 // and transport are never involved in this detached screenshot path.
 fn control_scene(scene:str)->bool{
     scene=="dune-switch"||scene=="many-chats,dune-keys"||scene=="settings-search,dune-keys"||

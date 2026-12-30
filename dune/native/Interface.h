@@ -118,7 +118,7 @@ void desk_project(const uint64_t *words,uintptr_t count){
     @autoreleasepool {core.project(words,count);}
 }
 
-// Dune owns the top-level layout. Place the rich Metal widget beneath its
+// Blood owns the top-level layout. Place the rich Metal widget beneath its
 // title and beside its search rail. A host-rendered page covers the widget.
 void desk_surface(uint64_t mode,uint64_t header,uint64_t rail){
     @autoreleasepool {
