@@ -301,7 +301,8 @@ The selected September 2026 upstream ports and deferred changes are recorded in
 ## Build and run
 
 Use macOS 15 or newer on Apple Silicon with Xcode Command Line Tools, CMake,
-rustup and the Blood Dune SDK in ~/.local/share/blood-dune (or set DUNE_ROOT).
+rustup and the `blood` launcher on PATH. Install the Blood Dune SDK in
+`~/.local/share/blood` or set `DUNE_ROOT` to its directory.
 The repository pins Rust 1.98.0. Prepare locked dependencies once, then build
 and test a signed local bundle with the following commands.
 

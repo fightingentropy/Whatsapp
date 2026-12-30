@@ -60,7 +60,9 @@ The desktop worker binds every chat ID, message field and timestamp through rusq
 
 ## Building
 
-Build natively on an Apple Silicon Mac with the repository’s Rust toolchain and dependencies already cached, Xcode command line tools and the pinned Blood Dune SDK. The Dune scripts use `~/.local/share/blood-dune` and its `src` directory by default. Set `DUNE_ROOT` and `DUNE_SOURCE` to override those paths. Set `WHATSAPP_DUNE_CACHE` to an absolute path outside the source and SDK trees for an isolated cache.
+Build natively on an Apple Silicon Mac with the repository’s Rust toolchain and dependencies already cached, Xcode command line tools and the pinned Blood Dune SDK. The scripts run `blood` from PATH, preferring `~/.local/bin`. They use the SDK in `~/.local/share/blood` and its `src` directory by default. Set `DUNE_ROOT` and `DUNE_SOURCE` to override those paths.
+
+Blood shares the SDK's `std-store` and the object cache at `${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs` with other apps. The project keeps its staged sources, executable checksums and Cargo targets in `~/Library/Caches/org.erlin.whatsapp.dune`. Set `WHATSAPP_DUNE_CACHE` to relocate those project files outside the source and SDK trees.
 
 From the repository root, run
 
@@ -70,7 +72,7 @@ dune/scripts/build.sh release
 dune/scripts/core.sh release
 ```
 
-The release build uses the M1 baseline. `scripts/core.sh` selects the compiler pinned by `rust-toolchain.toml` and sets `WHATSAPP_DUNE_TEXT=1` for its Cargo build only. This tells the shared crate to require the launcher's engine. Use this script to produce the packaged library. Always rebuild the window and both libraries together when the callback interface changes. Production and fixture libraries have separate ABI numbers, and a mismatch stops startup. The host’s object cache is scoped to its compiler and target CPU. Cargo uses the repository’s `aarch64-apple-darwin` target and the adapter’s own lockfile. The standalone host finds the library beside it. Bundle the two outputs as follows.
+The release build uses the M1 baseline. `scripts/core.sh` selects the compiler pinned by `rust-toolchain.toml` and sets `WHATSAPP_DUNE_TEXT=1` for its Cargo build only. This tells the shared crate to require the launcher's engine. Use this script to produce the packaged library. Always rebuild the window and both libraries together when the callback interface changes. Production and fixture libraries have separate ABI numbers, and a mismatch stops startup. Cargo uses the repository’s `aarch64-apple-darwin` target and the adapter’s own lockfile. The standalone host finds the library beside it. Bundle the two outputs as follows.
 
 | Build output | Bundle path |
 | --- | --- |

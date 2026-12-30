@@ -14,7 +14,7 @@ binary="$1"
 app="$2"
 version="$3"
 core="$4"
-sdk="${DUNE_ROOT:-$HOME/.local/share/blood-dune}"
+sdk="${DUNE_ROOT:-$HOME/.local/share/blood}"
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $app == *.app && ! -e $app && ! -L $app ]]
 [[ $(basename "$core") = libwhatsapp_core.dylib && $(lipo -archs "$core") = arm64 ]]
 here="$(cd "$(dirname "$0")" && pwd)"

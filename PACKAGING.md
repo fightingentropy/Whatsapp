@@ -44,8 +44,9 @@ No Linux/Windows packages, AUR recipes, upstream tap or website are published.
 
 Set DUNE_SDK_URL and DUNE_SDK_SHA256 as repository variables. Both the
 release and the optional packaged CI checks use a pinned HTTPS tar.gz
-containing blood, the standard library stores, license notices and src/ at
-the archive root. The release job requires both variables. The core tests
+containing `blood`, `std-store`, license notices and `src/` at the archive root.
+The SDK setup adds that directory to PATH for subsequent steps. The
+release job requires both variables. The core tests
 also run without the SDK. Packaging signs the nested library first and the
 application with its microphone entitlement last.
 
