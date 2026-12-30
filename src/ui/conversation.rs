@@ -699,7 +699,18 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                 });
                 return;
             }
-            let id = egui::Id::new("composer-text");
+            let id = app.composer_id();
+            // TextEdit consumes input and collapses unfocused selections during
+            // show(). Hand off focus before the first frame of the new draft.
+            if app.focus_composer
+                && app.image_preview.is_none()
+                && app.video_preview.is_none()
+                && app.dialog.is_none()
+                && app.picker.is_none()
+                && !app.focus_search
+            {
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
             let has_focus = ui.memory(|memory| memory.has_focus(id));
             let enter_sends = app.settings.enter_sends;
             let (typed_colon, typed_at) = ui.input(|input| {
@@ -838,7 +849,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, layout: host::Layout)
                             ui.set_width(field_width - 24.0);
                             // Grow from one to six lines, then scroll.
                             egui::ScrollArea::vertical()
-                                .id_salt("composer-scroll")
+                                .id_salt(("composer-scroll", id))
                                 .max_height(cap)
                                 .min_scrolled_height(0.0)
                                 .auto_shrink([false, true])

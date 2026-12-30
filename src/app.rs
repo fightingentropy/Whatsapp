@@ -2954,9 +2954,14 @@ impl App {
         }
     }
 
+    /// Keep egui's cursor, selection and undo history with the draft they edit.
+    pub(crate) fn composer_id(&self) -> egui::Id {
+        egui::Id::new(("composer-text", self.open_chat.as_deref()))
+    }
+
     /// Inserts text at the composer cursor or end.
     fn insert_in_composer(&mut self, ctx: &egui::Context, text: &str) {
-        let id = egui::Id::new("composer-text");
+        let id = self.composer_id();
         let at = egui::TextEdit::load_state(ctx, id)
             .and_then(|state| state.cursor.char_range())
             .map(|range| range.primary.index.0)
@@ -2967,7 +2972,7 @@ impl App {
     }
 
     fn set_composer_cursor(&self, ctx: &egui::Context, at: usize) {
-        let id = egui::Id::new("composer-text");
+        let id = self.composer_id();
         if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
             state
                 .cursor
@@ -3016,9 +3021,8 @@ impl App {
             self.actions.push(Action::SendFiles(dropped));
         }
         // Handle attachments only when the composer or no field has focus.
-        let composing = ctx.memory(|memory| {
-            memory.has_focus(egui::Id::new("composer-text")) || memory.focused().is_none()
-        });
+        let composing =
+            ctx.memory(|memory| memory.has_focus(self.composer_id()) || memory.focused().is_none());
         if (paste || text_paste)
             && composing
             && self.open_chat.is_some()

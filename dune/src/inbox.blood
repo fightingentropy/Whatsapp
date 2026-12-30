@@ -71,14 +71,26 @@ fn row(s:State,mut v:ui.View<Msg>,c:Colors,i:u64){
         let can_peek=!r.draft&&!r.typing&&r.line!=""
         let open=s.reveal
         if can_pull{
+            // Drag capture suppresses on_click even for a stationary press.
+            // A list refresh can also put a different chat under the pointer.
             v.on_drag{e=>
-                if e.kind is .End&&std.f32.abs(e.dx)<std.f32.abs(e.dy)&&(e.rect.y>=at_top-0.5||open){return .Some(.Pull(e.dy,true))}
+                if e.kind is .Start{return .Some(.PressChat(key.clone()))}
+                if e.kind is .Cancel{return .Some(.PressChat(""))}
+                if e.kind is .End{
+                    let dx=std.f32.abs(e.dx)
+                    let dy=std.f32.abs(e.dy)
+                    if dx<=5.0&&dy<=5.0&&s.pressed_chat==key&&e.x>=e.rect.x&&e.x<e.rect.x+e.rect.w&&e.y>=e.rect.y&&e.y<e.rect.y+e.rect.h{
+                        return .Some(.Select(i))
+                    }
+                    if dy>5.0&&dx<dy&&(e.rect.y>=at_top-0.5||open){return .Some(.Pull(e.dy,true))}
+                    return .Some(.PressChat(""))
+                }
                 .None
             }
         }
         v.on_input{move e=>match move e.kind{
             .Down{button:.Right,..}=>.Send(.Menu(key.clone()))
-            .Move=>if can_peek&&e.x>=e.rect.x+55.0&&e.y>=e.rect.y+31.0{.Send(.Hover(key.clone()))}else{.Send(.Hover(""))}
+            .Move=>if can_peek&&e.x>=55.0&&e.y>=31.0{.Send(.Hover(key.clone()))}else{.Send(.Hover(""))}
             .Leave|.Cancel=>.Send(.Hover(""))
             .Wheel{dx,dy,..}=>if can_pull&&std.f32.abs(dy)>std.f32.abs(dx)&&((dy<0.0&&!open&&e.rect.y>=at_top-0.5)||(open&&dy>0.0)){.Send(.Pull(-dy,false))}else{.Pass}
             _=>.Pass

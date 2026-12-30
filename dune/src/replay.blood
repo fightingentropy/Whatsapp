@@ -177,8 +177,11 @@ fn capture(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->u8 needs{Host,ui.W
         }
         if s.ready&&s.scene=="dune-flow"{
             if stage==0{
-                if s.rows.len()<2{return 4u8}
-                ui.dispatch_with(mut w,mut s,.Select(1),draw,|mut a,move b,move c|on(mut a,move b,move c))
+                // Exercise the actual row hit target with archive pull enabled.
+                if s.rows.len()<2||s.archives==0||s.id==s.rows[1].id{return 4u8}
+                let frame=layout_frame(mut w,mut sh,mut s)
+                let _=sh.present_offscreen(mut w,frame,false)
+                if !replay_row(mut w,mut s,1,90.0,20.0){return 106u8}
             }else if stage==1{
                 if s.id!=s.rows[1].id{return 5u8}
                 ui.dispatch_with(mut w,mut s,.Filter("groups"),draw,|mut a,move b,move c|on(mut a,move b,move c))

@@ -2480,7 +2480,7 @@ mod tests {
         assert_eq!(app.composer, ":");
         assert_eq!(app.emoji_start, Some(0));
         assert_eq!(app.picker, None);
-        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new("composer-text"))));
+        assert!(ctx.memory(|memory| memory.has_focus(app.composer_id())));
 
         frame_with(&mut app, &ctx, vec![egui::Event::Text("gri".into())]);
         render(&mut app, &ctx);
@@ -2503,7 +2503,7 @@ mod tests {
         assert!(app.emoji_start.is_none());
         assert_eq!(app.picker, None);
         assert_eq!(app.settings.recent_emoji.first(), Some(&app.composer));
-        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new("composer-text"))));
+        assert!(ctx.memory(|memory| memory.has_focus(app.composer_id())));
     }
 
     #[test]
@@ -2562,7 +2562,7 @@ mod tests {
 
         assert_eq!(app.composer, ":gri");
         assert!(app.emoji_start.is_none());
-        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new("composer-text"))));
+        assert!(ctx.memory(|memory| memory.has_focus(app.composer_id())));
     }
 
     #[test]
@@ -2600,6 +2600,59 @@ mod tests {
     }
 
     #[test]
+    fn chat_switch_keeps_cursor_and_selection_with_each_draft() {
+        let (_dir, mut app, ctx) = attached();
+        render(&mut app, &ctx);
+        let first = app.open_chat.clone().expect("sample chat");
+        let second = SAMPLES[1].id.to_owned();
+        let switch = |app: &mut App, chat: String| {
+            app.actions.push(crate::model::Action::OpenChat(chat));
+            render(app, &ctx);
+            assert!(ctx.memory(|memory| memory.has_focus(app.composer_id())));
+        };
+        let type_text = |app: &mut App, text: &str| {
+            frame_with(app, &ctx, vec![egui::Event::Text(text.into())]);
+        };
+        type_text(&mut app, "hello there");
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::ArrowLeft, egui::Modifiers::NONE)],
+        );
+        switch(&mut app, second.clone());
+        type_text(&mut app, "two");
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
+        );
+        switch(&mut app, first.clone());
+        type_text(&mut app, "!");
+        assert_eq!(app.composer, "hello ther!e");
+        switch(&mut app, second.clone());
+        type_text(&mut app, "three");
+        assert_eq!(app.composer, "three");
+        app.backend.record_demo_commands();
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        let sent: Vec<_> = app
+            .backend
+            .take_demo_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                crate::backend::Command::SendText { chat, text, .. } => Some((chat, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, vec![(second, "three".to_owned())]);
+        assert!(app.composer.is_empty());
+        assert_eq!(app.draft_for(&first), Some("hello ther!e"));
+    }
+
+    #[test]
     fn escape_returns_from_search_to_the_composer() {
         let (_dir, mut app, ctx) = attached();
         render(&mut app, &ctx);
@@ -2622,7 +2675,7 @@ mod tests {
         render(&mut app, &ctx);
 
         assert!(app.search.is_empty());
-        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new("composer-text"))));
+        assert!(ctx.memory(|memory| memory.has_focus(app.composer_id())));
     }
 
     #[test]
@@ -2642,7 +2695,7 @@ mod tests {
 
         assert_eq!(app.composer, "@Mira ");
         assert!(app.mention_start.is_none());
-        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new("composer-text"))));
+        assert!(ctx.memory(|memory| memory.has_focus(app.composer_id())));
     }
 
     #[test]

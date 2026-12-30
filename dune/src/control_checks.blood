@@ -3,7 +3,7 @@ namespace whatsapp
 // Replay through Dune's input router. AppKit, the pasteboard, live profiles
 // and transport are never involved in this detached screenshot path.
 fn control_scene(scene:str)->bool{
-    scene=="many-chats,dune-keys"||scene=="settings-search,dune-keys"||
+    scene=="dune-switch"||scene=="many-chats,dune-keys"||scene=="settings-search,dune-keys"||
     scene=="dune-keys"||scene=="dune-drops"||scene=="chat-search,dune-keys"||
     scene=="about,dune-backdrop"||scene=="shortcuts,dune-backdrop"
 }
@@ -18,6 +18,15 @@ fn in_view(w:ui.Scene<Msg>,list:ui.Id,id:ui.Id)->bool{
     let .Some(row)=w.rect_of(id) else{return false}
     row.y>=view.y-0.5&&row.y+row.h<=view.y+view.h+0.5
 }
+fn replay_row(mut w:ui.Scene<Msg>,mut s:State,i:u64,left:f32,top:f32,dx:f32=0.0,dy:f32=0.0)->bool needs{Host,ui.WindowHost}{
+    let .Some(row)=w.rect_of(chat_list(s).child("entry").index(i)) else{return false}
+    let x=row.x+left
+    let y=row.y+top
+    replay_event(mut w,mut s,.Down{x:x,y:y})
+    if dx!=0.0||dy!=0.0{replay_event(mut w,mut s,.Move{x:x+dx,y:y+dy})}
+    replay_event(mut w,mut s,.Up{x:x+dx,y:y+dy})
+    true
+}
 fn control_check(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State,stage:u64)->u8 needs{Host,ui.WindowHost}{
     let frame=layout_frame(mut w,mut sh,mut s)
     let _=sh.present_offscreen(mut w,frame,false)
@@ -25,7 +34,41 @@ fn control_check(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State,stage:u64)->u8
     let opt=ui.Mods{opt:true}
     let root=ui.key("workspace")
     let inbox=root.child("inbox").child("search").child("query")
-    if s.scene=="dune-drops"{
+    if s.scene=="dune-switch"{
+        // The detached worker cannot deliver messages. Drive both the list
+        // and the editor so a dropped first character or leaked draft fails.
+        if s.rows.len()<3||s.archives==0{return 107u8}
+        if stage==0{
+            if s.id!=s.rows[0].id{return 108u8}
+            if !replay_row(mut w,mut s,2,22.0,25.0,2.0,1.0){return 109u8}
+            act("typing","","hello")
+        }else if stage==1{
+            if s.id!=s.rows[2].id||s.reveal{return 110u8}
+            act("typing",""," there")
+            if !replay_row(mut w,mut s,0,90.0,43.0){return 111u8}
+            act("typing","","another")
+        }else if stage==2{
+            if s.id!=s.rows[0].id||s.rows[2].line!="Draft: hello there"{return 112u8}
+            if !replay_row(mut w,mut s,2,100.0,19.0){return 113u8}
+            act("typing","","!")
+        }else if stage==3{
+            if s.id!=s.rows[2].id||s.rows[0].line!="Draft: another"{return 114u8}
+            if !replay_row(mut w,mut s,1,105.0,15.0,1.0,45.0){return 115u8}
+        }else if stage==4{
+            if !s.reveal||s.id!=s.rows[2].id{return 116u8}
+            replay_control(mut w,mut s,.Pull(-10.0,true))
+            let _=project(mut s)
+        }else if stage==5{
+            if s.rows[2].line!="Draft: hello there!"{return 117u8}
+            act("key","Enter")
+            act("up","Enter")
+        }else if stage==6{
+            let _=project(mut s)
+        }else{
+            if s.rows[2].draft||s.rows[0].line!="Draft: another"{return 118u8}
+            return 0u8
+        }
+    }else if s.scene=="dune-drops"{
         if stage==0{
             if s.drop_flags!=2||drop_warning(s.drop_flags)!=""{return 97u8}
             s.dragging=true

@@ -45,11 +45,11 @@ struct State {
     query:str="",confirmed_query:str="",offset:u64=0,cursor:u64=0,filter:str="",status:str="Starting",ready:bool=false
     rail_focus:bool=false,pending_find:bool=false,
     show_entry:u64=NONE,show_hit:u64=NONE,dragging:bool=false,drop_flags:u32=1u32,
-    hover_id:str="",hover_no:u64=0,pull:f32=0.0,reveal:bool=false,wheel:u64=0,
+    hover_id:str="",hover_no:u64=0,pressed_chat:str="",pull:f32=0.0,reveal:bool=false,wheel:u64=0,
     host:u64=0,shot:str="",scene:str="",delay:u64=0
 }
 enum Msg {
-    Hover(str), Preview(str,u64), Pull(f32,bool),
+    Hover(str), Preview(str,u64), PressChat(str), Pull(f32,bool),
     Pref(str,str), Panel(str), SettingsQuery(str), FindSettings,
     Navigate(bool), InboxMove(bool), ExitInbox, FindStep(bool), ExitSettings,
     Receive, Tick, Query(str), Choose(str), Calendar, Month(bool), Day(u64), Rail(f32), FocusSearch, Search(str), Select(u64), Action(str), Menu(str), Filter(str), Resize(f32), Find, Move(bool), Escape

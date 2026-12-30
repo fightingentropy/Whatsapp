@@ -38,7 +38,9 @@ fn on(mut s:State,move msg:Msg,move cmds:ui.Cmds<Msg>)->ui.Cmds<Msg> needs{Host,
         .Preview(id,epoch)=>{
             if id==s.hover_id&&epoch==s.hover_no&&!s.blocked{act("preview",id)}
         }
+        .PressChat(id)=>{s.pressed_chat=move id}
         .Pull(delta,drag)=>{
+            if drag{s.pressed_chat=""}
             if !s.blocked&&!s.archived&&s.query==""&&s.offset==0&&s.archives>0{
                 let now=call("clock")
                 if drag||now>s.wheel+200{s.pull=0.0}
@@ -152,7 +154,11 @@ fn on(mut s:State,move msg:Msg,move cmds:ui.Cmds<Msg>)->ui.Cmds<Msg> needs{Host,
             else if !s.settings{cmds.send(.InboxMove(down))}
         }
         .Select(index)=>{
-            if index<s.rows.len(){
+            s.pressed_chat=""
+            if !s.blocked&&index<s.rows.len(){
+                s.rail_focus=false
+                s.cursor=index
+                cmds.focus(ui.Id.none())
                 let r=s.rows[index]
                 if r.kind=="hit"{act("hit",r.id,r.message)}
                 else if r.kind=="contact"{act("contact",r.id,r.name)}

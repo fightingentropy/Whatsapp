@@ -30,7 +30,10 @@ fn presence(mut page:Conversation) needs{Host}{
         let names=text("header.members")
         page.subtitle=if names==""{label.clone()}else{move names}
     }else if role==6{page.subtitle="${label} ${seen}"}
-    else if role==7{page.subtitle=text("header.phone")}
+    else if role==7{
+        let phone=text("header.phone")
+        page.subtitle=if phone==page.title{""}else{move phone}
+    }
     else{page.subtitle=move label}
 }
 fn sync_find(mut p:SearchPanel) needs{Host}{

@@ -18,7 +18,7 @@ import threading
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-SCENES = ("chat", "chat,light", "settings", "settings-search", "empty", "dune-flow", "shortcuts",
+SCENES = ("chat", "chat,light", "settings", "settings-search", "empty", "dune-flow", "dune-switch", "shortcuts",
           "about", "info", "draft", "chat-search", "chat-search-day", "mention",
           "image-preview", "photos", "long", "many-chats", "dune-archive", "many-chats,dune-pages", "dune-markup",
           "chat-search,dune-calendar","settings,dune-settings","dune-pull",

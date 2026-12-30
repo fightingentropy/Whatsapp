@@ -28,18 +28,19 @@ uint64_t desk_cmd(const uint8_t *o,uintptr_t no,const uint8_t *k,uintptr_t nk,co
         if([op isEqual:@"field"]){[Host.window makeFirstResponder:Host.metal];return 0;}
         NSString *key=Decode(k,nk);
         if([op isEqual:@"tip"]){ShowPreview(Decode(v,nv));return 0;}
-        if([op isEqual:@"navigate"]){
+        if([op isEqual:@"navigate"]||[op isEqual:@"open"]||[op isEqual:@"contact"]||[op isEqual:@"hit"]){
             if(key.length&&[Host.inbox[@"linked"] boolValue]&&![Host.inbox[@"blocked"] boolValue]){
+                // Finish pending typing in the outgoing chat. Apply the switch
+                // before AppKit can deliver a keystroke for the new composer.
+                if(Host.refresh)Step();
                 [Host.window makeFirstResponder:Host.pane];
-                Command(op,key,@"",0);
-                // Consume before the next repeat so the next projection sees
-                // the selected model ID even for a batch of key presses.
+                Command(op,key,Decode(v,nv),index);
                 Step();
             }
             return 0;
         }
         if([op isEqual:@"menu"]){Menu(key);return 0;}
-        if([op isEqual:@"open"]||[op isEqual:@"contact"]||[op isEqual:@"hit"]||[op isEqual:@"settings"]||[op isEqual:@"new"]||[op isEqual:@"chats"]||[op isEqual:@"chatFind"]||[op isEqual:@"compose"]){
+        if([op isEqual:@"settings"]||[op isEqual:@"new"]||[op isEqual:@"chats"]||[op isEqual:@"chatFind"]||[op isEqual:@"compose"]){
             [Host.window makeFirstResponder:Host.pane];
         }
         Command(op,key,Decode(v,nv),index);

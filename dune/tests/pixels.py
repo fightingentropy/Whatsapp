@@ -12,8 +12,8 @@ import zlib
 TESTS = Path(__file__).resolve().parent
 BENCH = runpy.run_path(str(TESTS / "benchmark.py"))
 SMOKE = runpy.run_path(str(TESTS / "smoke.py"))
-# All 48 scenes are available on the baseline at 0baaedd.
-SHARED = list(SMOKE["SCENES"])
+# The 0baaedd baseline predates the interactive draft-switching fixture.
+SHARED = [scene for scene in SMOKE["SCENES"] if scene != "dune-switch"]
 
 
 def digest(path):
