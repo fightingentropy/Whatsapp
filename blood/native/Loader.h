@@ -54,7 +54,7 @@ static uint32_t Attach(void){
         w.titlebarAppearsTransparent=YES;w.titleVisibility=NSWindowTitleHidden;
         w.acceptsMouseMovedEvents=YES;w.movableByWindowBackground=NO;
         if(!fixture){
-            if(![w setFrameUsingName:@"org.erlin.whatsapp.blood"])[w setFrameUsingName:@"org.erlin.whatsapp.dune"];
+            [w setFrameUsingName:@"org.erlin.whatsapp.blood"];
             [w setFrameAutosaveName:@"org.erlin.whatsapp.blood"];
         }
         [content addSubview:Host.pane];[Host.pane registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
