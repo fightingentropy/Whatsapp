@@ -11,7 +11,7 @@ Package {
             include_dirs: ["native"]
             c_flags: ["-std=c23","-fobjc-arc"]
             lib_dirs: ["lib"]
-            libs: ["protocol","sqlite3","resolv"]
+            libs: ["protocol","sqlite3","resolv","z"]
             frameworks: ["AVFoundation","AudioToolbox","AVFAudio","Accelerate","UserNotifications","UniformTypeIdentifiers","Security","SystemConfiguration","VideoToolbox","CoreMedia","CoreVideo","PDFKit","AppKit","Foundation","CoreGraphics","ImageIO","Metal","QuartzCore"]
         }
     }

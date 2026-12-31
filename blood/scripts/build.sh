@@ -91,7 +91,7 @@ mkdir -p "$app"/{src,native,lib}
 rsync -rtc --delete "$project/src/" "$app/src/"
 rsync -rtc "$project"/desktop/*.blood "$app/src/"
 rsync -rtc --delete --exclude=AgentVersion.h "$project"/native/Agent*.{m,h} "$project/native/Clip."{m,h} "$project/native/Preview.h" \
-    "$project/desktop/Desktop.m" "$project/desktop/Alerts."{m,h} "$project/desktop/Media."{m,h} "$app/native/"
+    "$project/desktop/Desktop.m" "$project/desktop/SavedHistory.h" "$project/desktop/SavedMedia.h" "$project/desktop/Alerts."{m,h} "$project/desktop/Media."{m,h} "$app/native/"
 rsync -tc "$project/desktop/manifest" "$app/package.blood"
 version=$(<"$project/desktop/VERSION")
 if [[ $mode != check ]]; then

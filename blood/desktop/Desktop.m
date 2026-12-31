@@ -9,6 +9,7 @@
 #import "Agent.h"
 #import "Alerts.h"
 #import "Preview.h"
+#import "SavedHistory.h"
 #import "AgentVersion.h"
 #import "../lib/libprotocol.h"
 
@@ -19,8 +20,10 @@ static NSMutableArray<NSDictionary *> *pending;
 static NSUInteger cursor;
 static NSString *profile, *requestID, *filename, *filetype, *sourceURL;
 static sqlite3 *db;
-static int lockFD=-1;
-static BOOL fixture;
+static int lockFD=-1,profileFD=-1;
+static BOOL fixture,offline,linking;
+static NSString *archiveFolder;
+NSString *WACurrentArchiveFolder(void){return db&&!fixture?archiveFolder:nil;}
 static NSWindow *window;
 static NSString *string(const void *p,size_t n) {
     return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
@@ -35,30 +38,59 @@ static BOOL openProfile(void) {
         attributes:@{NSFilePosixPermissions:@0700} error:NULL])return NO;
     struct stat st;
     if(lstat(profile.fileSystemRepresentation,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=getuid()||(st.st_mode&0077))return NO;
-    lockFD=open([profile stringByAppendingPathComponent:@"session.lock"].fileSystemRepresentation,O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
+    // Take the directory lock without creating a file on first offline use.
+    profileFD=open(profile.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(profileFD<0||flock(profileFD,LOCK_EX|LOCK_NB))return NO;
+    NSString *lock=[profile stringByAppendingPathComponent:@"session.lock"];
+    if(missingItem(lock))return YES;
+    lockFD=open(lock.fileSystemRepresentation,O_RDWR|O_NOFOLLOW|O_CLOEXEC);
     return lockFD>=0&&!flock(lockFD,LOCK_EX|LOCK_NB);
+}
+static BOOL beginLink(void) {
+    if(fixture||offline||!profile||profileFD<0||linking)return NO;
+    if(lockFD<0){
+        lockFD=open([profile stringByAppendingPathComponent:@"session.lock"].fileSystemRepresentation,
+            O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
+        if(lockFD<0)return NO;
+        if(flock(lockFD,LOCK_EX|LOCK_NB)){close(lockFD);lockFD=-1;return NO;}
+    }
+    linking=DeskLink((char *)[profile stringByAppendingPathComponent:@"device.db"].fileSystemRepresentation)!=0;
+    return linking;
+}
+static BOOL browseSaved(void) {
+    if(fixture||db||linking||profileFD<0)return NO;
+    NSString *number=savedNumber(profile);
+    if(!number)return NO;
+    NSString *folder=[profile stringByAppendingPathComponent:number];
+    db=savedSnapshot(folder,number);
+    if(!db)return NO;
+    archiveFolder=folder;offline=YES;
+    return YES;
 }
 static BOOL openArchive(NSString *account) {
     if(db)return NO;
-    NSString *path=@":memory:";
+    NSString *path=@":memory:",*folder=nil;
+    BOOL existing=NO;
     if(!fixture){
-        if(!profile||![account hasSuffix:@"@s.whatsapp.net"])return NO;
+        if(!profile||!linking)return NO;
         NSString *number=[account componentsSeparatedByString:@"@"].firstObject;
-        if(number.length<1||number.length>24||![account isEqual:[number stringByAppendingString:@"@s.whatsapp.net"]]||
-           [number rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789"].invertedSet].location!=NSNotFound)return NO;
-        NSString *folder=[profile stringByAppendingPathComponent:number];
-        if(![NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL])return NO;
+        if(!validNumber(number)||![account isEqual:[number stringByAppendingString:@"@s.whatsapp.net"]])return NO;
+        folder=[profile stringByAppendingPathComponent:number];
+        if(![NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES
+            attributes:@{NSFilePosixPermissions:@0700} error:NULL]||!privateItem(folder,YES))return NO;
         path=[folder stringByAppendingPathComponent:@"archive.db"];
+        existing=!missingItem(path);
+        if(existing&&!privateItem(path,NO))return NO;
     }
-    int rc=sqlite3_open_v2(path.UTF8String,&db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_URI|SQLITE_OPEN_NOFOLLOW,NULL);
-    if(rc!=SQLITE_OK){sqlite3_close(db);db=NULL;return NO;}
+    int flags=SQLITE_OPEN_READWRITE|SQLITE_OPEN_URI|SQLITE_OPEN_NOFOLLOW;
+    if(!existing)flags|=SQLITE_OPEN_CREATE;
+    int rc=sqlite3_open_v2(path.UTF8String,&db,flags,NULL);
+    // Check the old binding before running schema upgrades or setting me_pn.
+    if(rc!=SQLITE_OK||(existing&&!archiveOwner(db,folder.lastPathComponent))){
+        sqlite3_close(db);db=NULL;return NO;
+    }
+    archiveFolder=folder;
     sqlite3_busy_timeout(db,500);
-    if(!fixture){
-        NSString *last=[profile stringByAppendingPathComponent:@"current"];
-        if(![path.stringByDeletingLastPathComponent.lastPathComponent writeToFile:last atomically:YES encoding:NSUTF8StringEncoding error:NULL]){
-            sqlite3_close(db);db=NULL;return NO;
-        }
-    }
     return YES;
 }
 
@@ -175,6 +207,12 @@ uint64_t desk_cmd(const void *op,size_t len,const void *k,size_t nk,const void *
             }
             return 1;
         }
+        if(offline&&![name isEqual:@"stop"]&&![name isEqual:@"disconnect"]&&
+           ![name isEqual:@"viewport"]&&![name isEqual:@"clock"]&&![name isEqual:@"epoch"]&&
+           ![name isEqual:@"front"]&&![name isEqual:@"tip"])return 0;
+        if([name isEqual:@"hasSaved"])return !fixture&&!linking&&savedNumber(profile)!=nil;
+        if([name isEqual:@"browseSaved"])return browseSaved();
+        if([name isEqual:@"activateAccount"])return !fixture&&linking&&activateAccount(profile,db,archiveFolder.lastPathComponent);
         if([name isEqual:@"archive"])return openArchive(key);
         if([name isEqual:@"clearAccount"]&&!fixture){
             [NSFileManager.defaultManager removeItemAtPath:[profile stringByAppendingPathComponent:@"current"] error:NULL];
@@ -184,10 +222,7 @@ uint64_t desk_cmd(const void *op,size_t len,const void *k,size_t nk,const void *
             return chooseFile(name,key,string(v,nv));
 
         if([name isEqual:@"hasDevice"])return !fixture&&profile&&[NSFileManager.defaultManager fileExistsAtPath:[profile stringByAppendingPathComponent:@"device.db"]];
-        if([name isEqual:@"link"]){
-            if(fixture||!profile||lockFD<0)return 0;
-            return DeskLink((char *)[profile stringByAppendingPathComponent:@"device.db"].fileSystemRepresentation);
-        }
+        if([name isEqual:@"link"])return beginLink();
         if([name isEqual:@"alerts"]){WAConfigureAlerts(index&1,(index&2)!=0,fixture,(index&4)!=0);return 1;}
         if([name isEqual:@"alert"]){
             WAQueueAlert(key,string(v,nv),[event[@"history"] boolValue],index!=0,[event[@"own"] boolValue]);
@@ -217,12 +252,16 @@ uint64_t desk_cmd(const void *op,size_t len,const void *k,size_t nk,const void *
             [pending addObject:event];cursor++;return 1;
         }
         if([name isEqual:@"stop"]||[name isEqual:@"disconnect"]){
-            HidePreview();WAClearAlerts();
-            if(!fixture)DeskStop();
+            HidePreview();
+            if(!offline){WAClearAlerts();if(linking)DeskStop();}
+            offline=NO;linking=NO;archiveFolder=nil;
             sqlite3_close(db);db=NULL;event=nil;rows=nil;pending=nil;cursor=0;
             requestID=nil;filename=nil;filetype=nil;sourceURL=nil;
             // Hold the profile lock across pairing retries. Only process exit releases it.
-            if([name isEqual:@"stop"]&&lockFD>=0){close(lockFD);lockFD=-1;}
+            if([name isEqual:@"stop"]){
+                if(lockFD>=0){close(lockFD);lockFD=-1;}
+                if(profileFD>=0){close(profileFD);profileFD=-1;}
+            }
             return 1;
         }
         if([name isEqual:@"clock"])return NSProcessInfo.processInfo.systemUptime*1000;
@@ -263,7 +302,7 @@ uint64_t desk_cmd(const void *op,size_t len,const void *k,size_t nk,const void *
 uint64_t desk_request_chat(const void *o,size_t n,const void *c,size_t nc,const void *b,size_t nb,const void *i,size_t ni) {
     @autoreleasepool{
         requestID=nil;
-        if(!db||!nc||memchr(c,0,nc)||(nb&&memchr(b,0,nb))||(ni&&memchr(i,0,ni)))return 0;
+        if(offline||!db||!nc||memchr(c,0,nc)||(nb&&memchr(b,0,nb))||(ni&&memchr(i,0,ni)))return 0;
         if(fixture){requestID=NSUUID.UUID.UUIDString;return 1;}
         char *token=DeskRequest((char *)string(o,n).UTF8String,(char *)string(c,nc).UTF8String,(char *)string(b,nb).UTF8String,(char *)string(i,ni).UTF8String);
         if(!token)return 0;
@@ -277,13 +316,14 @@ uint64_t desk_sql(const void *s,size_t n,const void *args,size_t count) {
     @autoreleasepool{
         rows=nil;
         if(!db||n>INT_MAX||!n)return UINT64_MAX;
+        if(!count&&offline)return UINT64_MAX;
         if(!count)return sqlite3_exec(db,string(s,n).UTF8String,NULL,NULL,NULL)==SQLITE_OK?0:UINT64_MAX;
         NSArray *params=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:args length:count] options:0 error:NULL];
         if(![params isKindOfClass:NSArray.class])return UINT64_MAX;
         sqlite3_stmt *stmt=NULL;
         if(sqlite3_prepare_v2(db,s,(int)n,&stmt,NULL)!=SQLITE_OK||!stmt)return UINT64_MAX;
         int rc=SQLITE_OK;
-        if(sqlite3_bind_parameter_count(stmt)!=(int)params.count)rc=SQLITE_MISUSE;
+        if((offline&&!sqlite3_stmt_readonly(stmt))||sqlite3_bind_parameter_count(stmt)!=(int)params.count)rc=SQLITE_MISUSE;
         for(int j=0;rc==SQLITE_OK&&j<params.count;j++){
             NSString *value=params[j];
             if(![value isKindOfClass:NSString.class]){rc=SQLITE_MISMATCH;break;}
@@ -308,6 +348,7 @@ uint64_t desk_sql(const void *s,size_t n,const void *args,size_t count) {
 }
 static id value(NSString *key,uint64_t i){
     if(i!=UINT64_MAX)return i<rows.count?rows[i][key]:nil;
+    if([key isEqual:@"savedAccount"]&&offline)return [archiveFolder.lastPathComponent stringByAppendingString:@"@s.whatsapp.net"];
     if([key isEqual:@"requestID"])return requestID;
     if([key isEqual:@"filename"])return filename;
     if([key isEqual:@"filetype"])return filetype;

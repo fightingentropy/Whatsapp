@@ -13,8 +13,26 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILT = ROOT/"dist/Whatsapp Blood.app"
-APP = Path.home()/"Applications/Whatsapp Blood.app"
 ID = "org.erlin.whatsapp.blood"
+
+
+def install_target(folder):
+    """Follow an in-place migration only when the shorter path is already Blood."""
+    standard = folder / BUILT.name
+    existing = folder / "Whatsapp.app"
+    if os.path.lexists(standard) or existing.is_symlink() or not existing.is_dir():
+        return standard
+    try:
+        data = plistlib.loads((existing / "Contents/Info.plist").read_bytes())
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return standard
+    if (isinstance(data, dict) and data.get("CFBundleIdentifier") == ID
+            and data.get("CFBundleExecutable") == "whatsapp"):
+        return existing
+    return standard
+
+
+APP = install_target(Path.home() / "Applications")
 
 
 def identity(app):
@@ -98,10 +116,16 @@ def publish(source, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--print-install-path", action="store_true", help="Show the local update destination and exit")
     parser.add_argument("--dist", action="store_true", help="Publish to the project's dist directory")
     parser.add_argument("--install", action="store_true", help="Install in ~/Applications")
     parser.add_argument("--source", type=Path, default=BUILT, help="Newly signed bundle")
     args = parser.parse_args()
+    if args.print_install_path:
+        if args.install or args.dist:
+            parser.error("--print-install-path cannot publish a bundle")
+        print(APP)
+        return
     if not args.dist and not args.install:
         smoke(args.source)
     if args.dist:

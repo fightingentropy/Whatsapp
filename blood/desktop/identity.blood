@@ -61,7 +61,7 @@ fn identity_drafts(lid:str,phone:str,prefer_lid:bool)->bool needs{Host}{
 fn identity_rows(lid:str,phone:str,source:str,target:str,prefer_lid:bool)->bool needs{Host}{
     // A fresh history sync normally announces mappings before the first
     // message. Probe the indexes once instead of running all merge steps.
-    let probe="SELECT EXISTS(SELECT 1 FROM chats WHERE id=?1) OR EXISTS(SELECT 1 FROM contacts WHERE id=?1) OR EXISTS(SELECT 1 FROM messages WHERE chat=?1) OR EXISTS(SELECT 1 FROM messages WHERE sender=?1 AND sender LIKE '%@lid') OR EXISTS(SELECT 1 FROM chat_timers WHERE chat=?1) OR EXISTS(SELECT 1 FROM group_receipts WHERE recipient=?1) OR EXISTS(SELECT 1 FROM drafts WHERE chat=?1) OR EXISTS(SELECT 1 FROM reactions_local WHERE chat=?1 OR sender=?1) OR EXISTS(SELECT 1 FROM private_media WHERE chat=?1) OR EXISTS(SELECT 1 FROM temp.waiting_reads WHERE chat=?1) AS present"
+    let probe="SELECT EXISTS(SELECT 1 FROM chats WHERE id=?1) OR EXISTS(SELECT 1 FROM contacts WHERE id=?1) OR EXISTS(SELECT 1 FROM messages WHERE chat=?1) OR EXISTS(SELECT 1 FROM messages WHERE sender=?1 AND sender LIKE '%@lid') OR EXISTS(SELECT 1 FROM chat_timers WHERE chat=?1) OR EXISTS(SELECT 1 FROM group_receipts WHERE recipient=?1) OR EXISTS(SELECT 1 FROM drafts WHERE chat=?1) OR EXISTS(SELECT 1 FROM reactions_local WHERE chat=?1 OR sender=?1) OR EXISTS(SELECT 1 FROM private_media WHERE chat=?1) OR EXISTS(SELECT 1 FROM saved_media WHERE chat=?1) OR EXISTS(SELECT 1 FROM temp.waiting_reads WHERE chat=?1) AS present"
     if query_db(probe,[lid.clone()])!=1{return false}
     if !yes("present",0){
         return run_db("INSERT OR IGNORE INTO lids(lid,pn) VALUES(?,?)",[source.clone(),target.clone()])
@@ -69,6 +69,8 @@ fn identity_rows(lid:str,phone:str,source:str,target:str,prefer_lid:bool)->bool 
     if !identity_drafts(lid,phone,prefer_lid){return false}
     // Move these before history_identity deletes duplicate messages. Copy
     // the opaque descriptor intact, including its original protocol binding.
+    if !run_db("INSERT OR IGNORE INTO saved_media(chat,id,filename) SELECT ?2,id,filename FROM saved_media WHERE chat=?1",[lid.clone(),phone.clone()])
+        ||!run_db("DELETE FROM saved_media WHERE chat=?",[lid.clone()]){return false}
     if !run_db("INSERT OR IGNORE INTO private_media(chat,id,token) SELECT ?2,id,token FROM private_media WHERE chat=?1",[lid.clone(),phone.clone()])
         ||!run_db("DELETE FROM private_media WHERE chat=?",[lid.clone()]){return false}
     if !run_db("INSERT INTO temp.waiting_reads(chat,id,level,seen) SELECT ?2,id,level,seen FROM temp.waiting_reads WHERE chat=?1 ON CONFLICT(chat,id) DO UPDATE SET level=max(level,excluded.level),seen=max(seen,excluded.seen)",[lid.clone(),phone.clone()])
@@ -78,6 +80,7 @@ fn identity_rows(lid:str,phone:str,source:str,target:str,prefer_lid:bool)->bool 
         ||!run_db("DELETE FROM reactions_local WHERE chat=?1 OR sender=?1",[lid.clone()]){return false}
     if !identity_plan(lid,phone,source,target){return false}
     // A revoked or edited duplicate can have won the merge.
+    if !run_db("DELETE FROM saved_media WHERE chat=?1 AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat=?1 AND m.id=saved_media.id AND json_extract(m.content,'$.kind') IN ('image','audio','sticker','video','document'))",[phone.clone()]){return false}
     run_db("DELETE FROM private_media WHERE chat=?1 AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat=?1 AND m.id=private_media.id AND json_extract(m.content,'$.kind') IN ('image','video','audio','sticker','document'))",[phone.clone()])
 }
 fn prior_mapping_conflict(source:str,target:str)->u64 needs{Host}{
@@ -126,7 +129,7 @@ fn identity_fixture()->bool needs{Host}{
     if !insert_entry(Entry{chat:lid.clone(),id:"photo",kind:"image",body:"",sender:lid.clone(),epoch:3},true)
       ||!insert_entry(Entry{chat:lid.clone(),id:"gone",kind:"image",body:"",sender:lid.clone(),epoch:2},false)
       ||!insert_entry(Entry{chat:phone.clone(),id:"gone",kind:"revoked",body:"",sender:phone.clone(),epoch:2},false){return false}
-    if !batch("INSERT INTO private_media(chat,id,token) VALUES('123@lid','photo','opaque'),('123@lid','gone','stale'); INSERT INTO reactions_local(chat,id,sender,glyph) VALUES('123@lid','photo','123@lid','+1'),('club@g.us','msg','123@lid','-1');"){return false}
+    if !batch("INSERT INTO private_media(chat,id,token) VALUES('123@lid','photo','opaque'),('123@lid','gone','stale'); INSERT INTO saved_media(chat,id,filename) VALUES('123@lid','photo','copy.jpg'),('123@lid','gone','old.jpg'); INSERT INTO reactions_local(chat,id,sender,glyph) VALUES('123@lid','photo','123@lid','+1'),('club@g.us','msg','123@lid','-1');"){return false}
     if acceptable_mapping("123@lid@lid",phone)||acceptable_mapping(lid,"456@g.us")||!acceptable_mapping(lid,phone){return false}
     if !remap_chat(mut s,lid,phone)||!remap_chat(mut s,lid,phone)||remap_chat(mut s,lid,"789@s.whatsapp.net"){return false}
     if !acceptable_mapping(lid,phone)||acceptable_mapping(lid,"789@s.whatsapp.net"){return false}
@@ -138,7 +141,11 @@ fn identity_fixture()->bool needs{Host}{
       ||query_db("SELECT 1 FROM draft_conflicts WHERE chat=? AND body='second draft'",[phone.clone()])!=1
       ||query_db("SELECT 1 FROM private_media WHERE chat=? AND token='opaque'",[phone.clone()])!=1
       ||query_db("SELECT 1 FROM private_media WHERE token='stale'",[])!=0
+      ||saved_file(phone,"photo","image")!="copy.jpg"||saved_file(phone,"photo","document")!=""
+      ||query_db("SELECT 1 FROM saved_media WHERE filename='old.jpg'",[])!=0
       ||query_db("SELECT 1 FROM reactions_local WHERE sender=?1 AND chat IN (?1,'club@g.us')",[phone.clone()])!=2{return false}
+    if !run_db("UPDATE messages SET content=json_object('kind','ephemeral') WHERE chat=?1 AND id='photo'",[phone.clone()])
+      ||saved_file(phone,"photo","image")!=""||query_db("SELECT 1 FROM saved_media WHERE filename='copy.jpg'",[])!=0{return false}
     if !remap_chat(mut s,"777@lid","888@s.whatsapp.net")
       ||query_db("SELECT 1 FROM lids WHERE lid='777' AND pn='888'",[])!=1{return false}
     // A write failure after moving the draft must leave neither a

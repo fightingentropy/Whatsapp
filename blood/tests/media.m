@@ -9,6 +9,8 @@ static int sent;
 char *DeskMedia(char *op,char *chat,char *value,char *dest){abort();}
 char *DeskVoice(char *chat,unsigned char *bytes,size_t length,unsigned int seconds,unsigned char *wave,size_t count);
 #import "../desktop/Media.m"
+static NSString *archiveFolder;
+NSString *WACurrentArchiveFolder(void){return archiveFolder;}
 
 uint64_t blood_ui_image_release(uint64_t host,uint64_t image){abort();}
 char *DeskVoice(char *chat,unsigned char *bytes,size_t length,unsigned int seconds,unsigned char *wave,size_t count){
@@ -164,8 +166,59 @@ static void verifyAnimation(void){
     assert(desk_media_frame(pixels,sizeof pixels)==sizeof pixels&&pixels[0]>240);
     verifyCleanup();
 }
+static void savedAttachments(void) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSString *root=fm.currentDirectoryPath;
+    archiveFolder=[root stringByAppendingPathComponent:@"profile"];
+    NSString *directory=[archiveFolder stringByAppendingPathComponent:@"SavedMedia"];
+    assert([fm createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL]);
+    NSString *prefix=[@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    NSString *name=[prefix stringByAppendingPathExtension:@"jpg"];
+    NSString *source=[directory stringByAppendingPathComponent:name];
+    NSData *bytes=[@"synthetic" dataUsingEncoding:NSUTF8StringEncoding];
+    assert([bytes writeToFile:source atomically:NO]);
+    assert([readSavedFile(name) isEqual:bytes]);
+    assert(!readSavedFile(@"../outside.jpg")&&!readSavedFile([prefix stringByAppendingString:@".../x"]));
+    assert(!readSavedFile(source)&&!readSavedFile([prefix stringByAppendingString:@".bin/other"]));
+    assert(!readSavedFile([name uppercaseString])&&!readSavedFile([prefix stringByAppendingString:@"."]));
+    NSString *other=[directory stringByAppendingPathComponent:[prefix stringByAppendingPathExtension:@"webp"]];
+    assert(!symlink(source.fileSystemRepresentation,other.fileSystemRepresentation));
+    assert(!readSavedFile(other.lastPathComponent));
+    assert(!unlink(other.fileSystemRepresentation));
+    assert(!link(source.fileSystemRepresentation,other.fileSystemRepresentation));
+    assert(!readSavedFile(name));
+    assert(!unlink(other.fileSystemRepresentation));
+    assert(desk_media_command(15,"fixture",7,name.UTF8String,strlen(name.UTF8String),NULL,0)==1);
+    assert(current && [current.local.path hasPrefix:current.folder.path] && ![current.local.path isEqual:source]);
+    assert([[NSData dataWithContentsOfURL:current.local] isEqual:bytes]);
+    verifyCleanup();
+    assert([[NSData dataWithContentsOfFile:source] isEqual:bytes]);
+    archiveFolder=nil;
+    assert(!readSavedFile(name));
+    NSMutableData *page=[NSMutableData data];
+    CGDataConsumerRef consumer=CGDataConsumerCreateWithCFData((__bridge CFMutableDataRef)page);
+    CGRect paper=CGRectMake(0,0,140,200);
+    CGContextRef ctx=CGPDFContextCreate(consumer,&paper,NULL);
+    assert(ctx);
+    CGPDFContextBeginPage(ctx,NULL);
+    CGContextFillRect(ctx,CGRectMake(10,10,16,16));
+    CGPDFContextEndPage(ctx);
+    CGPDFContextClose(ctx);
+    CGContextRelease(ctx);
+    CGDataConsumerRelease(consumer);
+    PDFDocument *pdf=[[PDFDocument alloc] initWithData:page];
+    assert(pdf.pageCount==1&&!pdf.isLocked);
+    assert([[pdf pageAtIndex:0] thumbnailOfSize:NSMakeSize(740,640) forBox:kPDFDisplayBoxCropBox]);
+    NSData *word=[NSData dataWithContentsOfFile:@"test.docx"];
+    assert([[savedDocumentText(word) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqual:@"Saved text"]);
+    assert(!savedDocumentText([word subdataWithRange:NSMakeRange(0,word.length-1)]));
+    assert(!savedDocumentText([NSData dataWithContentsOfFile:@"blocked.docx"]));
+    puts("Offline saved media confinement, private copies and static PDF and Word previews passed.");
+}
+
 int main(void){
     @autoreleasepool{
+        savedAttachments();
         playback(voice(),NO);
         playback(movie(),YES);
         verifyPhoto();

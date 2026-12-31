@@ -5,7 +5,7 @@ fn extra_results(s:State,mut next:Vec<Row>) needs{Host}{
     if s.offset!=0||s.filter!=""||s.query==""{return}
     let query=std.text.trim(s.query)
     if query==""||query.len>512{return}
-    if !s.archived{
+    if !s.archived&&!s.offline{
         let n=query_db("SELECT id,coalesce(nullif(full_name,''),nullif(push_name,''),id) AS title FROM contacts t WHERE (instr(lower(title),lower(?1)) OR instr(id,?1)) AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.id=t.id) AND (id LIKE '%@s.whatsapp.net' OR id LIKE '%@lid') ORDER BY title COLLATE NOCASE,id LIMIT 15",[query.clone()])
         if n!=NONE{
             for i in 0..n{

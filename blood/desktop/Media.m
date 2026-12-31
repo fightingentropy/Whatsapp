@@ -8,6 +8,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <ImageIO/ImageIO.h>
 #import <sys/stat.h>
+#import "SavedMedia.h"
 
 // Apple AudioConverter exposes Opus packets. WhatsApp voice notes carry
 // the Ogg Opus stream, including the encoder lookahead and exact end sample.
@@ -472,6 +473,21 @@ uint64_t desk_media_command(uint64_t op,const void *chat,size_t chatLen,const vo
         NSString *key=[[NSString alloc] initWithBytes:chat length:chatLen encoding:NSUTF8StringEncoding];
         WAInline *m=current;
         if(op==1){clearMedia();return 1;}
+        if(op>=15&&op<=17){
+            NSString *name=[[NSString alloc] initWithBytes:value length:valueLen encoding:NSUTF8StringEncoding];
+            NSData *copy=readSavedFile(name);
+            if(!copy)return 0;
+            if(op==16)return showSavedDocument(copy,name.pathExtension);
+            if(op==17)return saveLocalCopy(copy,name.pathExtension);
+            m=beginMedia(key);
+            if(!m)return 0;
+            m.local=[m.folder URLByAppendingPathComponent:@"attachment"];
+            if(![copy writeToURL:m.local options:NSDataWritingWithoutOverwriting error:NULL]){
+                clearMedia();return 0;
+            }
+            m.state=M_FETCH;
+            return 1;
+        }
         if(op==2 || op==10){
             m=beginMedia(key);
             if(!m)return 0;

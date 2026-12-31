@@ -43,6 +43,7 @@ struct State {
     thread:Timeline=Timeline{},media:MediaState=MediaState{},compose:Intent=Intent{},details:Details=Details{}
     id:str="",name:str="",account:str="",rows:Vec<Row> = []
     guide:Guide=Guide{},page:Conversation=Conversation{},prefs:Preferences=Preferences{},viewport:f32=1180.0
+    offline:bool=false,saved:bool=false
     dark:bool=true,linked:bool=false,connected:bool=false,settings:bool=false,side:bool=true,blocked:bool=false
     side_size:f32=320.0,width:f32=320.0,archived:bool=false,archives:u64=0,more:u64=0,previous:bool=false
     query:str="",confirmed_query:str="",offset:u64=0,cursor:u64=0,filter:str="",status:str="Starting",ready:bool=false

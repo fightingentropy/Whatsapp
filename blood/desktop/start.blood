@@ -105,10 +105,24 @@ fn offline_suite(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->u8 needs{Hos
     if !batch("INSERT INTO contacts(id,full_name) VALUES('999@s.whatsapp.net','Jamie');"){return 123u8}
     replay_control(mut w,mut s,.Search("Jami"))
     if s.rows.len()!=1||s.rows[0].kind!="contact"{return 124u8}
+    // The browser may search and navigate but cannot write drafts or
+    // dispatch actions directed at a connected account.
+    s.offline=true
+    s.connected=false
+    replay_control(mut w,mut s,.Search("Jami"))
+    if !s.rows.is_empty(){return 127u8}
     replay_control(mut w,mut s,.Search("meeting at"))
     if s.rows.len()!=1||s.rows[0].message!="a1"{return 125u8}
     replay_control(mut w,mut s,.Select(0))
     if s.id!="ada"||s.thread.highlight!="a1"||s.thread.draft!="Ada’s draft"{return 126u8}
+    replay_control(mut w,mut s,.Write("ada","offline edit"))
+    replay_control(mut w,mut s,.Action("profile"))
+    replay_control(mut w,mut s,.Message("ada","a1",2))
+    replay_control(mut w,mut s,.Link)
+    if s.connected||s.thread.linking||s.thread.modal!=""||s.compose.op!=""||s.thread.draft!="Ada’s draft"{return 128u8}
+    paint_demo(mut w,mut sh,mut s)
+    s.offline=false
+    s.connected=true
     replay_control(mut w,mut s,.Search("Book"))
     if s.rows.len()!=1||s.rows[0].id!="group@g.us"{return 93u8}
     replay_control(mut w,mut s,.Search(""))
@@ -185,6 +199,10 @@ pub fn main()->u8{
                 if !sh.screenshot(s.shot){return 1u8}
                 return 0u8
             }
+        }else if call("hasSaved")!=0{
+            // An interrupted pairing can leave an empty device store.
+            // Keep the migrated profile offline until the user chooses.
+            s.saved=true
         }else if call("hasDevice")!=0{
             replay_control(mut w,mut s,.Link)
         }

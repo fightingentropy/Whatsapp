@@ -23,6 +23,7 @@ fn create_archive(account:str)->bool needs{Host}{
                 if !batch("PRAGMA temp_store=MEMORY; CREATE TEMP TABLE waiting_timers(dest TEXT,token TEXT,payload TEXT NOT NULL,PRIMARY KEY(dest,token));"){return false}
                 if !batch("CREATE TEMP TABLE waiting_reads(chat TEXT,id TEXT,level INTEGER NOT NULL,seen INTEGER NOT NULL,PRIMARY KEY(chat,id));"){return false}
                 if !reaction_schema(){return false}
+                if !batch("CREATE TABLE IF NOT EXISTS saved_media(chat TEXT,id TEXT,filename TEXT,PRIMARY KEY(chat,id)); CREATE TRIGGER IF NOT EXISTS remove_saved_media AFTER DELETE ON messages BEGIN DELETE FROM saved_media WHERE chat=OLD.chat AND id=OLD.id; END; CREATE TRIGGER IF NOT EXISTS restrict_saved_media AFTER UPDATE OF content ON messages WHEN coalesce(json_extract(NEW.content,'$.kind'),'') NOT IN ('image','audio','sticker','video','document') BEGIN DELETE FROM saved_media WHERE chat=NEW.chat AND id=NEW.id; END;"){return false}
                 return batch("CREATE TABLE IF NOT EXISTS private_media(chat TEXT,id TEXT,token TEXT NOT NULL,PRIMARY KEY(chat,id)); CREATE TRIGGER IF NOT EXISTS remove_media AFTER DELETE ON messages BEGIN DELETE FROM private_media WHERE chat=OLD.chat AND id=OLD.id; END; CREATE TABLE IF NOT EXISTS drafts(chat TEXT PRIMARY KEY,body TEXT NOT NULL); UPDATE messages SET status=6 WHERE status=1 AND from_me=1;")
             }
             if n==0||n>buf.len{return false}
@@ -151,7 +152,7 @@ fn entry_line(kind:str,body:str)->str{
     if kind=="text"{return body.clone()}
     let title=match kind{
         "waiting_timer"=>"Sending…","revoked"=>"Message deleted","image"=>"Photo","audio"=>"Audio","video"=>"Video",
-        "document"=>"Document","sticker"=>"Sticker","ephemeral"=>"Disappearing message","once"=>"View once","view_once"=>"View once",
+        "location"=>"Location","contact"=>"Contact","document"=>"Document","sticker"=>"Sticker","ephemeral"=>"Disappearing message","once"=>"View once","view_once"=>"View once",
         _=>"Unsupported message"
     }
     if body==""||kind=="revoked"{return title.clone()}
@@ -199,7 +200,7 @@ fn refresh_rows(mut s:State) needs{Host}{
 fn reload_log(mut s:State,follow:bool) needs{Host}{
     s.thread.loaded=false
     if s.id==""{return}
-    let n=query_db("SELECT id,sender,sender_name,from_me,edited,status,timestamp,json_extract(coalesce(w.payload,content),'$.quote') AS quote,json_extract(coalesce(w.payload,content),'$.quote_id') AS source,json_extract(coalesce(w.payload,content),'$.quote_sender') AS author,(SELECT glyph FROM reactions_local WHERE chat=m.chat AND id=m.id AND sender=?3) AS mine,EXISTS(SELECT 1 FROM private_media p WHERE p.chat=m.chat AND p.id=m.id) AS file,strftime('%H:%M',timestamp,'unixepoch','localtime') AS stamp,json_extract(coalesce(w.payload,content),'$.kind') AS kind,coalesce(json_extract(coalesce(w.payload,content),'$.text'),json_extract(coalesce(w.payload,content),'$.caption'),'') AS body,(SELECT group_concat(glyph,' ') FROM reactions_local WHERE chat=m.chat AND id=m.id AND glyph!='') AS glyph FROM messages m LEFT JOIN temp.waiting_timers w ON w.dest=m.chat AND w.token=m.id AND m.from_me=1 AND json_extract(content,'$.kind')='waiting_timer' WHERE chat=?1 ORDER BY timestamp DESC,m.rowid DESC LIMIT 81 OFFSET ?2",[s.id.clone(),"${s.thread.offset}",s.account.clone()])
+    let n=query_db("SELECT id,sender,sender_name,from_me,edited,status,timestamp,json_extract(coalesce(w.payload,content),'$.quote') AS quote,json_extract(coalesce(w.payload,content),'$.quote_id') AS source,json_extract(coalesce(w.payload,content),'$.quote_sender') AS author,(SELECT glyph FROM reactions_local WHERE chat=m.chat AND id=m.id AND sender=?3) AS mine,EXISTS(SELECT 1 FROM private_media p WHERE p.chat=m.chat AND p.id=m.id) AS file,EXISTS(SELECT 1 FROM saved_media s WHERE s.chat=m.chat AND s.id=m.id AND json_extract(m.content,'$.kind') IN ('image','audio','sticker','video','document')) AS saved,strftime('%H:%M',timestamp,'unixepoch','localtime') AS stamp,json_extract(coalesce(w.payload,content),'$.kind') AS kind,coalesce(json_extract(coalesce(w.payload,content),'$.text'),json_extract(coalesce(w.payload,content),'$.caption'),'') AS body,(SELECT group_concat(glyph,' ') FROM reactions_local WHERE chat=m.chat AND id=m.id AND glyph!='') AS glyph FROM messages m LEFT JOIN temp.waiting_timers w ON w.dest=m.chat AND w.token=m.id AND m.from_me=1 AND json_extract(content,'$.kind')='waiting_timer' WHERE chat=?1 ORDER BY timestamp DESC,m.rowid DESC LIMIT 81 OFFSET ?2",[s.id.clone(),"${s.thread.offset}",s.account.clone()])
     if n==NONE{s.thread.rows=[];s.thread.earlier=false;s.show_bubble=NONE;s.status="Couldn’t load messages";return}
     let log:Vec<Bubble> = []
     s.thread.earlier=n>80
@@ -210,7 +211,7 @@ fn reload_log(mut s:State,follow:bool) needs{Host}{
         log.push(Bubble{id:text("id",i),sender:text("sender",i),name:text("sender_name",i),
             kind:kind.clone(),epoch:number("timestamp",i),quote:text("quote",i),source:text("source",i),author:text("author",i),mine:text("mine",i),
             body:entry_line(kind,text("body",i)),stamp:text("stamp",i),own:yes("from_me",i),edited:yes("edited",i),
-            status:number("status",i),file:yes("file",i),glyph:text("glyph",i)})
+            status:number("status",i),file:(yes("file",i)&&!s.offline)||yes("saved",i),saved:yes("saved",i),glyph:text("glyph",i)})
     }
     s.log_rows=log.len()
     s.thread.rows=move log

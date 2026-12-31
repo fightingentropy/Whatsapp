@@ -29,6 +29,20 @@ Local data lives under `~/Library/Application Support/org.erlin.whatsapp.blood` 
 
 To copy an older history, open **Settings → Files → Archive → Import history** and choose the earlier `archive.db`. The import opens the source read-only and checks that the stored phone account matches. It adds missing conversations, contacts, text and supported attachment descriptions in a transaction. It skips existing messages, device keys, raw protocol records and file paths. The earlier client keeps its original attachments and session. The import does not relink a device.
 
+## Saved chats after an in-place migration
+
+When a verified local archive has been prepared for this Mac, choose **Browse
+saved chats** on the linking screen. This opens a read-only snapshot. You
+can search conversations and open verified copies of previously saved media.
+It does not send read receipts or start a network session. Missing attachments
+may have only a message or caption.
+
+Choose **Back to linking** and **Connect this Mac** to enable live messaging.
+Link the same account. The app checks the account against its archive before
+opening it for updates. Linking a different number selects a separate archive.
+After a successful link the offline entry button goes away. The original
+profile stays separate. Keep its backup until you have checked your data.
+
 ## Coverage
 
 The standalone app includes these features.

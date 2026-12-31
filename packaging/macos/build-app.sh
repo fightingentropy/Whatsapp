@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ $# -eq 0 || ( $# -eq 1 && $1 == --install ) ]] || exit 64
 if [[ ${1:-} == --install && -z ${CODESIGN_IDENTITY:-} ]]; then
-    previous="$HOME/Applications/Whatsapp Blood.app"
+    previous=$(python3 -IB scripts/install-blood.py --print-install-path)
     [[ -d "$previous" ]] || { echo "Set CODESIGN_IDENTITY for the first installation." >&2; exit 1; }
     codesign --verify --strict --deep "$previous"
     CODESIGN_IDENTITY=$(codesign -dvv "$previous" 2>&1 | sed -n 's/^Authority=\(Developer ID Application: .*\)$/\1/p')

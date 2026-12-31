@@ -33,7 +33,24 @@ fn desktop_preferences(mut s:State) needs{Host,ui.WindowHost}{
     p.rows.push(Preference{id:"about",section:"About",title:"Whatsapp",note:"Blood for macOS",enabled:false})
     s.prefs=move p
 }
+fn browse_saved(mut s:State) needs{Host,ui.WindowHost}{
+    if !s.saved||s.offline||s.linked||s.thread.linking||s.thread.demo{return}
+    if call("browseSaved")==0{s.status="Couldn’t verify the saved archive.";return}
+    s.account=text("savedAccount")
+    if s.account==""||preference("me_pn","")!=s.account{
+        reset_connection(mut s,"Couldn’t verify the saved archive.")
+        return
+    }
+    s.name=preference("me_name","")
+    s.offline=true
+    s.linked=true
+    s.connected=false
+    s.page.mode=2
+    s.status="Saved chats · Offline"
+    refresh_rows(mut s)
+}
 fn account_ready(mut s:State,id:str,name:str) needs{Host,ui.WindowHost}{
+    if s.offline{return}
     if id==""||(s.account!=""&&s.account!=id){
         act("clearAccount")
         reset_connection(mut s,"Account changed. Connect again to load its archive.")
@@ -41,13 +58,19 @@ fn account_ready(mut s:State,id:str,name:str) needs{Host,ui.WindowHost}{
     }
     if !s.linked{
         if !create_archive(id){reset_connection(mut s,"Couldn’t open the message archive. Try again.");return}
-        if !s.thread.demo&&!restore_timers(id){reset_connection(mut s,"Couldn’t restore disappearing message settings. Try again.");return}
+        if !set_preference("me_pn",id)||!set_preference("me_name",name){
+            reset_connection(mut s,"Couldn’t save this account. Try again.")
+            return
+        }
+        if !s.thread.demo{
+            if !restore_timers(id){reset_connection(mut s,"Couldn’t restore disappearing message settings. Try again.");return}
+            if call("activateAccount")==0{reset_connection(mut s,"Couldn’t verify the account. Try again.");return}
+            s.saved=false
+        }
         s.account=id.clone()
         s.name=name.clone()
         s.linked=true
         s.page.mode=2
-        let _=set_preference("me_pn",id)
-        let _=set_preference("me_name",name)
         desktop_preferences(mut s)
     }
     s.connected=true
@@ -167,11 +190,13 @@ fn reset_connection(mut s:State,reason:str) needs{Host,ui.WindowHost}{
     // Never carry inbox rows, search, a draft or queued file state to a new device.
     let fresh=State{host:s.host,viewport:s.viewport,dark:s.dark,shot:s.shot.clone(),scene:s.scene.clone(),
         thread:Timeline{demo:s.thread.demo},status:reason.clone()}
+    fresh.saved=call("hasSaved")!=0
     s=move fresh
 }
 fn drain(mut s:State) needs{Host,ui.WindowHost}{
     s.viewport=call("viewport").to_f32()
     fit_sidebar(mut s)
+    if s.offline{return}
     let now=call("clock")
     let dirty=false
     let active=false

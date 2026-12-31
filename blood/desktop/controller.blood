@@ -33,7 +33,7 @@ fn select_chat(mut s:State,id:str,name:str) needs{Host}{
     reload_log(mut s,true)
     if !s.thread.loaded{return}
     s.follow_log=true
-    let _=run_db("UPDATE chats SET unread=0 WHERE id=?",[id.clone()])
+    if !s.offline{let _=run_db("UPDATE chats SET unread=0 WHERE id=?",[id.clone()])}
     s.thread.read_focus=false
     update_read_focus(mut s,false)
     refresh_rows(mut s)
@@ -131,7 +131,12 @@ fn start_chat(mut s:State,mut cmds:ui.Cmds<Msg>) needs{Host}{
     let name="+${digits}"
     if ensure_chat(id,name){select_chat(mut s,id,name);cmds.focus(compose_key(id))}
 }
-fn desktop_action(mut s:State,name:str,mut cmds:ui.Cmds<Msg>) needs{Host}{
+fn desktop_action(mut s:State,name:str,mut cmds:ui.Cmds<Msg>) needs{Host,ui.WindowHost}{
+    if name=="browseSaved"{browse_saved(mut s);return}
+    if name=="leaveSaved"&&s.offline{
+        reset_connection(mut s,"Use your phone to link this device.")
+        return
+    }
     if name=="folder"||name=="previous"||name=="next"{
         if name=="folder"{
             s.archived=!s.archived;s.reveal=false;s.pull=0.0;s.query="";s.filter="";s.offset=0
@@ -206,9 +211,24 @@ fn desktop_action(mut s:State,name:str,mut cmds:ui.Cmds<Msg>) needs{Host}{
     else if name=="dismissGuide"{s.guide=Guide{}}
     else if name=="close"{cmds.quit()}
 }
+// Limit saved history to local navigation, search and saved media. Reject
+// stale callbacks as well as commands from keyboard and context menus.
+fn saved_navigation(msg:Msg)->bool{
+    match msg{
+        .Action(name)=>name=="folder"||name=="previous"||name=="next"||name=="newer"||
+            name=="sidebar"||name=="chatFind"||name=="closeFind"||name=="close"||name=="leaveSaved"
+        .Message(_,_,op)=>op==8
+        .Tick|.Earlier|.Calendar|.Find|.Escape|.FocusSearch|.ExitInbox=>true
+        .PressChat(_)|.Pull(_,_)|.Hover(_)|.Preview(_,_)|.Search(_)|.Filter(_)|.Resize(_)|.Rail(_)=>true
+        .Query(_)|.Month(_)|.Day(_)|.Choose(_)|.FindStep(_)|.Select(_)|.Navigate(_)|.Move(_)|.InboxMove(_)=>true
+        .Media(_,_,_)|.Download(_,_)=>true
+        _=>false
+    }
+}
 fn on(mut s:State,move msg:Msg,move cmds:ui.Cmds<Msg>)->ui.Cmds<Msg> needs{Host,ui.WindowHost}{
+    if s.offline&&!saved_navigation(msg){return move cmds}
     match move msg{
-        .Tick=>{drain(mut s);portrait_tick(mut s);media_tick(mut s);cmds.after(std.time.millis(media_delay(s).to_i64()),.Tick)}
+        .Tick=>{drain(mut s);if !s.offline{portrait_tick(mut s)};media_tick(mut s);cmds.after(std.time.millis(media_delay(s).to_i64()),.Tick)}
         .Message(chat,id,op)=>message_action(mut s,chat,id,op,mut cmds)
         .Media(chat,id,op)=>media_action(mut s,chat,id,op)
         .GroupName(name)=>{s.details.group_name=move name}

@@ -15,6 +15,22 @@ installer.verify(app)
 with tempfile.TemporaryDirectory() as work:
     folder = Path(work)
     target = folder/app.name
+    shorter = folder/"Whatsapp.app"
+    assert installer.install_target(folder) == target
+    shorter.symlink_to(app)
+    assert installer.install_target(folder) == target
+    shorter.unlink()
+    (shorter/"Contents").mkdir(parents=True)
+    plist = shorter/"Contents/Info.plist"
+    plist.write_bytes(plistlib.dumps(dict(CFBundleIdentifier="org.erlin.whatsapp", CFBundleExecutable="whatsapp")))
+    assert installer.install_target(folder) == target
+    shutil.rmtree(shorter)
+    shutil.copytree(app, shorter)
+    assert installer.install_target(folder) == shorter
+    target.mkdir()
+    assert installer.install_target(folder) == target
+    target.rmdir()
+    shutil.rmtree(shorter)
     target.symlink_to(app)
     try:
         installer.publish(app, target)

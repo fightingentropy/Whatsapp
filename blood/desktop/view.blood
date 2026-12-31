@@ -4,7 +4,7 @@ const ABOUT_CLIENT:str="A native Mac client built with Blood. It connects throug
 const ABOUT_LIBRARY:str="whatsmeow"
 
 struct Bubble{id:str,sender:str,name:str,body:str,stamp:str,own:bool,edited:bool,status:u64,file:bool,glyph:str,
-    kind:str="",quote:str="",source:str="",author:str="",mine:str="",epoch:u64=0}
+    kind:str="",quote:str="",source:str="",author:str="",mine:str="",epoch:u64=0,saved:bool=false}
 struct Timeline{
     rows:Vec<Bubble> = [],draft:str="",offset:u64=0,loaded:bool=false,earlier:bool=false,highlight:str="",
     enter:bool=true,receipts:bool=false,read_focus:bool=false,typing:bool=false,last_key:u64=0,expires:u64=0,
@@ -60,13 +60,14 @@ fn bubble(s:State,mut v:ui.View<Msg>,c:Colors,i:u64){
                     rich_body(mut v,c,m.body,size,width-20.0,s.dark)
                 }
                 v.row("foot",ui.Box{gap:4.0,justify:.End,align:.Center}){mut v=>
-                    if m.file{media_tool(mut v,c,"download","Save file","arrow.down.to.line",.Download(s.id.clone(),m.id.clone()))}
+                    if m.saved&&m.kind=="document"{media_tool(mut v,c,"open-saved","Open document","doc.text.magnifyingglass",.Media(s.id.clone(),m.id.clone(),"open"))}
+                    if m.file&&(!s.offline||m.saved){media_tool(mut v,c,"download","Save file","arrow.down.to.line",.Download(s.id.clone(),m.id.clone()))}
                     footer(mut v,m,c,s.dark)
                 }
             }
             if m.glyph!=""{
                 label(mut v,"reaction",m.glyph,14.0,c.ink)
-                if m.mine!=""{click(mut v,"Remove your reaction",.Message(s.id.clone(),m.id.clone(),5))}
+                if !s.offline&&m.mine!=""{click(mut v,"Remove your reaction",.Message(s.id.clone(),m.id.clone(),5))}
             }
         }
         v.on_input{move e=>match move e.kind{
@@ -89,6 +90,7 @@ fn chat_body(s:State,mut v:ui.View<Msg>,c:Colors){
         for i in 0..s.thread.rows.len(){bubble(s,mut v,c,i)}
         if s.thread.offset>0{filter_button(mut v,c,"newer","Newer messages",true,.Action("newer"))}
     }
+    if s.offline{return}
     if media_recording(s){voice_bar(s,mut v,c);return}
     let editing=s.compose.op=="edit"
     if s.compose.op!=""{intent_banner(s,mut v,c)}
@@ -112,6 +114,7 @@ fn link_view(s:State,mut v:ui.View<Msg>,c:Colors){
         if !s.thread.qr.is_none(){filter_button(mut v,c,"phone","Link with phone number",false,.Action("pair"))}
         if !s.thread.linking{
             filter_button(mut v,c,"link","Connect this Mac",true,.Link)
+            if s.saved{filter_button(mut v,c,"saved","Browse saved chats",false,.Action("browseSaved"))}
             label(mut v,"hint","This build uses a separate linked device. Your existing session stays in place.",13.0,c.dim)
         }
     }

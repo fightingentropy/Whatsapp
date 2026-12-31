@@ -59,7 +59,16 @@ fn send_file(mut s:State,id:str) needs{Host}{
     refresh_rows(mut s)
 }
 fn download_file(mut s:State,chat:str,id:str) needs{Host}{
-    if s.thread.demo||chat!=s.id||!s.connected{return}
+    if s.thread.demo||chat!=s.id||!s.linked||!s.thread.loaded{return}
+    let i=media_index(s,id)
+    if i!=NONE&&s.thread.rows[i].saved{
+        let saved=saved_file(chat,id,s.thread.rows[i].kind)
+        let result=media_command(17,chat,saved)
+        if result=="ok"{s.status="File saved"}
+        if result==""{s.status="Couldn’t save the local attachment. Choose a new filename."}
+        return
+    }
+    if s.offline||!s.connected{return}
     if query_db("SELECT token FROM private_media WHERE chat=? AND id=?",[chat.clone(),id.clone()])!=1{return}
     let ticket=call("download",chat,text("token",0))
     if ticket==1{s.status="Downloading…"}

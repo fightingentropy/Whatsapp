@@ -24,10 +24,12 @@ The finished DMG encloses the signed app, so it can be stored in iCloud.
 
 Local test packages use ad hoc signing and have no notarization. For a local
 Developer ID installation, set `CODESIGN_IDENTITY` and explicitly run
-`bash packaging/macos/build-app.sh --install`. The installer checks and swaps
-only `~/Applications/Whatsapp Blood.app`, preserving the prior bundle if the
-self-test fails. Quit the app before updating. The installer leaves the earlier
-`Whatsapp.app` and its data alone.
+`bash packaging/macos/build-app.sh --install`. The installer defaults to `~/Applications/Whatsapp Blood.app`. If an in-place
+migration already installed the Blood client at `~/Applications/Whatsapp.app`
+and the default name is absent, updates use that path. The installer checks
+the bundle identity and signing team and restores the previous bundle if the
+self-test fails. It leaves older clients with a different bundle ID alone.
+Quit the app before updating.
 The public release workflow below uses the native-packages CLI at version 0.5.1.
 
 ## Release workflow

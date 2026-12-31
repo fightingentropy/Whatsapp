@@ -11,6 +11,7 @@ fn media_command(code:u64,chat:str,token:str="")->str needs{Host}{
         let buf:[u8]=std.slice.new<u8>(256,0u8)
         let n=Host.media_action(code,chat,token,mut buf)
         if n==0||n>buf.len{return ""}
+        if code==17&&n==2{return "cancelled"}
         if code==2||code==12{return std.text.from_utf8_lossy(buf[0..n])}
         "ok"
     }
@@ -31,10 +32,16 @@ fn media_delay(s:State)->u64{
 fn media_displayable(kind:str)->bool{
     kind=="image"||kind=="sticker"||kind=="video"||kind=="audio"
 }
+// Re-check the archive on click, in case a revocation or replacement arrived
+// after rendering. Only the opaque local filename crosses the native boundary.
+fn saved_file(chat:str,id:str,kind:str)->str needs{Host}{
+    if query_db("SELECT s.filename FROM saved_media s JOIN messages m ON m.chat=s.chat AND m.id=s.id WHERE s.chat=?1 AND s.id=?2 AND json_extract(m.content,'$.kind')=?3 AND ?3 IN ('image','audio','sticker','video','document')",[chat.clone(),id.clone(),kind.clone()])!=1{return ""}
+    text("filename",0)
+}
 fn media_index(s:State,id:str)->u64{
     for i in 0..s.thread.rows.len(){
         let msg=s.thread.rows[i]
-        if msg.id==id&&msg.file&&media_displayable(msg.kind){return i}
+        if msg.id==id&&msg.file&&(media_displayable(msg.kind)||msg.kind=="document"){return i}
     }
     NONE
 }
@@ -46,14 +53,14 @@ fn media_action(mut s:State,chat:str,id:str,op:str) needs{Host,ui.WindowHost}{
     }
     if s.thread.demo||!s.thread.loaded{return}
     if op=="record"{
-        if media_recording(s)||!s.connected||s.thread.draft!=""||s.compose.op!=""{return}
+        if s.offline||media_recording(s)||!s.connected||s.thread.draft!=""||s.compose.op!=""{return}
         media_clear(mut s)
         if media_command(10,chat)==""{s.status="Couldn’t start recording";return}
         s.media=MediaState{chat:chat.clone(),kind:"record",stage:8}
         return
     }
     if media_recording(s){
-        if op=="send"&&s.media.stage==9&&s.connected&&id==""&&s.media.elapsed>=250{
+        if !s.offline&&op=="send"&&s.media.stage==9&&s.connected&&id==""&&s.media.elapsed>=250{
             if media_command(11,chat)!=""{s.media.stage=10;s.media.pending=true}
         }
         return
@@ -61,7 +68,21 @@ fn media_action(mut s:State,chat:str,id:str,op:str) needs{Host,ui.WindowHost}{
     let i=media_index(s,id)
     if i==NONE{return}
     if op=="open"{
-        if !s.connected||query_db("SELECT token FROM private_media WHERE chat=? AND id=?",[chat.clone(),id.clone()])!=1{return}
+        let kind=s.thread.rows[i].kind.clone()
+        if s.thread.rows[i].saved{
+            let saved=saved_file(chat,id,kind)
+            media_clear(mut s)
+            if kind=="document"{
+                if media_command(16,chat,saved)==""{s.status="Couldn’t preview the saved document"}
+                return
+            }
+            if media_command(15,chat,saved)==""{s.status="Couldn’t read the saved copy";return}
+            let mode=if kind=="audio"{5u64}else if kind=="video"{4u64}else{3u64}
+            let _=media_command(mode,chat)
+            s.media=MediaState{chat:chat.clone(),id:id.clone(),kind:move kind,stage:2,played:true}
+            return
+        }
+        if s.offline||!media_displayable(kind)||!s.connected||query_db("SELECT token FROM private_media WHERE chat=? AND id=?",[chat.clone(),id.clone()])!=1{return}
         let token=text("token",0)
         media_clear(mut s)
         let ticket=media_command(2,chat,token)
@@ -103,7 +124,7 @@ fn media_event(mut s:State,kind:str,id:str)->bool needs{Host}{
     true
 }
 fn media_voice_send(mut s:State) needs{Host}{
-    if !s.media.pending||!s.connected||s.media.chat!=s.id||!media_recording(s){
+    if s.offline||!s.media.pending||!s.connected||s.media.chat!=s.id||!media_recording(s){
         media_clear(mut s)
         s.status="Recording cancelled"
         return
@@ -141,7 +162,7 @@ fn media_tick(mut s:State) needs{Host,ui.WindowHost}{
     s.media.elapsed=Host.media_value(1)
     s.media.duration=Host.media_value(2)
     s.media.level=Host.media_value(6)
-    if i!=NONE&&stage==4&&s.media.elapsed>0&&s.media.kind=="audio"&&s.thread.receipts&&!s.media.played&&s.connected{
+    if !s.offline&&i!=NONE&&stage==4&&s.media.elapsed>0&&s.media.kind=="audio"&&s.thread.receipts&&!s.media.played&&s.connected{
         let m=s.thread.rows[i]
         if !m.own&&m.status<5&&m.sender!=""{let _=Host.request("played",s.id,m.sender,m.id)}
         s.media.played=true

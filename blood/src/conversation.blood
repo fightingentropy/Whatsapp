@@ -110,11 +110,14 @@ fn conversation(s:State,mut v:ui.View<Msg>,c:Colors){
             v.spacer("top",.Fill,.Fill)
             icon(mut v,"art","bubble.left.and.bubble.right.fill",62.0,c.good)
             v.spacer("gap",.Fill,.Fixed(14.0))
-            label(mut v,"title","Whatsapp",24.0,c.ink,true)
+            label(mut v,"title",if s.offline{"Saved chats"}else{"Whatsapp"},24.0,c.ink,true)
             v.spacer("after",.Fill,.Fixed(10.0))
             if s.dragging{label(mut v,"drop",drop_warning(s.drop_flags),14.0,c.danger)}
             else{label(mut v,"body",if page.empty{"Your chats appear here as they load."}else{"Select a chat to start reading."},14.0,c.muted)}
-            if page.hints{
+            if s.offline{
+                v.spacer("offlineGap",.Fill,.Fixed(16.0))
+                filter_button(mut v,c,"leaveSaved","Back to linking",false,.Action("leaveSaved"))
+            }else if page.hints{
                 v.spacer("hints",.Fill,.Fixed(16.0))
                 v.row("actions",ui.Box{w:.Hug,gap:10.0}){mut v=>
                     filter_button(mut v,c,"search","⌘K  Search chats",true,.Find)
@@ -144,10 +147,11 @@ fn conversation(s:State,mut v:ui.View<Msg>,c:Colors){
                     }else if page.subtitle!=""{line(mut v,"subtitle",page.subtitle,12.5,if page.active{c.good}else{c.muted})}
                 }
             }
-            click(mut v,"Chat info",.Action("info"))
+            if !s.offline{click(mut v,"Chat info",.Action("info"))}
             if page.find.id==""{tool(mut v,c,"search","Search this chat","magnifyingglass",.Action("chatFind"))}
             else{tool(mut v,c,"end","Close search","xmark.circle",.Action("closeFind"))}
-            tool(mut v,c,"menu","More chat actions","ellipsis",.Menu(s.id.clone()))
+            if s.offline{tool(mut v,c,"leaveSaved","Back to linking","arrow.backward.circle",.Action("leaveSaved"))}
+            else{tool(mut v,c,"menu","More chat actions","ellipsis",.Menu(s.id.clone()))}
         }
         v.rect("hairline",ui.Box{h:.Fixed(1.0),style:fill(mut v,c.outline)})
         chat_body(s,mut v,c)

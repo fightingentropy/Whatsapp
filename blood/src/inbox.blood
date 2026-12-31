@@ -10,7 +10,7 @@ fn title(s:State,mut v:ui.View<Msg>,c:Colors){
         if s.shot==""{v.spacer("traffic",.Fixed(72.0),.Fixed(12.0))}
         if s.archived{tool(mut v,c,"back","Back to Chats","arrow.left",.Action("folder"))}
         line(mut v,"title",if s.archived{"Archived"}else{"Chats"},20.0,c.ink,true)
-        if !s.archived{
+        if !s.archived&&!s.offline{
             tool(mut v,c,"new","New contact","square.and.pencil",.Action("new"))
             tool(mut v,c,"more","More options","ellipsis",.Menu(""))
         }
@@ -134,10 +134,14 @@ fn sidebar(s:State,mut v:ui.View<Msg>,c:Colors){
                 line(mut v,"name",if s.name==""{"Whatsapp"}else{s.name},13.0,c.ink,true)
                 line(mut v,"status",s.status,11.5,c.dim)
             }
-            if s.account!=""{click(mut v,"Profile",.Action("profile"))}
-            tool(mut v,c,"shortcut","Keyboard shortcuts","keyboard",.Action("shortcuts"))
-            if s.settings{tool(mut v,c,"return","Chats","bubble.left.and.bubble.right",.Action("chats"))}
-            else{tool(mut v,c,"settings","Settings","gearshape",.Action("settings"))}
+            if s.offline{
+                filter_button(mut v,c,"leaveSaved","Back to linking",false,.Action("leaveSaved"))
+            }else{
+                if s.account!=""{click(mut v,"Profile",.Action("profile"))}
+                tool(mut v,c,"shortcut","Keyboard shortcuts","keyboard",.Action("shortcuts"))
+                if s.settings{tool(mut v,c,"return","Chats","bubble.left.and.bubble.right",.Action("chats"))}
+                else{tool(mut v,c,"settings","Settings","gearshape",.Action("settings"))}
+            }
         }
     }
     v.row("resize",ui.Box{w:.Fixed(5.0),h:.Fill,align:.Center,justify:.End,style:hover(mut v,c.base,c.outline,0.0)}){mut v=>
