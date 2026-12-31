@@ -69,8 +69,8 @@ static NSString *timestamp(int64_t seconds, long fraction) {
 @implementation WARead
 @end
 
-// Both explicit and default profiles follow AppDirs. All three directories
-// are read-only, and none is created if it does not already exist.
+// Explicit roots contain state/ and cache/. Follow only the active Blood
+// account by default. Never create directories or fall back to an older profile.
 static NSString *database;
 static NSArray<NSString *> *mediaRoots;
 static void profile(NSString *root) {
@@ -83,11 +83,15 @@ static void profile(NSString *root) {
         const char *home=getenv("HOME");
         NSString *path=home && *home ? [NSString stringWithUTF8String:home] : NSHomeDirectory();
         if (path.length) {
-            state=[path stringByAppendingPathComponent:@"Library/Application Support/org.erlin.whatsapp"];
-            cache=[path stringByAppendingPathComponent:@"Library/Caches/org.erlin.whatsapp"];
+            NSString *base=[path stringByAppendingPathComponent:@"Library/Application Support/org.erlin.whatsapp.blood"];
+            NSString *active=[NSString stringWithContentsOfFile:[base stringByAppendingPathComponent:@"current"] encoding:NSUTF8StringEncoding error:NULL];
+            if(active.length<1||active.length>24||[active rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789"].invertedSet].location!=NSNotFound){
+                database=@"";mediaRoots=@[];return;
+            }
+            state=[base stringByAppendingPathComponent:active];
+            cache=[state stringByAppendingPathComponent:@"cache"];
         } else {
-            state=@"whatsapp-state";
-            cache=@"whatsapp-cache";
+            database=@""; mediaRoots=@[]; return;
         }
     }
     database=[state stringByAppendingPathComponent:@"archive.db"];

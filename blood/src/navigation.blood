@@ -24,7 +24,7 @@ fn reveal_row(mut w:ui.Scene<Msg>,list:ui.Id,id:ui.Id)->bool{
     w.eph.scroll_by(list,delta,range.most,w.now_ns)
 }
 fn layout_frame(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->ui.engine.FrameKind needs{ui.WindowHost}{
-    if s.show_entry==NONE&&s.show_hit==NONE{return w.step_host_with(s,mut sh,draw)}
+    if s.show_entry==NONE&&s.show_hit==NONE&&s.show_bubble==NONE{return w.step_host_with(s,mut sh,draw)}
     let kind=w.step_host_with_deferred(s,mut sh,draw)
     let moved=false
     if s.show_entry!=NONE{
@@ -36,6 +36,11 @@ fn layout_frame(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->ui.engine.Fra
         let list=ui.key("workspace").child("find").child("matches")
         if reveal_row(mut w,list,list.child("result").index(s.show_hit)){moved=true}
         s.show_hit=NONE
+    }
+    if s.show_bubble!=NONE{
+        let list=ui.key("workspace").child("chat").child("messages")
+        if reveal_row(mut w,list,list.child("bubble").index(s.show_bubble)){moved=true}
+        s.show_bubble=NONE
     }
     if moved{
         w.invalidate()
@@ -52,6 +57,17 @@ fn run_desktop(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State) needs{Host,ui.W
     let armed=false
     loop{
         let kind=layout_frame(mut w,mut sh,mut s)
+        media_visibility(w,s)
+        portrait_visible(w,mut s)
+        composer_observe(w,mut s)
+        if s.log_rows!=0&&!s.settings{
+            let list=ui.key("workspace").child("chat").child("messages")
+            if w.rect_of(list) is .Some(view){
+                if w.rect_of(list.child("bubble").index(s.log_rows-1)) is .Some(last){
+                    s.follow_log=last.y+last.h<=view.y+view.h+12.0
+                }
+            }
+        }
         let active=w.wants_frame()
         if !(kind is .Idle)||sh.has_pending_submit()||(armed&&!active){
             let _=sh.present(mut w,kind,active)

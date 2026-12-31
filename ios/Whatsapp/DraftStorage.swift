@@ -12,8 +12,12 @@ struct DraftSnapshot: Codable {
 final class DraftStorage: @unchecked Sendable {
     let root: URL
     private let queue = DispatchQueue(label: "org.erlin.whatsapp.drafts", qos: .utility)
-    private var file: URL { root.appendingPathComponent("state/native-drafts.json") }
-    init(root: URL) { self.root = root }
+    let account: String?
+    private var file: URL {
+        let base = account.map { root.appendingPathComponent("accounts").appendingPathComponent($0) } ?? root
+        return base.appendingPathComponent("state/native-drafts.json")
+    }
+    init(root: URL, account: String? = nil) { self.root = root; self.account = account }
 
     func load() throws -> DraftSnapshot {
         let attributes: [FileAttributeKey: Any]
@@ -43,6 +47,8 @@ final class DraftStorage: @unchecked Sendable {
     }
 
     func pruneTemporaryFiles(retaining urls: Set<URL>) {
+        // Other accounts can still reference items in the shared staging folder.
+        guard account == nil else { return }
         queue.async { AttachmentImport.prune(root: self.root, retaining: urls) }
     }
 }
@@ -161,7 +167,7 @@ extension ChatStore {
         guard event.messageID != nil else { failAttachment(id, error: event.detail ?? "Upload failed. Tap Retry."); return }
         outgoingAttachments.removeAll { $0.id == id }
         if uploadingAttachment == id { uploadingAttachment = nil }
-        // The worker has stored both the media and its protobuf before this ack.
+        // The server acknowledged this upload and the archive transaction committed.
         flushDrafts { saved in if saved { DispatchQueue.global(qos: .utility).async { AttachmentImport.discard(item.file.url) } } }
         pumpAttachments()
     }

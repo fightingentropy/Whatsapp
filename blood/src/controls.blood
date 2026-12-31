@@ -13,7 +13,7 @@ fn control(mut out:[u8],pos:u64,role:u8,label:str)->u64{
     pos+2+bytes.len
 }
 
-// Stable widget identifiers shared with ui/conversation/host/controls.rs.
+// Stable widget identifiers for the rendering boundary.
 const W_NOTICE:u8=1
 const W_EMPHASIS:u8=2
 const W_EDIT_TITLE:u8=3

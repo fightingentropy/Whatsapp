@@ -19,6 +19,6 @@ jobs:
       - name: Validate Mac recipes
         run: |
           for script in packaging/macos/*.sh blood/scripts/*.sh scripts/ci-sdk.sh; do bash -n "$script"; done
-          python3 -m py_compile scripts/install-blood.py blood/tests/smoke.py
+          python3 -m py_compile scripts/install-blood.py blood/scripts/notices.py blood/tests/*.py
           ruby -c packaging/macos/dmg.rb
           plutil -lint packaging/macos/Info.plist packaging/macos/entitlements.plist

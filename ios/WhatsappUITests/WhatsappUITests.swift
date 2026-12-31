@@ -231,7 +231,7 @@ final class WhatsappUITests: XCTestCase {
         let app = demo()
         app.buttons["chat-weekend@g.us"].tap()
         app.buttons["composer-stickers"].tap()
-        XCTAssertTrue(app.buttons["Import a .wastickers or ZIP file"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Download a sticker in a chat. Touch and hold it to save it here."].waitForExistence(timeout: 5))
         XCTAssertTrue(app.segmentedControls.buttons["Stickers"].isSelected)
         app.buttons["Done"].tap()
         app.buttons["composer-attachments"].tap()

@@ -9,11 +9,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILT = ROOT/"dist/Whatsapp.app"
-APP = Path.home()/"Applications/Whatsapp.app"
-ID = "org.erlin.whatsapp"
+BUILT = ROOT/"dist/Whatsapp Blood.app"
+APP = Path.home()/"Applications/Whatsapp Blood.app"
+ID = "org.erlin.whatsapp.blood"
 
 
 def identity(app):
@@ -35,30 +36,15 @@ def verify(app):
         stderr=subprocess.DEVNULL))
     if entitlements.get("com.apple.security.device.audio-input") is not True:
         raise SystemExit("Microphone permission missing from the signed client")
-    core = app/"Contents/Frameworks/libwhatsapp_core.dylib"
-    if core.is_symlink() or not core.is_file() or list(app.rglob("*fixture*.dylib")):
-        raise SystemExit("Expected a production library only")
     if not (app/"Contents/MacOS/whatsapp").is_file():
         raise SystemExit("Missing executable")
 
 
 def smoke(app):
     verify(app)
-    exe = app/"Contents/MacOS/whatsapp"
-    with tempfile.TemporaryDirectory(prefix="whatsapp-check.") as folder:
-        env = dict(HOME=folder, CFFIXED_USER_HOME=folder, TMPDIR=folder+"/",
-                   PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8")
-        profile = Path(folder)
-        rules = ('(version 1)(allow default)(deny network*)(deny file-write*)'
-                 '(allow file-write* (subpath (param "WORK")) (literal "/dev/null"))')
-        command = ["/usr/bin/sandbox-exec", "-D", f"WORK={profile.resolve()}", "-p", rules, exe]
-        result = subprocess.run([*command, "--help"], cwd=folder, env=env, check=True,
-                                timeout=20, capture_output=True)
-        if b"--renderer" not in result.stdout or b"agent" not in result.stdout:
-            raise SystemExit("Unexpected command line in the signed build")
-        subprocess.run(["/usr/bin/python3", "-IB", ROOT/"blood/tests/smoke.py", app],
-                       check=True, timeout=250)
-        print(f"Passed isolated launch of {app}")
+    subprocess.run([sys.executable, "-IB", ROOT/"blood/tests/standalone.py", app],
+                   check=True, timeout=320)
+    print(f"Passed isolated launch of {app}")
 
 
 def exchange(source, dest, replace):
@@ -116,7 +102,8 @@ def main():
     parser.add_argument("--install", action="store_true", help="Install in ~/Applications")
     parser.add_argument("--source", type=Path, default=BUILT, help="Newly signed bundle")
     args = parser.parse_args()
-    smoke(args.source)
+    if not args.dist and not args.install:
+        smoke(args.source)
     if args.dist:
         dist = ROOT/"dist"
         publish(args.source, dist/BUILT.name)

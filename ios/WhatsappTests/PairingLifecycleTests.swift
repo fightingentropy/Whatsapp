@@ -78,7 +78,7 @@ final class PairingLifecycleTests: XCTestCase {
         store.activate()
     }
 
-    func testUnexpectedExpirationEndsAssertionWithoutWaitingForRust() async {
+    func testUnexpectedExpirationEndsAssertionWithoutWaitingForEngine() async {
         let (store, engine, activity, _) = fixture()
         store.apply([codeEvent()])
         store.prepareForBackground()
@@ -343,7 +343,7 @@ private final class FakeMessagingEngine: MessagingEngine {
     var commands: [String] = []
     var presence: [Bool] = []
     var stops: [() -> Void] = []
-    /// Unpolled events the real engine returns from wa_stop.
+    /// Unpolled events the real engine drains on shutdown.
     var finalEvents: [CoreEvent] = []
     var starts = 0
     func start(root: URL) { starts += 1 }

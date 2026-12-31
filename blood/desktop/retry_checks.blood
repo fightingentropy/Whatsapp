@@ -1,0 +1,28 @@
+namespace whatsapp
+
+// Exercise the same batch queue and SQL transaction as the protocol events.
+// Test data is injected only after the native host selected an in-memory demo.
+fn replay_archive_errors(mut s:State)->bool needs{Host,ui.WindowHost}{
+    if !s.thread.demo{return false}
+    if !batch("CREATE TEMP TRIGGER fail_once BEFORE INSERT ON messages WHEN NEW.id='two' BEGIN SELECT raise(ABORT,'fixture'); END;"){return false}
+    act("synthetic","{\"kind\":\"message\",\"chat\":\"probe\",\"id\":\"one\",\"sender\":\"probe\",\"body\":\"one\"}")
+    act("synthetic","{\"kind\":\"message\",\"chat\":\"probe\",\"id\":\"two\",\"sender\":\"probe\",\"body\":\"two\"}")
+    drain(mut s)
+    if query_db("SELECT id FROM messages WHERE chat='probe'",[])!=0{return false}
+    if !batch("DROP TRIGGER fail_once"){return false}
+    drain(mut s)
+    if query_db("SELECT id FROM messages WHERE chat='probe'",[])!=2{return false}
+    act("synthetic","{\"kind\":\"delete\",\"chat\":\"probe\",\"id\":\"three\",\"sender\":\"probe\"}")
+    act("synthetic","{\"kind\":\"message\",\"chat\":\"probe\",\"id\":\"three\",\"sender\":\"probe\",\"body\":\"old body\"}")
+    act("synthetic","{\"kind\":\"message\",\"chat\":\"probe\",\"id\":\"four\",\"sender\":\"probe\",\"type\":\"once\"}")
+    act("synthetic","{\"kind\":\"edit\",\"chat\":\"probe\",\"id\":\"four\",\"sender\":\"probe\",\"body\":\"hidden\"}")
+    drain(mut s)
+    if query_db("SELECT id FROM messages WHERE chat='probe' AND json_extract(content,'$.kind') IN ('revoked','once')",[])!=2{return false}
+    if !batch("DELETE FROM messages WHERE chat='probe'; DELETE FROM chats WHERE id='probe'; ALTER TABLE reactions_local RENAME TO paused;"){return false}
+    select_chat(mut s,"lin","Lin")
+    if !s.thread.rows.is_empty()||s.thread.loaded{return false}
+    if !batch("ALTER TABLE paused RENAME TO reactions_local"){return false}
+    select_chat(mut s,"ada","Ada")
+    s.status="Offline demo"
+    s.thread.loaded&&s.id=="ada"&&s.thread.draft=="Ada’s draft"
+}

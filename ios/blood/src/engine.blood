@@ -1,0 +1,196 @@
+namespace phone
+
+// All values crossing the ABI are borrowed byte slices or integers. Zero
+// means reject (including a failed foreign call). Never retain host pointers.
+fn valid_address(address: [u8]) -> u64 {
+    if address.len < 5 || address.len > 80 { return 0 }
+    let dash = false
+    for i in 0..address.len {
+        let c = address[i]
+        if c == 64 {
+            if i == 0 || address[i-1] == 45 { return 0 }
+            let domain = address[i+1..]
+            if std.bytes.eq(domain, "g.us") { return 2 }
+            if !dash && (std.bytes.eq(domain, "s.whatsapp.net") || std.bytes.eq(domain, "lid")) { return 1 }
+            return 0
+        }
+        if c == 45 && i != 0 && !dash {
+            dash = true
+        } else if c < 48 || c > 57 { return 0 }
+    }
+    0
+}
+
+@export("wa_address")
+pub fn address_kind(jid: [u8]) -> u64 { valid_address(jid) }
+
+// Session commands may run before the protocol reports an account. Local
+// browsing and deletion remain available during a temporary disconnect.
+// Select operations here, including which need a network acknowledgement.
+@export("wa_dispatch")
+pub fn dispatch(cmd: [u8], jid: [u8], flags: u64) -> u64 {
+    let account = (flags & 1) != 0
+    let online = (flags & 2) != 0
+    let quoted = (flags & 4) != 0
+    let everyone = (flags & 8) != 0
+    if std.bytes.eq(cmd, "reconnect") { return 1 }
+    if std.bytes.eq(cmd, "presence") { return 2 }
+    if std.bytes.eq(cmd, "pair") && !online { return 3 }
+    if !account { return 0 }
+    if std.bytes.eq(cmd, "search") { return 4 }
+    if online && std.bytes.eq(cmd, "unlink") { return 5 }
+    if std.bytes.eq(cmd, "stickers") { return 6 }
+    if std.bytes.eq(cmd, "save_sticker") { return 7 }
+    if std.bytes.eq(cmd, "forget_sticker") { return 8 }
+    let destination = valid_address(jid)
+    if destination == 0 { return 0 }
+    if std.bytes.eq(cmd, "load") { return 10 }
+    if std.bytes.eq(cmd, "around") { return 11 }
+    if std.bytes.eq(cmd, "newer") { return 12 }
+    if std.bytes.eq(cmd, "read") { return 13 }
+    if std.bytes.eq(cmd, "delete") && !everyone { return 14 }
+    if std.bytes.eq(cmd, "ensure") { return 15 }
+    if destination == 1 && std.bytes.eq(cmd, "new_contact") { return 16 }
+    if destination == 1 && std.bytes.eq(cmd, "save_contact") { return 17 }
+    if !online { return 0 }
+    if std.bytes.eq(cmd, "send") {
+        if quoted { return 21 }
+        return 20
+    }
+    if std.bytes.eq(cmd, "edit") { return 22 }
+    if std.bytes.eq(cmd, "delete") { return 23 }
+    if std.bytes.eq(cmd, "react") { return 24 }
+    if std.bytes.eq(cmd, "forward") { return 25 }
+    if std.bytes.eq(cmd, "archive") || std.bytes.eq(cmd, "pin") { return 26 }
+    if std.bytes.eq(cmd, "mute") { return 27 }
+    if std.bytes.eq(cmd, "compose") { return 28 }
+    if std.bytes.eq(cmd, "played") { return 29 }
+    if std.bytes.eq(cmd, "older") { return 30 }
+    if std.bytes.eq(cmd, "download") { return 31 }
+    if std.bytes.eq(cmd, "attachment") { return 32 }
+    if std.bytes.eq(cmd, "voice") { return 33 }
+    if std.bytes.eq(cmd, "avatar") { return 34 }
+    if std.bytes.eq(cmd, "retry") { return 35 }
+    if std.bytes.eq(cmd, "sticker") { return 36 }
+    if std.bytes.eq(cmd, "gif") { return 37 }
+    0
+}
+
+// The protocol can replay old records after edits, removals or a receipt.
+// Only replace pending rows. A tombstone must outlive a history replay.
+// Return 1 to archive, 2 to publish live unread, 3/4 to withhold all
+// view-once / disappearing payloads, and 5 to merge delivery state only.
+@export("wa_receive")
+pub fn receive(kind: [u8], flags: u64) -> u64 {
+    let existing = (flags & 1) != 0
+    let pending = (flags & 2) != 0
+    let tombstone = (flags & 4) != 0
+    let history = (flags & 8) != 0
+    let own = (flags & 16) != 0
+    let timed = (flags & 32) != 0
+    if tombstone { return 0 }
+    if std.bytes.eq(kind, "once") { return 3 }
+    if timed || std.bytes.eq(kind, "ephemeral") { return 4 }
+    if existing && !pending { return 5 }
+    if !history && !own && !existing { return 2 }
+    1
+}
+
+fn status(value: [u8]) -> u64 {
+    if std.bytes.eq(value, "played") { return 5 }
+    if std.bytes.eq(value, "read") { return 4 }
+    if std.bytes.eq(value, "delivered") { return 3 }
+    if std.bytes.eq(value, "sent") { return 2 }
+    if std.bytes.eq(value, "failed") { return 1 }
+    0
+}
+
+// Delivery states only advance. An empty receipt type means delivery.
+// A stale failure must not undo an acknowledgement from the server.
+@export("wa_delivery")
+pub fn delivery(previous: [u8], value: [u8], receipt: u64) -> u64 {
+    let before = status(previous)
+    let next = status(value)
+    if receipt != 0 && value.len == 0 { next = 3 }
+    if before > next { return before }
+    next
+}
+
+// Reject stale changes, including edits from a different participant in a
+// group. A local author can revoke or edit only their own eligible message.
+@export("wa_mutation")
+pub fn mutation(cmd: [u8], kind: [u8], flags: u64, age: u64) -> u64 {
+    let own = (flags & 1) != 0
+    let local = (flags & 2) != 0
+    let same_author = (flags & 4) != 0
+    if std.bytes.eq(kind, "revoked") || std.bytes.eq(kind, "ephemeral") || std.bytes.eq(kind, "once") { return 0 }
+    if std.bytes.eq(cmd, "reaction") { return 1 }
+    if !same_author || (local && !own) { return 0 }
+    if std.bytes.eq(cmd, "edit") && std.bytes.eq(kind, "text") && (!local || age <= 900) { return 2 }
+    if std.bytes.eq(cmd, "delete") && (!local || age <= 172800) { return 3 }
+    0
+}
+
+// Keep keyset predicates, ordering and indexes together. The native SQLite
+// host binds every value with parameters. No user text enters a SQL string.
+fn copy_query(mut out: [u8], query: [u8]) -> u64 {
+    if query.len >= out.len { return 0 }
+    for i in 0..query.len { out[i] = query[i] }
+    out[query.len] = 0
+    query.len
+}
+
+@export("wa_sql")
+pub fn sql(key: [u8], mut out: [u8]) -> u64 {
+    if std.bytes.eq(key, "schema") {
+        return copy_query(mut out, "PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS thread(jid TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS item(chat TEXT NOT NULL, id TEXT NOT NULL, stamp INTEGER NOT NULL, body TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(chat,id)); CREATE INDEX IF NOT EXISTS page ON item(chat,stamp,id); CREATE TABLE IF NOT EXISTS removed(chat TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(chat,id)); CREATE TABLE IF NOT EXISTS timer(chat TEXT PRIMARY KEY, seconds INTEGER NOT NULL, stamp INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS alias(lid TEXT PRIMARY KEY, phone TEXT NOT NULL);")
+    }
+    if std.bytes.eq(key, "threads") { return copy_query(mut out, "SELECT data FROM thread") }
+    if std.bytes.eq(key, "thread") { return copy_query(mut out, "INSERT OR REPLACE INTO thread(jid,data) VALUES (?,?)") }
+    if std.bytes.eq(key, "put") {
+        return copy_query(mut out, "INSERT OR REPLACE INTO item(chat,id,stamp,body,data) VALUES (?,?,?,?,?)")
+    }
+    if std.bytes.eq(key, "get") { return copy_query(mut out, "SELECT data FROM item WHERE chat=? AND id=?") }
+    if std.bytes.eq(key, "removed") { return copy_query(mut out, "SELECT 1 FROM removed WHERE chat=? AND id=?") }
+    if std.bytes.eq(key, "forget") { return copy_query(mut out, "INSERT OR IGNORE INTO removed(chat,id) VALUES (?,?)") }
+    if std.bytes.eq(key, "erase") { return copy_query(mut out, "DELETE FROM item WHERE chat=? AND id=?") }
+    if std.bytes.eq(key, "oldest") { return copy_query(mut out, "SELECT data FROM item WHERE chat=? ORDER BY stamp,id LIMIT 1") }
+    if std.bytes.eq(key, "before") {
+        return copy_query(mut out, "SELECT data FROM item WHERE chat=? AND (stamp,id)<(?,?) ORDER BY stamp DESC,id DESC LIMIT ?")
+    }
+    if std.bytes.eq(key, "after") {
+        return copy_query(mut out, "SELECT data FROM item WHERE chat=? AND (stamp,id)>(?,?) ORDER BY stamp,id LIMIT ?")
+    }
+    if std.bytes.eq(key, "stickers") {
+        return copy_query(mut out, "SELECT data FROM item WHERE json_extract(data,'$.value.kind')='sticker' AND json_extract(data,'$.value.mediaPath') IS NOT NULL ORDER BY stamp DESC LIMIT 36")
+    }
+    if std.bytes.eq(key, "search") {
+        return copy_query(mut out, "SELECT data FROM item WHERE instr(lower(body),lower(?))>0 ORDER BY stamp DESC,id DESC LIMIT 100")
+    }
+    if std.bytes.eq(key, "timer") {
+        return copy_query(mut out, "INSERT INTO timer(chat,seconds,stamp) VALUES (?,?,?) ON CONFLICT(chat) DO UPDATE SET seconds=excluded.seconds,stamp=excluded.stamp WHERE excluded.stamp>=timer.stamp")
+    }
+    if std.bytes.eq(key, "timers") { return copy_query(mut out, "SELECT chat,seconds||':'||stamp FROM timer ORDER BY stamp DESC") }
+    if std.bytes.eq(key, "aliases") { return copy_query(mut out, "SELECT lid,phone FROM alias") }
+    if std.bytes.eq(key, "identity") { return copy_query(mut out, "INSERT OR IGNORE INTO alias(lid,phone) VALUES (?,?)") }
+    // Merge aliases in one transaction. Local deletion and redaction on
+    // either address outrank a duplicate live row on the other address.
+    if std.bytes.eq(key, "redactions") {
+        return copy_query(mut out, "INSERT OR REPLACE INTO item(chat,id,stamp,body,data) SELECT ?,id,stamp,body,data FROM item WHERE chat=? AND json_extract(data,'$.value.kind') IN ('revoked','once','ephemeral')")
+    }
+    if std.bytes.eq(key, "purge") {
+        return copy_query(mut out, "DELETE FROM item WHERE chat=? AND id IN (SELECT id FROM removed WHERE chat=?)")
+    }
+    if std.bytes.eq(key, "drop_items") { return copy_query(mut out, "DELETE FROM item WHERE chat=?") }
+    if std.bytes.eq(key, "drop_removed") { return copy_query(mut out, "DELETE FROM removed WHERE chat=?") }
+    if std.bytes.eq(key, "merge_timer") {
+        return copy_query(mut out, "INSERT INTO timer(chat,seconds,stamp) SELECT ?,seconds,stamp FROM timer WHERE chat=? ON CONFLICT(chat) DO UPDATE SET seconds=excluded.seconds,stamp=excluded.stamp WHERE excluded.stamp>timer.stamp")
+    }
+    if std.bytes.eq(key, "drop_timer") { return copy_query(mut out, "DELETE FROM timer WHERE chat=?") }
+    if std.bytes.eq(key, "merge") {
+        return copy_query(mut out, "UPDATE OR IGNORE item SET chat=? WHERE chat=?")
+    }
+    if std.bytes.eq(key, "merge_removed") { return copy_query(mut out, "UPDATE OR IGNORE removed SET chat=? WHERE chat=?") }
+    if std.bytes.eq(key, "drop_thread") { return copy_query(mut out, "DELETE FROM thread WHERE jid=?") }
+    0
+}

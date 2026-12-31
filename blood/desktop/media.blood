@@ -1,0 +1,169 @@
+namespace whatsapp
+
+struct MediaState {
+    chat:str="",id:str="",kind:str="",ticket:str="",pending:bool=false,
+    stage:u64=0,elapsed:u64=0,duration:u64=0,played:bool=false,large:bool=false,
+    image:ui.ImageId=ui.ImageId.none(),w:u64=0,h:u64=0,level:u64=0
+}
+
+fn media_command(code:u64,chat:str,token:str="")->str needs{Host}{
+    provide{std.mem.Arena}{
+        let buf:[u8]=std.slice.new<u8>(256,0u8)
+        let n=Host.media_action(code,chat,token,mut buf)
+        if n==0||n>buf.len{return ""}
+        if code==2||code==12{return std.text.from_utf8_lossy(buf[0..n])}
+        "ok"
+    }
+}
+fn media_clear(mut s:State) needs{Host}{
+    if s.media.chat!=""{let _=media_command(1,s.media.chat)}
+    if !s.media.image.is_none(){
+        let _=Host.media_release(s.host,s.media.image.raw.to_u64())
+    }
+    s.media=MediaState{}
+}
+fn media_recording(s:State)->bool{s.media.kind=="record"&&s.media.chat==s.id}
+fn media_delay(s:State)->u64{
+    if (s.media.stage==4&&s.media.kind=="video")||s.media.stage==13{return 32}
+    if media_recording(s)||s.media.stage==2{return 50}
+    125
+}
+fn media_displayable(kind:str)->bool{
+    kind=="image"||kind=="sticker"||kind=="video"||kind=="audio"
+}
+fn media_index(s:State,id:str)->u64{
+    for i in 0..s.thread.rows.len(){
+        let msg=s.thread.rows[i]
+        if msg.id==id&&msg.file&&media_displayable(msg.kind){return i}
+    }
+    NONE
+}
+fn media_action(mut s:State,chat:str,id:str,op:str) needs{Host,ui.WindowHost}{
+    if chat==""||s.id!=chat||s.settings||!s.linked||s.thread.modal!=""||s.guide.page!=""{return}
+    if op=="close"{
+        if s.media.chat==chat&&s.media.id==id{media_clear(mut s)}
+        return
+    }
+    if s.thread.demo||!s.thread.loaded{return}
+    if op=="record"{
+        if media_recording(s)||!s.connected||s.thread.draft!=""||s.compose.op!=""{return}
+        media_clear(mut s)
+        if media_command(10,chat)==""{s.status="Couldn’t start recording";return}
+        s.media=MediaState{chat:chat.clone(),kind:"record",stage:8}
+        return
+    }
+    if media_recording(s){
+        if op=="send"&&s.media.stage==9&&s.connected&&id==""&&s.media.elapsed>=250{
+            if media_command(11,chat)!=""{s.media.stage=10;s.media.pending=true}
+        }
+        return
+    }
+    let i=media_index(s,id)
+    if i==NONE{return}
+    if op=="open"{
+        if !s.connected||query_db("SELECT token FROM private_media WHERE chat=? AND id=?",[chat.clone(),id.clone()])!=1{return}
+        let token=text("token",0)
+        media_clear(mut s)
+        let ticket=media_command(2,chat,token)
+        if ticket==""{s.status="Couldn’t open attachment";let _=media_command(1,chat);return}
+        s.media=MediaState{chat:chat.clone(),id:id.clone(),kind:s.thread.rows[i].kind.clone(),ticket:move ticket,stage:1}
+        return
+    }
+    if chat!=s.media.chat||id!=s.media.id{return}
+    if op=="expand"&&!s.media.image.is_none(){s.media.large=!s.media.large;if !s.media.large{s.show_bubble=i};return}
+    let code=match op{"toggle"=>6u64,"back"=>7u64,"next"=>8u64,_=>0u64}
+    if code!=0{let _=media_command(code,chat)}
+}
+fn media_visibility(w:ui.Scene<Msg>,s:State) needs{Host}{
+    if (s.media.kind!="video"&&s.media.stage!=13)||s.media.chat!=s.id||s.media.large{return}
+    let i=media_index(s,s.media.id)
+    let list=ui.key("workspace").child("chat").child("messages")
+    let visible=false
+    if i!=NONE&&!s.settings{
+        if w.rect_of(list) is .Some(view){
+            if w.rect_of(list.child("bubble").index(i)) is .Some(row){
+                visible=row.y<view.y+view.h&&row.y+row.h>view.y
+            }
+        }
+    }
+    let _=media_command(if visible{14u64}else{9u64},s.id)
+}
+// Preview completions cannot activate another chat or a replacement player.
+fn media_event(mut s:State,kind:str,id:str)->bool needs{Host}{
+    if kind!="previewed"&&kind!="preview_failed"{return false}
+    if s.media.ticket!=id||id==""||s.media.chat!=s.id||s.media.stage!=1{return true}
+    if kind=="preview_failed"||media_index(s,s.media.id)==NONE{
+        media_clear(mut s)
+        s.status="Couldn’t load attachment"
+        return true
+    }
+    let op=if s.media.kind=="audio"{5u64}else if s.media.kind=="video"{4u64}else{3u64}
+    let _=media_command(op,s.id)
+    s.media.stage=2
+    true
+}
+fn media_voice_send(mut s:State) needs{Host}{
+    if !s.media.pending||!s.connected||s.media.chat!=s.id||!media_recording(s){
+        media_clear(mut s)
+        s.status="Recording cancelled"
+        return
+    }
+    s.media.pending=false
+    let id=media_command(12,s.id)
+    media_clear(mut s)
+    if id==""{s.status="Couldn’t send voice note";return}
+    let e=Entry{chat:s.id.clone(),id:move id,body:"Voice message",sender:s.account.clone(),name:s.name.clone(),
+        own:true,kind:"audio",epoch:call("epoch"),status:1}
+    if !insert_entry(e,false){s.status="Voice note queued. Couldn’t save to local history.";return}
+    s.thread.offset=0
+    reload_log(mut s,true)
+    refresh_rows(mut s)
+}
+fn media_tick(mut s:State) needs{Host,ui.WindowHost}{
+    if s.media.chat==""{return}
+    let i=media_index(s,s.media.id)
+    if s.thread.demo||s.media.chat!=s.id||s.settings||s.thread.modal!=""||s.guide.page!=""||
+        (!media_recording(s)&&i==NONE)||!s.thread.loaded||!s.linked{
+        media_clear(mut s)
+        return
+    }
+    let _=media_command(13,s.id)
+    let stage=Host.media_value(0)
+    if stage==0||stage==7||stage==12{
+        let capture=media_recording(s)
+        media_clear(mut s)
+        if stage==12{s.status="Allow microphone access in System Settings"}
+        else if stage==7{s.status=if capture{"Couldn’t record voice note"}else{"Couldn’t play attachment"}}
+        return
+    }
+    if stage==11{media_voice_send(mut s);return}
+    s.media.stage=stage
+    s.media.elapsed=Host.media_value(1)
+    s.media.duration=Host.media_value(2)
+    s.media.level=Host.media_value(6)
+    if i!=NONE&&stage==4&&s.media.elapsed>0&&s.media.kind=="audio"&&s.thread.receipts&&!s.media.played&&s.connected{
+        let m=s.thread.rows[i]
+        if !m.own&&m.status<5&&m.sender!=""{let _=Host.request("played",s.id,m.sender,m.id)}
+        s.media.played=true
+    }
+    if Host.media_value(5)!=0{
+        let w=Host.media_value(3)
+        let h=Host.media_value(4)
+        if w==0||h==0||w>640||h>640{return}
+        provide{std.mem.Arena}{
+            let rgba:[u8]=std.slice.new<u8>(w*h*4,0u8)
+            if Host.media_frame(mut rgba)==rgba.len{
+                if s.media.w!=w||s.media.h!=h{
+                    if !s.media.image.is_none(){let _=ui.WindowHost.release_image(s.host,s.media.image.raw.to_u64())}
+                    s.media.image=ui.ImageId.none()
+                }
+                let texture=ui.WindowHost.image(s.host,s.media.image.raw.to_u64(),rgba,w,h)
+                if texture!=0{
+                    if s.media.image.is_none(){s.show_bubble=i}
+                    s.media.w=w;s.media.h=h
+                    s.media.image=ui.ImageId{raw:texture.to_u32()}
+                }
+            }
+        }
+    }
+}

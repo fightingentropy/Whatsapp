@@ -39,9 +39,9 @@ struct SettingsView: View {
             }
             .themedForm()
             .toolbar(.hidden, for: .navigationBar)
-            .confirmationDialog("Unlink this iPhone and clear its local chat history?", isPresented: $unlinkPresented, titleVisibility: .visible) {
+            .confirmationDialog("Unlink this iPhone?", isPresented: $unlinkPresented, titleVisibility: .visible) {
                 Button("Unlink this iPhone", role: .destructive) { store.unlink() }
-            } message: { Text("Your primary WhatsApp account and messages on other devices will stay intact.") }
+            } message: { Text("Your private archive and drafts stay on this iPhone for the next time you link this account. Other devices stay signed in.") }
         }
     }
 
@@ -115,8 +115,7 @@ private struct PrivacySettings: View {
             } header: { Eyebrow("Privacy") } footer: { Text("Your WhatsApp privacy setting also applies to read and played receipts. Reading a chat updates its unread badge across devices.") }.cardRows()
             Section {
                 Toggle("Prefer saved contact names", isOn: $store.preferences.contactNames)
-                Toggle("Save contacts to phone address book", isOn: $store.preferences.saveContactsToPhone)
-            } header: { Eyebrow("Contacts") }.cardRows()
+            } header: { Eyebrow("Contacts") } footer: { Text("New contact names are saved in this app only.") }.cardRows()
         }.themedForm().navigationTitle("Privacy & contacts").navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -129,10 +128,6 @@ private struct MediaSettings: View {
             Section {
                 Toggle("Download attachments automatically", isOn: $store.preferences.autoDownload)
             } header: { Eyebrow("Downloads") } footer: { Text("Downloads visible attachments up to 64 MB while you read a conversation, and pictures, voice messages and small videos that arrive while the app catches up in the background.") }.cardRows()
-            Section {
-                Toggle("Play TikTok videos in chats", isOn: $store.preferences.playsTikTok)
-                Toggle("Play Facebook videos in chats", isOn: $store.preferences.playsFacebook)
-            } header: { Eyebrow("Links") } footer: { Text("Show TikTok and Facebook video links as players inside the message. The app asks the site's public page for the cover when the message comes into view, and for the video when you play it or when attachments download automatically. Only the link is sent. When off, these links open in the browser.") }.cardRows()
             Section {
                 SecureField("GIPHY API key", text: $store.preferences.giphyKey).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .font(Theme.mono(14))
@@ -170,6 +165,11 @@ private struct AboutSettings: View {
                             .font(Theme.mono(12)).foregroundStyle(Theme.muted)
                     }
                 }.padding(.vertical, 5)
+                if let notices = Bundle.main.url(forResource: "ThirdPartyNotices", withExtension: "txt") {
+                    NavigationLink("Third-party licenses") {
+                        ScrollView { Text((try? String(contentsOf: notices, encoding: .utf8)) ?? "").font(.caption.monospaced()).padding() }
+                    }
+                }
                 Link("Project and updates", destination: URL(string: "https://github.com/fightingentropy/Whatsapp")!)
             } header: { Eyebrow("App") } footer: { Text("An independent companion for your own iPhone. Messages and this device’s keys stay in the app’s private storage.") }.cardRows()
             Section {

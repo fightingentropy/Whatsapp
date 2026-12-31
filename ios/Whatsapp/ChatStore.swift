@@ -96,6 +96,7 @@ final class ChatStore {
     @ObservationIgnored var backgroundRequests = 0
     @ObservationIgnored var recentConversations = ConversationCache()
     @ObservationIgnored var phoneHistory: [String: (complete: Bool, retryAfter: Date)] = [:]
+    @ObservationIgnored var gifSearch: Task<Void, Never>?
     var gifQuery = ""
     var gifs: [GifItem] = []
     var gifError: String?
@@ -128,7 +129,6 @@ final class ChatStore {
     private let backgroundActivity: BackgroundActivityManaging
     private let diagnostics: ConnectionDiagnostics
     @ObservationIgnored private var root: URL?
-    @ObservationIgnored private var observer: NSObjectProtocol?
     @ObservationIgnored private(set) var engineStarted = false
     @ObservationIgnored var foreground = false
     @ObservationIgnored private var receiptsDisabled = false
@@ -175,8 +175,9 @@ final class ChatStore {
         if demo { root = Self.demoRoot; loadDemo(); restoreDrafts(); chatsLoaded = true; launchReady = true; return }
         if engine is CoreEngine {
             root = try? CoreEngine.storageDirectory()
-            self.draftStorage = draftStorage ?? root.map { DraftStorage(root: $0) }
-            if self.draftStorage == nil {
+            // Local snapshots belong to the account announced by the engine.
+            // An old unscoped outbox must never become a new account's draft.
+            if root == nil {
                 draftRecoveryBlocked = true
                 error = "Couldn’t open private storage. Draft saving and uploads are paused. Relaunch to retry."
             }
@@ -194,9 +195,6 @@ final class ChatStore {
             self?.jumpRequested = false
             self?.pageReplies.removeAll()
             if let self, let id = self.uploadingAttachment { self.failAttachment(id, error: "Connection interrupted. Check this chat before retrying.") }
-        }
-        observer = NotificationCenter.default.addObserver(forName: .coreEventsReady, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.engine.drain() }
         }
     }
 
@@ -329,7 +327,7 @@ final class ChatStore {
 
     private func expireBackgroundActivity(generation: Int) {
         if let completion = stoppingBackgroundTasks[generation] {
-            // UIKit can revoke the reserved time while Rust is already stopping.
+            // UIKit can revoke the reserved time while the engine is already stopping.
             // End only that assertion, without stopping a newer connection.
             diagnostics.record(.backgroundExpired)
             completion.end()
@@ -630,6 +628,10 @@ final class ChatStore {
                     pumpAttachments()
                 } else if status == "unlinked" || status == "logged_out" {
                     if !isDemo { backgroundActivity.cancelRefresh() }
+                    if engine is CoreEngine {
+                        flushDrafts()
+                        draftStorage = nil
+                    }
                     clearMemoryCaches()
                     phoneHistory.removeAll()
                     hasSession = false
@@ -645,6 +647,7 @@ final class ChatStore {
                         pendingJump = nil; pendingJumpChat = nil; scrollTarget = nil; draftBeforeEditing = nil
                         audioRequest = UUID(); playedMessages = []
                         accountID = nil; accountName = "Your account"; accountAbout = nil
+                        gifSearch?.cancel(); gifSearch = nil; gifsLoading = false
                         gifs = []; gifQuery = ""; savedStickers = []; recentStickers = []; stickerPacks = []
                         clips = [:]; pendingClipPlay = nil
                         forgetEngineWork()
@@ -653,7 +656,15 @@ final class ChatStore {
                 }
                 if status == "failed" { error = event.detail ?? "Could not connect to WhatsApp." }
             case "caught_up": caughtUp = true
-            case "me": accountName = event.name ?? "Your account"; accountID = event.id; accountAbout = event.about
+            case "me":
+                if engine is CoreEngine, let root, let account = event.id,
+                   PhoneCore.address(account) == 1, account.hasSuffix("@s.whatsapp.net"),
+                   draftStorage?.account != account {
+                    flushDrafts()
+                    draftStorage = DraftStorage(root: root, account: account)
+                    restoreDrafts()
+                }
+                accountName = event.name ?? "Your account"; accountID = event.id; accountAbout = event.about
             case "chats":
                 if !chatsLoaded { chatsLoaded = true }
                 // The worker re-emits unchanged rows (such as a read echo);

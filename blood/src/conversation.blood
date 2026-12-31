@@ -150,7 +150,7 @@ fn conversation(s:State,mut v:ui.View<Msg>,c:Colors){
             tool(mut v,c,"menu","More chat actions","ellipsis",.Menu(s.id.clone()))
         }
         v.rect("hairline",ui.Box{h:.Fixed(1.0),style:fill(mut v,c.outline)})
-        v.spacer("messages",.Fill,.Fill)
+        chat_body(s,mut v,c)
     }
     if page.rail>0.0{find_panel(s,mut v,c)}
 }

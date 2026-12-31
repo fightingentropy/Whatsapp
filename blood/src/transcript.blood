@@ -2,8 +2,6 @@ namespace whatsapp
 
 // This synchronous interface runs inside the renderer's layout pass. It uses
 // only dimensions and flags. No text, message IDs or session handles cross it.
-// Keep the signatures paired with ConversationLayout in Host.h and the
-// independent fixture comparisons in ui/conversation/host.rs.
 @export("desk_bubble_parts")
 pub fn bubble_parts(flags:u32)->u32{
     let group=(flags&1)!=0

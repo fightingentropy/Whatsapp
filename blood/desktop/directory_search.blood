@@ -1,0 +1,32 @@
+namespace whatsapp
+
+// Escape embedded quotes so that search terms are always literal FTS phrases.
+fn extra_results(s:State,mut next:Vec<Row>) needs{Host}{
+    if s.offset!=0||s.filter!=""||s.query==""{return}
+    let query=std.text.trim(s.query)
+    if query==""||query.len>512{return}
+    if !s.archived{
+        let n=query_db("SELECT id,coalesce(nullif(full_name,''),nullif(push_name,''),id) AS title FROM contacts t WHERE (instr(lower(title),lower(?1)) OR instr(id,?1)) AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.id=t.id) AND (id LIKE '%@s.whatsapp.net' OR id LIKE '%@lid') ORDER BY title COLLATE NOCASE,id LIMIT 15",[query.clone()])
+        if n!=NONE{
+            for i in 0..n{
+                let id=text("id",i)
+                let name=text("title",i)
+                let phone=identity_part(id,"s.whatsapp.net")
+                let hint=if phone==""{"Contact"}else{"+${phone}"}
+                next.push(Row{id:id.clone(),name:name.clone(),line:hint.clone(),initial:initial_letter(name),kind:"contact",message:"",stamp:"",portrait:"",
+                    pinned:false,unread:0,draft:false,muted:false,typing:false,hue:id.len+name.len})
+            }
+        }
+    }
+    let count=0u64
+    for (_,_) in query.char_indices(){count+=1;if count==3{break}}
+    if count<3{return}
+    let n=query_db("SELECT m.chat,m.id,coalesce(nullif(t.full_name,''),nullif(c.name,c.id),nullif(t.push_name,''),m.chat) AS title,coalesce(nullif(json_extract(m.content,'$.text'),''),json_extract(m.content,'$.caption'),json_extract(m.content,'$.file_name'),'') AS body,strftime('%d/%m %H:%M',m.timestamp,'unixepoch','localtime') AS stamp FROM message_search JOIN messages m ON message_search.rowid=m.rowid JOIN chats c ON c.id=m.chat LEFT JOIN contacts t ON t.id=m.chat WHERE message_search MATCH ('\"'||replace(lower(?1),'\"','\"\"')||'\"') AND c.archived=?2 AND json_extract(m.content,'$.kind') NOT IN ('view_once','once','ephemeral','revoked','waiting_timer') ORDER BY m.timestamp DESC,m.rowid DESC LIMIT 30",[query.clone(),flag(s.archived)])
+    if n==NONE{return}
+    for i in 0..n{
+        let id=text("chat",i)
+        let name=text("title",i)
+        next.push(Row{id:id.clone(),name:name.clone(),line:text("body",i),initial:initial_letter(name),kind:"hit",message:text("id",i),stamp:text("stamp",i),portrait:"",
+            pinned:false,unread:0,draft:false,muted:false,typing:false,hue:id.len+name.len})
+    }
+}

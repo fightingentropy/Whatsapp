@@ -1,0 +1,18 @@
+Package {
+    name: "whatsapp"
+    src: "src"
+    entry: "whatsapp.main"
+    caps: [.Env, .Stdio, .Fs]
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.tokens" }]
+    ffi: Ffi {
+        symbols: ["desk_*"]
+        macos: Link {
+            c_sources: ["native/Desktop.m","native/Alerts.m","native/Media.m", "native/Agent.m", "native/Clip.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23","-fobjc-arc"]
+            lib_dirs: ["lib"]
+            libs: ["protocol","sqlite3","resolv"]
+            frameworks: ["AVFoundation","AudioToolbox","AVFAudio","Accelerate","UserNotifications","UniformTypeIdentifiers","Security","SystemConfiguration","VideoToolbox","CoreMedia","CoreVideo","PDFKit","AppKit","Foundation","CoreGraphics","ImageIO","Metal","QuartzCore"]
+        }
+    }
+}

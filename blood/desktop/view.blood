@@ -1,0 +1,167 @@
+namespace whatsapp
+
+const ABOUT_CLIENT:str="A native Mac client built with Blood. It connects through whatsmeow using a separate linked device."
+const ABOUT_LIBRARY:str="whatsmeow"
+
+struct Bubble{id:str,sender:str,name:str,body:str,stamp:str,own:bool,edited:bool,status:u64,file:bool,glyph:str,
+    kind:str="",quote:str="",source:str="",author:str="",mine:str="",epoch:u64=0}
+struct Timeline{
+    rows:Vec<Bubble> = [],draft:str="",offset:u64=0,loaded:bool=false,earlier:bool=false,highlight:str="",
+    enter:bool=true,receipts:bool=false,read_focus:bool=false,typing:bool=false,last_key:u64=0,expires:u64=0,
+    alerts:bool=false,previews:bool=false,older_until:u64=0,
+    pairing:bool=false,pair_wait:bool=false,pair_code:str="",modal:str="",phone:str="",qr:ui.ImageId=ui.ImageId.none(),demo:bool=false,linking:bool=false
+}
+fn compose_key(id:str)->ui.Id{
+    ui.key("workspace").child("chat").child("compose").child("frame").child(id)
+}
+fn footer(mut v:ui.View<Msg>,m:Bubble,c:Colors,dark:bool){
+    if m.edited&&m.kind!="revoked"{label(mut v,"edited","edited",11.0,c.muted)}
+    label(mut v,"stamp",m.stamp,11.0,c.muted)
+    if m.own{
+        let mark=if m.status==6{"!"}else if m.status==1{"…"}else if m.status>=3{"✓✓"}else{"✓"}
+        let read=if dark{0x5e9eecu32}else{0x3987e5u32}
+        label(mut v,"delivery",mark,11.5,if m.status==6{c.danger}else if m.status>=4{read}else{c.muted})
+    }
+}
+fn bubble(s:State,mut v:ui.View<Msg>,c:Colors,i:u64){
+    let m=s.thread.rows[i]
+    let picked=m.id==s.thread.highlight
+    let incoming=if s.dark{0x1c1a17u32}else{0xf2f0ecu32}
+    let outgoing=if s.dark{0x2b2825u32}else{0xe7e4dfu32}
+    let color=if picked{if s.dark{0x403c34u32}else{0xdcd4c3u32}}else if m.own{outgoing}else{incoming}
+    let limit=std.num.max(140.0,(s.viewport-s.width-s.page.rail-36.0)*0.79)
+    let size=s.prefs.zoom.to_f32()*0.15
+    let measured=v.measure_text(m.body,ui.Font.sized(size,ui.FACE_REGULAR))
+    let foot:f32=42.0+if m.own{24.0}else{0.0}
+    if m.edited{foot+=39.0}
+    let flat=m.kind=="text"&&!std.text.contains(m.body,"\n")&&measured+foot+24.0<=limit
+    let natural=measured+24.0+if flat{foot}else{0.0}
+    let base=std.num.max(if m.quote!=""||m.file{340.0}else if flat{74.0}else{124.0},natural)
+    let width=media_width(m,limit,std.num.min(limit,base))
+    v.row_at("bubble",i,ui.Box{w:.Fill,justify:if m.own{.End}else{.Start}}){mut v=>
+        v.col("card",ui.Box{w:.Fixed(width),gap:3.0,pad:ui.Insets.xy(10.0,5.5),style:fill(mut v,color,10.0)}){mut v=>
+            if !m.own&&std.text.ends_with(s.id,"@g.us"){
+                line(mut v,"name",if m.name!=""{m.name}else{m.sender},12.0,c.good,true)
+            }
+            if m.quote!=""{
+                quote_view(mut v,c,m.author,m.quote)
+                if m.source!=""{click(mut v,"Show quoted message",.Message(s.id.clone(),m.source.clone(),8))}
+            }
+            media_bubble(s,mut v,c,m,width)
+            if flat{
+                v.row("inline",ui.Box{align:.End,gap:4.0}){mut v=>
+                    v.col("message",ui.Box{}){mut v=>
+                        rich_body(mut v,c,m.body,size,width-20.0-foot,s.dark)
+                    }
+                    footer(mut v,m,c,s.dark)
+                }
+            }else{
+                if !m.file||m.kind=="document"||std.text.contains(m.body," · "){
+                    rich_body(mut v,c,m.body,size,width-20.0,s.dark)
+                }
+                v.row("foot",ui.Box{gap:4.0,justify:.End,align:.Center}){mut v=>
+                    if m.file{media_tool(mut v,c,"download","Save file","arrow.down.to.line",.Download(s.id.clone(),m.id.clone()))}
+                    footer(mut v,m,c,s.dark)
+                }
+            }
+            if m.glyph!=""{
+                label(mut v,"reaction",m.glyph,14.0,c.ink)
+                if m.mine!=""{click(mut v,"Remove your reaction",.Message(s.id.clone(),m.id.clone(),5))}
+            }
+        }
+        v.on_input{move e=>match move e.kind{
+            .Down{button:.Right,..}=>.Send(.Message(s.id.clone(),m.id.clone(),0))
+            _=>.Pass
+        }}
+    }
+}
+fn chat_body(s:State,mut v:ui.View<Msg>,c:Colors){
+    if !s.thread.loaded{
+        v.col("failed",ui.Box{h:.Fill,align:.Center,justify:.Center}){mut v=>
+            label(mut v,"error",s.status,14.0,c.muted)
+        }
+        return
+    }
+    let id=s.id.clone()
+    v.scroll("messages",ui.Box{h:.Fill,gap:5.0,pad:ui.Insets.xy(18.0,12.0),style:fill(mut v,c.base)}){mut v=>
+        if s.thread.earlier{filter_button(mut v,c,"earlier","Earlier messages",false,.Earlier)}
+        else if s.thread.older_until!=0{label(mut v,"waiting","Requesting history from your phone…",12.0,c.muted)}
+        for i in 0..s.thread.rows.len(){bubble(s,mut v,c,i)}
+        if s.thread.offset>0{filter_button(mut v,c,"newer","Newer messages",true,.Action("newer"))}
+    }
+    if media_recording(s){voice_bar(s,mut v,c);return}
+    let editing=s.compose.op=="edit"
+    if s.compose.op!=""{intent_banner(s,mut v,c)}
+    let lines=composer_lines(s)
+    v.row("compose",ui.Box{h:.Fixed(50.0+22.0*(lines.len()-1).to_f32()),gap:6.0,pad:ui.Insets.xy(10.0,0.0),align:.Center}){mut v=>
+        if s.compose.op==""{tool(mut v,c,"attach","Send a file","paperclip",.Upload(id.clone()))}
+        tool(mut v,c,"emoji","Emoji and symbols","face.smiling",.Action("emoji"))
+        composer_fields(s,mut v,c,lines)
+        if s.thread.draft==""&&s.compose.op==""{voice_button(s,mut v,c)}
+        else{tool(mut v,c,"send",if editing{"Save changes"}else{"Send"},if editing{"checkmark.circle.fill"}else{"arrow.up.circle.fill"},.ComposerKey(draft_ref(s),"send"))}
+        if s.viewport-s.width-s.page.rail>=420.0{tool(mut v,c,"keys","Controls and shortcuts","keyboard",.Action("shortcuts"))}
+    }
+}
+fn link_view(s:State,mut v:ui.View<Msg>,c:Colors){
+    v.col("link",ui.Box{h:.Fill,gap:14.0,align:.Center,justify:.Center,style:fill(mut v,c.base)}){mut v=>
+        if s.thread.pairing{phone_link(s,mut v,c);return}
+        if !s.thread.qr.is_none(){v.image("qr",ui.Size{w:286.0,h:286.0},s.thread.qr)}
+        else{icon(mut v,"app","message.fill",54.0,c.good)}
+        label(mut v,"head","Whatsapp",25.0,c.ink,true)
+        label(mut v,"status",s.status,14.0,c.muted)
+        if !s.thread.qr.is_none(){filter_button(mut v,c,"phone","Link with phone number",false,.Action("pair"))}
+        if !s.thread.linking{
+            filter_button(mut v,c,"link","Connect this Mac",true,.Link)
+            label(mut v,"hint","This build uses a separate linked device. Your existing session stays in place.",13.0,c.dim)
+        }
+    }
+}
+fn draw(s:State,mut v:ui.View<Msg>){
+    let c=palette(s.dark)
+    if !s.linked{link_view(s,mut v,c);return}
+    if s.media.large{media_expanded(s,mut v,c);return}
+    if s.guide.page!=""{guide(s,mut v,c);return}
+    let cmd=ui.Mods{cmd:true}
+    v.key(.Escape,ui.Mods{},.Escape)
+    if s.thread.modal=="info"{info_panel(s,mut v,c);return}
+    if s.thread.modal!=""{
+        v.col("details",ui.Box{h:.Fill,gap:18.0,align:.Center,justify:.Center,style:fill(mut v,c.surface)}){mut v=>
+            if s.thread.modal=="files"{
+                label(mut v,"archive","Local archive",20.0,c.ink,true)
+                label(mut v,"explain","Import missing messages from an earlier archive for this account.",14.0,c.muted)
+                filter_button(mut v,c,"open","Show folder",false,.Action("openFiles"))
+                filter_button(mut v,c,"import","Import history…",true,.Action("import"))
+            }else if s.thread.modal=="unlink"{
+                label(mut v,"title","Unlink this Mac?",20.0,c.ink,true)
+                label(mut v,"hint","This stops delivery here. Your archive stays on this Mac.",14.0,c.muted)
+                filter_button(mut v,c,"confirm","Unlink this Mac",true,.Action("unlinkNow"))
+            }else if s.thread.modal=="new"{
+                label(mut v,"new","New chat",21.0,c.ink,true)
+                v.row("phone",ui.Box{w:.Fixed(320.0),h:.Fixed(38.0),pad:ui.Insets.xy(12.0,0.0),style:fill(mut v,c.base,10.0)}){mut v=>
+                    v.field("number","Phone with country code",s.thread.phone,ui.FieldSpec{},|move q|.NewChat(move q))
+                    v.on_key(.Enter,ui.Mods{},.Action("start"))
+                }
+                filter_button(mut v,c,"start","Start chat",true,.Action("start"))
+            }else{
+                label(mut v,"name",if s.thread.modal=="info"{s.page.title}else{s.name},20.0,c.ink,true)
+                label(mut v,"number",s.account,14.0,c.muted)
+                if !s.thread.demo{filter_button(mut v,c,"logout","Unlink this Mac…",false,.Action("unlink"))}
+            }
+            filter_button(mut v,c,"back","Back",false,.Escape)
+        }
+        return
+    }
+    v.key(.Char{ch:107u32},cmd,.Find)
+    v.key(.Char{ch:102u32},ui.Mods{cmd:true,shift:true},.Find)
+    if s.settings{v.key(.Char{ch:102u32},cmd,.FindSettings)}
+    else{v.key(.Char{ch:102u32},cmd,.Action("chatFind"))}
+    v.key(.Char{ch:44u32},cmd,.Action("settings"))
+    v.key(.Char{ch:98u32},cmd,.Action("sidebar"))
+    v.key(.Char{ch:119u32},cmd,.Action("close"))
+    v.key(.Char{ch:47u32},cmd,.Action("shortcuts"))
+    chat_keys(mut v,false)
+    v.row("workspace",ui.Box{h:.Fill,style:fill(mut v,c.base)}){mut v=>
+        if s.side&&s.width>0.0{sidebar(s,mut v,c)}
+        conversation(s,mut v,c)
+    }
+}

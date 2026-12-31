@@ -1,0 +1,338 @@
+namespace whatsapp
+
+// Preserve the chosen width when search temporarily displaces the sidebar.
+fn fit_sidebar(mut s:State){
+    let width=std.num.min(s.side_size,std.num.max(280.0,s.viewport-345.0))
+    let finding=s.page.find.id!=""&&!s.settings
+    if finding{s.page.rail=std.num.min(s.page.preferred,std.num.max(220.0,s.viewport-360.0))}
+    s.width=if !s.side||(finding&&s.viewport-width-s.page.rail<340.0){0.0}else{width}
+}
+fn select_chat(mut s:State,id:str,name:str) needs{Host}{
+    if id==""||!s.linked{return}
+    s.hover_id="";s.hover_no+=1;act("tip")
+    if s.thread.last_key!=0{let _=Host.request("paused",s.id,"","");s.thread.last_key=0}
+    media_clear(mut s)
+    s.compose=Intent{}
+    s.details=Details{}
+    s.thread.older_until=0
+    s.thread.expires=0
+    s.thread.rows=[]
+    s.thread.loaded=false
+    s.thread.earlier=false
+    s.show_bubble=NONE
+    s.thread.offset=0
+    s.thread.highlight=""
+    s.thread.modal=""
+    composer_reset(mut s)
+    s.id=id.clone()
+    s.settings=false
+    s.rail_focus=false
+    s.page=Conversation{mode:1,title:name.clone(),initial:initial_letter(name),hints:s.page.hints,photo:portrait_cached(s,id)}
+    fit_sidebar(mut s)
+    s.thread.draft=if query_db("SELECT body FROM drafts WHERE chat=?", [id.clone()])==1{text("body",0)}else{""}
+    reload_log(mut s,true)
+    if !s.thread.loaded{return}
+    s.follow_log=true
+    let _=run_db("UPDATE chats SET unread=0 WHERE id=?",[id.clone()])
+    s.thread.read_focus=false
+    update_read_focus(mut s,false)
+    refresh_rows(mut s)
+}
+
+fn update_read_focus(mut s:State,arrived:bool) needs{Host}{
+    let viewing=s.id!=""&&s.thread.loaded&&s.connected&&!s.settings&&s.thread.modal==""&&s.guide.page==""&&s.thread.offset==0&&s.follow_log&&call("front")!=0
+    let mark=viewing&&(!s.thread.read_focus||arrived)
+    s.thread.read_focus=viewing
+    if !mark{return}
+    if query_db("SELECT 1 FROM chats WHERE id=? AND unread>0",[s.id.clone()])==1{
+        let _=run_db("UPDATE chats SET unread=0 WHERE id=?",[s.id.clone()])
+        refresh_rows(mut s)
+    }
+    if !s.thread.receipts{return}
+    for m in s.thread.rows{
+        if !m.own&&m.sender!=""&&m.status==0{
+            let _=Host.request("read",s.id,m.sender,m.id)
+        }
+    }
+}
+
+fn send_text(mut s:State,id:str) needs{Host}{
+    let intent=s.compose
+    let body=if intent.op=="edit"{intent.value.clone()}else{s.thread.draft.clone()}
+    if id==""||id!=s.id||!s.thread.loaded||!s.connected||s.settings||s.thread.modal!=""||s.guide.page!=""||std.text.trim(body)==""{return}
+    if body.len>65536{s.status="Message too long";return}
+    if intent.op=="edit"{
+        if perform_action(mut s,intent,body){s.compose=Intent{}}
+        return
+    }
+    if !batch("BEGIN IMMEDIATE"){s.status="Archive busy. Draft kept.";return}
+    let reply=intent.op=="reply"
+    let sent=if reply{perform_action(mut s,intent,body)}else{Host.request("send",id,body,"")!=0}
+    if !sent{
+        let _=batch("ROLLBACK")
+        s.status="Couldn’t send. Draft kept."
+        return
+    }
+    s.thread.draft=""
+    let token=text("requestID")
+    let e=Entry{chat:id.clone(),id:move token,body:body.clone(),sender:s.account.clone(),name:s.name.clone(),own:true,
+        source:intent.id.clone(),quote:intent.body.clone(),author:if intent.own{"You"}else{s.page.title.clone()},
+        epoch:call("epoch"),status:if s.thread.demo{2u64}else{1u64}}
+    s.compose=Intent{}
+    if !insert_entry(e,false)||!save_draft(id,"")||!batch("COMMIT"){
+        let _=batch("ROLLBACK")
+        let _=save_draft(id,"")
+        s.status="Message queued, local save failed. Check delivery before retrying."
+        return
+    }
+    s.thread.offset=0
+    s.thread.highlight=""
+    s.thread.last_key=0
+    reload_log(mut s,true)
+    refresh_rows(mut s)
+}
+fn topic_menu(mut s:State,id:str,mut cmds:ui.Cmds<Msg>) needs{Host}{
+    if id==""{
+        let item=call("menu")
+        if item==1{cmds.send(.Action("settings"))}
+        if item==2{cmds.send(.Action("shortcuts"))}
+        if item==3{cmds.send(.Action("about"))}
+        return
+    }
+    if query_db("SELECT pinned,archived,muted_until IS NOT NULL AS muted FROM chats WHERE id=?",[id.clone()])!=1{return}
+    let pinned=yes("pinned",0)
+    let archived=yes("archived",0)
+    let muted=yes("muted",0)
+    let older=s.id==id&&!s.thread.demo&&s.connected&&!s.thread.earlier&&s.thread.older_until==0&&!s.thread.rows.is_empty()
+    let choice=call("menu",id,"",number("pinned",0)+2*number("archived",0)+4*number("muted",0)+if older{8u64}else{0u64})
+    if choice==6&&older{cmds.send(.Action("older"))}
+    if choice==1||choice==2||choice==5{
+        let op=if choice==1{"pin"}else if choice==2{"archive"}else{"mute"}
+        let state=if choice==1{!pinned}else if choice==2{!archived}else{!muted}
+        if s.thread.demo{
+            let stmt=if choice==1{"UPDATE chats SET pinned=1-pinned WHERE id=?"}else if choice==2{"UPDATE chats SET archived=1-archived,pinned=0 WHERE id=?"}else{"UPDATE chats SET muted_until=CASE WHEN muted_until IS NULL THEN 2147483647 ELSE NULL END WHERE id=?"}
+            let _=run_db(stmt,[id.clone()])
+        }else if !s.connected||Host.request(op,id,s.account,flag(state))==0{s.status="Couldn’t change chat settings."}
+    }
+    if choice==3{let _=run_db("UPDATE chats SET unread=0 WHERE id=?",[id.clone()])}
+    if choice==4&&s.id==id{media_clear(mut s);s.compose=Intent{};s.id="";s.page=Conversation{mode:2};s.thread.draft="";s.thread.rows=[]}
+    refresh_rows(mut s)
+}
+fn start_chat(mut s:State,mut cmds:ui.Cmds<Msg>) needs{Host}{
+    let raw:[u8]=s.thread.phone
+    let digits=""
+    for i in 0..raw.len{
+        let b=raw[i]
+        if b>=48&&b<=57{let d=std.text.from_utf8_lossy(raw[i..i+1]);digits="${digits}${d}"}
+        else if b!=32&&b!=45&&b!=40&&b!=41&&!(i==0&&b==43){return}
+    }
+    if digits.len<7||digits.len>15{return}
+    let id="${digits}@s.whatsapp.net"
+    let name="+${digits}"
+    if ensure_chat(id,name){select_chat(mut s,id,name);cmds.focus(compose_key(id))}
+}
+fn desktop_action(mut s:State,name:str,mut cmds:ui.Cmds<Msg>) needs{Host}{
+    if name=="folder"||name=="previous"||name=="next"{
+        if name=="folder"{
+            s.archived=!s.archived;s.reveal=false;s.pull=0.0;s.query="";s.filter="";s.offset=0
+        }else if name=="previous"&&s.offset>=PAGE_SIZE{s.offset-=PAGE_SIZE}
+        else if name=="next"&&s.more>0{s.offset+=PAGE_SIZE}
+        s.cursor=0;s.show_entry=0;refresh_rows(mut s)
+    }else if name=="newer"&&s.thread.offset>=80{s.thread.offset-=80;reload_log(mut s,true)}
+    else if name=="pair"{s.thread.pairing=true;s.status="Include your country code."}
+    else if name=="backToQR"{s.thread.pairing=false}
+    else if name=="requestCode"&&s.thread.pairing&&!s.thread.pair_wait&&s.thread.pair_code==""{
+        if call("pair",s.thread.phone)==1{s.thread.pair_wait=true;s.status="Requesting code…"}
+        else{s.status="Check the number and try again."}
+    }
+    else if name=="cancelIntent"{s.compose=Intent{};composer_reset(mut s);cmds.focus(compose_key(s.id))}
+    else if name=="emoji"{cmds.focus(compose_key(if s.compose.op=="edit"{"edited"}else{s.id}));act("emoji")}
+    else if name=="info"&&s.id!=""{
+        s.thread.modal="info"
+        s.details=Details{group_name:s.page.title.clone()}
+        if !s.thread.demo&&s.connected{s.details.waiting=Host.request("info",s.id,s.account,"")!=0}
+    }
+    else if name=="changeName"{s.details.editing=true}
+    else if name=="saveName"&&s.thread.modal=="info"&&s.details.editing{
+        if !s.thread.demo&&Host.request("group_name",s.id,s.account,s.details.group_name)!=0{s.details.editing=false}
+        else{s.details.about="Couldn’t update the name."}
+    }
+    else if name=="new"||name=="profile"{s.thread.modal=name.clone();s.thread.phone=""}
+    else if name=="unlink"&&s.thread.modal=="profile"{s.thread.modal="unlink"}
+    else if name=="unlinkNow"&&s.thread.modal=="unlink"&&!s.thread.demo{
+        if Host.request("unlink",s.account,s.account,"unlink")==0{s.status="Unable to unlink this Mac"}
+        else{s.status="Unlinking…"}
+        s.thread.modal=""
+    }
+    else if name=="older"&&s.thread.older_until==0&&!s.thread.demo&&!s.thread.earlier&&!s.thread.rows.is_empty(){
+        let m=s.thread.rows[0]
+        let payload=std.json.encode<Vec<str>>([s.account.clone(),flag(m.own),"${m.epoch}"])
+        if Host.request("older",s.id,payload,m.id)!=0{s.thread.older_until=call("clock")+45000}
+        else{s.status="Couldn’t request earlier messages"}
+    }
+    else if name=="openFiles"{act("open","archive")}
+    else if name=="import"{import_history(mut s)}
+    else if name=="start"{start_chat(mut s,mut cmds)}
+    else if name=="chatFind"{
+        if s.id==""{cmds.send(.Find);return}
+        s.page.find.id=s.id.clone()
+        if query_db("SELECT CAST(strftime('%Y%m','now','localtime') AS INTEGER) AS ym",[])==1{s.page.find.month=number("ym",0)}
+        fit_sidebar(mut s)
+        cmds.send(.FocusSearch)
+    }else if name=="closeFind"{s.page.find=SearchPanel{};s.page.rail=0.0;s.rail_focus=false;fit_sidebar(mut s);cmds.focus(compose_key(s.id))}
+    else if name=="settings"{s.settings=true;s.page.mode=2}
+    else if name=="chats"{s.settings=false;s.page.mode=if s.id!=""{1u64}else{2u64}}
+    else if name=="sidebar"{
+        s.side=s.width<1.0
+        if s.side&&s.page.find.id!=""&&s.viewport-s.side_size-s.page.rail<340.0{cmds.send(.Action("closeFind"))}
+        fit_sidebar(mut s)
+    }
+    else if name=="shortcuts"{
+        let g=Guide{page:"shortcuts",enter:s.thread.enter}
+        section(mut g,"Writing messages")
+        hint(mut g,if s.thread.enter{"Enter"}else{"⌘ Enter"},"Send message")
+        hint(mut g,"Right-click","Reply, react, copy or edit a message")
+        section(mut g,"Navigation")
+        hint(mut g,"⌘ K","Search chats")
+        hint(mut g,"⌘ F","Search messages or settings")
+        hint(mut g,"⌥ ↑   /   ⌥ ↓","Previous or next chat")
+        hint(mut g,"⌘ B","Show or hide the chat list")
+        hint(mut g,"⌘ ,","Settings")
+        hint(mut g,"⌘ /","Show this list")
+        s.guide=move g
+    }else if name=="about"{s.guide=Guide{page:"about",version:text("version")}}
+    else if name=="aboutLibrary"{act("open","library")}
+    else if name=="aboutSource"{act("open","source")}
+    else if name=="dismissGuide"{s.guide=Guide{}}
+    else if name=="close"{cmds.quit()}
+}
+fn on(mut s:State,move msg:Msg,move cmds:ui.Cmds<Msg>)->ui.Cmds<Msg> needs{Host,ui.WindowHost}{
+    match move msg{
+        .Tick=>{drain(mut s);portrait_tick(mut s);media_tick(mut s);cmds.after(std.time.millis(media_delay(s).to_i64()),.Tick)}
+        .Message(chat,id,op)=>message_action(mut s,chat,id,op,mut cmds)
+        .Media(chat,id,op)=>media_action(mut s,chat,id,op)
+        .GroupName(name)=>{s.details.group_name=move name}
+        .ComposerEdit(target,change)=>composer_edit(mut s,target,move change,mut cmds)
+        .ComposerKey(target,op)=>composer_command(mut s,target,op,mut cmds)
+        .ChangeEdit(chat,id,body)=>{if chat==s.id&&s.compose.id==id&&s.compose.op=="edit"{composer_reset(mut s);s.compose.value=move body}}
+        .Receive=>drain(mut s)
+        .Link=>{
+            if !s.linked&&!s.thread.demo&&!s.thread.linking{
+                if call("link")!=0{s.thread.linking=true;s.status="Connecting…"}
+                else{s.status="Couldn’t start a connection. Try again."}
+            }
+        }
+        .Write(id,body)=>{if s.id==id&&id!=""&&s.compose.op!="edit"{composer_reset(mut s);composer_write(mut s,move body)}}
+        .Deliver(id)=>{if s.id==id{composer_send(mut s,mut cmds)}}
+        .Earlier=>{if s.thread.earlier{s.thread.offset+=80;reload_log(mut s,true)}}
+        .Upload(id)=>send_file(mut s,id)
+        .Download(chat,id)=>download_file(mut s,chat,id)
+        .Web(url)=>{if call("web",url)==0&&!s.thread.demo{s.status="Couldn’t open link"}}
+        .Copy(body)=>act("copy",body)
+        .NewChat(phone)=>{s.thread.phone=move phone}
+        .Action(name)=>desktop_action(mut s,name,mut cmds)
+        .PressChat(id)=>{s.pressed_chat=move id}
+        .Pull(delta,drag)=>{
+            if drag{s.pressed_chat=""}
+            if !s.archived&&s.archives>0{
+                let now=call("clock")
+                if drag||now>s.wheel+200{s.pull=0.0}
+                s.wheel=now
+                s.pull=std.num.max(0.0,s.pull+delta)
+                if s.pull>=37.0{s.reveal=true;s.pull=0.0}
+                if delta<0.0{s.reveal=false;s.pull=0.0}
+            }
+        }
+        .Hover(id)=>{
+            if s.hover_id!=id{
+                s.hover_id=move id;s.hover_no+=1;act("tip")
+                if s.hover_id!=""{cmds.after(std.time.millis(550),.Preview(s.hover_id.clone(),s.hover_no))}
+            }
+        }
+        .Preview(id,epoch)=>{
+            if s.hover_id==id&&s.hover_no==epoch&&s.side&&!s.settings&&s.thread.modal==""&&s.guide.page==""{
+                for row in s.rows{
+                    if row.id==id&&!row.draft&&!row.typing{
+                        act("tip",row.line,if s.dark{"dark"}else{"light"},s.width.to_u64())
+                        break
+                    }
+                }
+            }
+        }
+        .Menu(id)=>topic_menu(mut s,id,mut cmds)
+        .Search(q)=>{s.query=move q;s.filter="";s.offset=0;s.cursor=0;s.show_entry=0;refresh_rows(mut s)}
+        .Filter(f)=>{s.filter=move f;s.offset=0;s.cursor=0;s.show_entry=0;refresh_rows(mut s)}
+        .Resize(dx)=>{s.side_size=std.num.max(280.0,std.num.min(s.viewport-345.0-s.page.rail,s.width+dx));fit_sidebar(mut s)}
+        .Rail(dx)=>{s.page.preferred=std.num.max(220.0,std.num.min(420.0,s.page.rail-dx));fit_sidebar(mut s)}
+        .FocusSearch=>{s.rail_focus=true;cmds.focus(ui.key("workspace").child("find").child("input").child("text"))}
+        .Query(q)=>{s.page.find.query=move q;lookup_hits(mut s)}
+        .Calendar=>{s.page.find.calendar=!s.page.find.calendar}
+        .Month(forward)=>{s.page.find.month=shift_month(s.page.find.month,forward)}
+        .Day(date)=>{s.page.find.calendar=false;s.page.find.date=date;lookup_hits(mut s)}
+        .Choose(id)=>{
+            for i in 0..s.page.find.hits.len(){
+                if s.page.find.hits[i].id==id{s.page.find.selected=i+1;s.show_hit=i;jump_message(mut s,id);break}
+            }
+        }
+        .FindStep(down)=>{
+            let n=s.page.find.hits.len()
+            if n>0{
+                let at=s.page.find.selected
+                let i=if down{at%n}else if at<=1{n-1}else{at-2}
+                cmds.send(.Choose(s.page.find.hits[i].id.clone()))
+            }
+        }
+        .Find=>{s.side=true;if s.page.find.id!=""{s.page.find=SearchPanel{};s.page.rail=0.0;s.rail_focus=false};fit_sidebar(mut s);cmds.focus(ui.key("workspace").child("inbox").child("search").child("query"))}
+        .ExitInbox=>{cmds.send(.Search(""));if s.id!=""{cmds.focus(compose_key(s.id))}}
+        .ExitSettings=>{if s.prefs.query!=""{s.prefs.query=""}else{cmds.send(.Action("chats"))}}
+        .FindSettings=>cmds.focus(ui.key("workspace").child("settings").child("search").child("query"))
+        .SettingsQuery(q)=>{s.prefs.query=move q}
+        .Panel(key)=>{if key=="Files"{s.thread.modal="files"}else{s.thread.modal="profile"}}
+        .Pref(key,value)=>{
+            let chosen=value.clone()
+            if key=="zoom"{
+                let z=if value=="increase"{s.prefs.zoom+10}else{s.prefs.zoom-10}
+                chosen="${z}"
+            }
+            if set_preference(key,chosen){desktop_preferences(mut s);if key=="alerts"&&chosen=="on"{alert_settings(mut s,true)};if key=="receipts"{s.thread.read_focus=false}}
+        }
+        .Select(i)=>{
+            s.pressed_chat=""
+            if i<s.rows.len(){
+                s.cursor=i
+                let id=s.rows[i].id.clone()
+                let name=s.rows[i].name.clone()
+                let message=s.rows[i].message.clone()
+                let kind=s.rows[i].kind.clone()
+                if kind!="contact"||ensure_chat(id,name){
+                    select_chat(mut s,id,name)
+                    if kind=="hit"&&s.id==id{jump_message(mut s,message)}
+                    cmds.focus(compose_key(id))
+                }else{s.status="Couldn't open contact."}
+            }
+        }
+        .Navigate(down)=>{
+            let active=NONE
+            for i in 0..s.rows.len(){if s.rows[i].id==s.id{active=i}}
+            let dest=target_index(s.rows.len(),active,0,down)
+            if dest!=NONE{s.show_entry=dest;cmds.send(.Select(dest))}
+        }
+        .Move(down)=>cmds.send(.InboxMove(down))
+        .InboxMove(down)=>{
+            if down&&s.cursor+1<s.rows.len(){s.cursor+=1}
+            if !down&&s.cursor>0{s.cursor-=1}
+            s.show_entry=s.cursor
+        }
+        .Escape=>{
+            if s.thread.modal!=""{s.thread.modal=""}
+            else if s.settings{cmds.send(.ExitSettings)}
+            else if s.compose.op!=""{cmds.send(.Action("cancelIntent"))}
+            else if s.page.find.calendar{s.page.find.calendar=false}
+            else if s.page.find.id!=""{cmds.send(.Action("closeFind"))}
+            else if s.query!=""{cmds.send(.ExitInbox)}
+            else if s.archived{cmds.send(.Action("folder"))}
+            else if s.id!=""{cmds.focus(compose_key(s.id))}
+        }
+    }
+    move cmds
+}

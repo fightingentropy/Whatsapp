@@ -9,6 +9,7 @@ options:
   createIntermediateGroups: true
 settings:
   base:
+    HEADER_SEARCH_PATHS: ["$(inherited)", "$(PROJECT_TEMP_DIR)/Blood"]
     SWIFT_VERSION: "5.0"
     ARCHS: arm64
     DEVELOPMENT_TEAM: T29NU9NCA2
@@ -27,8 +28,8 @@ targets:
     sources:
       - path: Whatsapp
     preBuildScripts:
-      - name: Build shared Rust messaging core
-        script: '"$SRCROOT/scripts/build-rust.sh"'
+      - name: Build Blood messaging core and protocol adapter
+        script: '"$SRCROOT/scripts/build-blood.sh"'
         basedOnDependencyAnalysis: false
     settings:
       base:
@@ -38,8 +39,8 @@ targets:
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: false
         SWIFT_OBJC_BRIDGING_HEADER: Whatsapp/CoreBridge.h
-        LIBRARY_SEARCH_PATHS: ["$(inherited)", "$(SRCROOT)/build/$(PLATFORM_NAME)"]
-        OTHER_LDFLAGS: ["$(inherited)", "-lwhatsapp_ios_core", "-lc++", "-framework", "Security", "-framework", "SystemConfiguration", "-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "CoreGraphics", "-framework", "ImageIO"]
+        LIBRARY_SEARCH_PATHS: ["$(inherited)", "$(PROJECT_TEMP_DIR)/Blood"]
+        OTHER_LDFLAGS: ["$(inherited)", "-lphone", "-lprotocol", "-lsqlite3", "-lresolv", "-framework", "CoreFoundation", "-framework", "AudioToolbox", "-framework", "Security", "-framework", "SystemConfiguration", "-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "CoreGraphics", "-framework", "ImageIO"]
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         APP_DISPLAY_NAME: Whatsapp

@@ -1,7 +1,6 @@
 namespace whatsapp
 
-// Command help is available before any GUI library is loaded, even in the
-// signed app where detached demo libraries are deliberately absent.
+// Command help is available before opening a window or archive.
 const LAUNCH_USAGE:str="whatsapp [OPTIONS] [COMMAND]"
 const AGENT_USAGE:str="whatsapp agent [OPTIONS] <COMMAND>"
 const AGENT_SUMMARY:str="Query local chats without opening a window or connecting to WhatsApp"
@@ -12,38 +11,8 @@ fn launch_error(problem:str,usage:str)->LaunchResult{
     LaunchResult{status:2,body:"error: ${problem}${hint}\n\nFor more information, try '--help'.\n"}
 }
 fn launch_missing(label:str)->LaunchResult{
-    let values=if label=="--renderer <RENDERER>"{"\n  [possible values: metal, open-gl]"}else{""}
-    launch_error("a value is required for '${label}' but none was supplied${values}","")
+    launch_error("a value is required for '${label}' but none was supplied","")
 }
-fn launch_conflict(used:Vec<str>,key:str,other:str)->LaunchResult{
-    let usage="whatsapp"
-    let first=""
-    let second=""
-    for flag in used{
-        let label=launch_label(flag,true)
-        if flag==key||flag==other{
-            if first!=""{second=label.clone();continue}
-            first=label.clone()
-        }
-        usage="${usage} ${label}"
-    }
-    launch_error("the argument '${first}' cannot be used with '${second}'",usage)
-}
-fn launch_requires(used:Vec<str>,key:str)->LaunchResult{
-    let label=launch_label(key,true)
-    let usage="whatsapp ${label}"
-    for flag in used{usage="${usage} ${launch_label(flag,true)}"}
-    launch_error("the following required arguments were not provided:\n  ${label}",usage)
-}
-fn launch_renderer_error(value:str,recovery:bool)->LaunchResult{
-    let variants=if recovery{"open-gl"}else{"metal, open-gl"}
-    let match_name=""
-    if !recovery&&std.text.damerau_levenshtein(value,"metal",2) is .Some(_){match_name="metal"}
-    else if std.text.damerau_levenshtein(value,"open-gl",2) is .Some(_){match_name="open-gl"}
-    let tip=if match_name==""{""}else{"\n\n  tip: a similar value exists: '${match_name}'"}
-    launch_error("invalid value '${value}' for '--renderer <RENDERER>'\n  [possible values: ${variants}]${tip}","")
-}
-
 fn launch_unknown(word:str,usage:str)->LaunchResult{
     let command=!std.text.starts_with(word,"-")&&(usage==LAUNCH_USAGE||usage==AGENT_USAGE)
     let choices:Vec<str> = []
@@ -52,7 +21,7 @@ fn launch_unknown(word:str,usage:str)->LaunchResult{
         else{choices=["status","call","mcp","tools","help"]}
     }else if std.text.starts_with(word,"--"){
         if std.text.starts_with(usage,"whatsapp agent"){choices=["--data-dir","--help"]}
-        else{choices=["--renderer","--verbose","--demo","--demo-size","--demo-shot","--demo-page","--demo-shot-delay","--demo-macos","--help","--version"]}
+        else{choices=["--renderer","--demo","--demo-size","--demo-shot","--demo-page","--help","--version"]}
     }
     let distance=if word.len<5{1u64}else{2u64}
     let best=""
@@ -66,7 +35,7 @@ fn launch_unknown(word:str,usage:str)->LaunchResult{
     if best!=""{
         let kind=if command{"subcommand"}else{"argument"}
         tip="\n\n  tip: a similar ${kind} exists: '${best}'"
-        if !command&&usage==LAUNCH_USAGE{synopsis="whatsapp ${launch_label(best,false)}"}
+        if !command&&usage==LAUNCH_USAGE{synopsis="whatsapp ${launch_label(best)}"}
     }else if std.text.starts_with(word,"-")&&std.text.starts_with(usage,"whatsapp agent call"){
         tip="\n\n  tip: to pass '${word}' as a value, use '-- ${word}'"
     }
@@ -95,53 +64,27 @@ fn agent_help(cmd:str,status:u64=0)->LaunchResult{
     let options="Options:\n      --data-dir <PATH>  Isolated profile root (config/, state/, cache/); defaults to the app profile\n  -h, --help             Print help\n"
     LaunchResult{status:status,body:"${agent_summary(cmd)}\n\nUsage: ${agent_usage(cmd)}\n\n${section}${options}"}
 }
-fn recovery_hint(key:str,long:bool)->str{
-    match key{
-        "--renderer"=>{
-            let extra=if long{"\n\n          Possible values:\n          - open-gl: The OpenGL renderer\n          \n          [default: open-gl]"}else{" [default: open-gl] [possible values: open-gl]"}
-            "Native rendering backend: Metal in a build with --features metal, otherwise OpenGL. `open-gl` stays available in either build${extra}"
-        }
-        "--verbose"=>"Log more from the WhatsApp library",
-        "--demo"=>"Start with offline sample chats",
-        "--demo-tour"=>"Prepare an offline, scripted tour. Press Space to play or replay it",
-        "--demo-tour-delay"=>"Start the tour automatically after this many milliseconds",
-        "--demo-tour-events"=>"Save pointer and shortcut timing for video captions (demo tour only)",
-        "--demo-macos"=>"Preview macOS content layout on another platform (demo only)",
-        "--demo-page"=>"Demo view: `chat`, `empty`, `settings`, `login`, `pair`, `shortcuts`, `about`, `info`, `mention`, `light`, `video`, or a comma-separated mix such as `chat,light`",
-        "--demo-shot"=>"Save the demo window as a PNG and exit. Implies `--demo`",
-        "--demo-benchmark"=>"Measure continuous repaint of the offline demo, save JSON and exit",
-        "--demo-full-layout"=>"Disable offscreen row skipping for offline benchmark comparisons",
-        "--demo-benchmark-scroll"=>"Scroll the offline conversation during a benchmark",
-        "--demo-size"=>"Screenshot window size as WxH logical points",
-        "--demo-shot-delay"=>if long{"Delay before taking the screenshot, in milliseconds\n          \n          [default: 1500]"}else{"Delay before taking the screenshot, in milliseconds [default: 1500]"},
-        "--help"=>if long{"Print help (see a summary with '-h')"}else{"Print help (see more with '--help')"},
-        _=>"Print version"
-    }
-}
-fn launch_help(recovery:bool,fixture:bool,long:bool)->str{
-    let flags:Vec<str> = ["--renderer","--verbose","--demo","--demo-macos","--demo-size","--demo-page","--demo-shot","--demo-shot-delay","--help","--version"]
+fn launch_help()->str{
     let intro="Native WhatsApp companion for Apple Silicon\n\nUsage: ${LAUNCH_USAGE}\n\nCommands:\n  agent  ${AGENT_SUMMARY}\n  help   ${HELP_SUMMARY}\n\n"
-    if recovery{
-        intro="A native WhatsApp companion for Apple Silicon Macs\n\nUsage: whatsapp [OPTIONS]\n\n"
-        if fixture{flags=["--renderer","--verbose","--demo","--demo-tour","--demo-tour-delay","--demo-tour-events","--demo-macos","--demo-page","--demo-shot","--demo-benchmark","--demo-full-layout","--demo-benchmark-scroll","--demo-size","--demo-shot-delay","--help","--version"]}
-        else{flags=["--renderer","--verbose","--demo-size","--help","--version"]}
-    }
-    let out=std.text.with_capacity(2048)
+    let flags:Vec<str> = ["--renderer","--demo","--demo-size","--demo-page","--demo-shot","--help","--version"]
+    let out=std.text.with_capacity(1024)
     out.push(intro)
     out.push("Options:\n")
-    let width=if !recovery{43u64}else if fixture{33u64}else{29u64}
     for key in flags{
-        let prefix=match key{"--verbose"=>"  -v, ","--help"=>"  -h, ","--version"=>"  -V, ",_=>"      "}
-        let label=launch_label(key,recovery)
+        let prefix=match key{"--help"=>"  -h, ","--version"=>"  -V, ",_=>"      "}
+        let label=launch_label(key)
         out.push(prefix)
         out.push(label)
-        if recovery&&long{out.push("\n          ")}
-        else{for i in (label.len+prefix.len)..width{out.push(" ")}}
-        if recovery{out.push(recovery_hint(key,long))}
-        else if key=="--renderer"{out.push("[default: metal] [possible values: metal, open-gl]")}
-        else if key=="--help"{out.push("Print help")}
-        else if key=="--version"{out.push("Print version")}
-        if recovery&&long&&key!="--version"{out.push("\n")}
+        for i in (label.len+prefix.len)..32u64{out.push(" ")}
+        out.push(match key{
+            "--renderer"=>"Use the Metal renderer (default)",
+            "--demo"=>"Open a synthetic conversation offline",
+            "--demo-size"=>"Set the offline window size in points",
+            "--demo-page"=>"Select an offline scene such as chat, settings or link",
+            "--demo-shot"=>"Write an offline screenshot and exit",
+            "--help"=>"Print help",
+            _=>"Print version"
+        })
         out.push("\n")
     }
     out

@@ -1,0 +1,79 @@
+namespace whatsapp
+
+fn replay_composer(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->u8 needs{Host,ui.WindowHost}{
+    if !s.thread.demo||s.id!="ada"||s.thread.draft!=""{return 131u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_control(mut w,mut s,.Select(0))
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Commit{text:"Café 👋"})
+    paint_demo(mut w,mut sh,mut s)
+    composer_observe(w,mut s)
+    replay_event(mut w,mut s,.Key{key:.Enter,mods:ui.Mods{shift:true}})
+    if s.thread.draft!="Café 👋\n"{return 132u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Commit{text:"Tomorrow"})
+    if s.thread.draft!="Café 👋\nTomorrow"{return 133u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Left})
+    paint_demo(mut w,mut sh,mut s)
+    composer_observe(w,mut s)
+    replay_event(mut w,mut s,.Key{key:.Enter,mods:ui.Mods{shift:true}})
+    if s.thread.draft!="Café 👋\nTomorro\nw"{return 134u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Backspace})
+    if s.thread.draft!="Café 👋\nTomorrow"{return 135u8}
+    paint_demo(mut w,mut sh,mut s)
+    let start="Café 👋\n".len
+    replay_control(mut w,mut s,.ComposerEdit(draft_ref(s,start),ui.FieldChange{operation:.Paste,selection:ui.FieldSelection{anchor:8,caret:8},text:" at 3\r\nAt the café?"}))
+    if s.thread.draft!="Café 👋\nTomorrow at 3\nAt the café?"{return 136u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Char{ch:'z'},mods:ui.Mods{cmd:true}})
+    if s.thread.draft!="Café 👋\nTomorrow"{return 140u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Char{ch:'z'},mods:ui.Mods{cmd:true,shift:true}})
+    if s.thread.draft!="Café 👋\nTomorrow at 3\nAt the café?"{return 141u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Char{ch:'a'},mods:ui.Mods{cmd:true}})
+    paint_demo(mut w,mut sh,mut s)
+    composer_observe(w,mut s)
+    replay_event(mut w,mut s,.Commit{text:"not"})
+    replay_event(mut w,mut s,.Commit{text:" sent"})
+    if s.thread.draft!="not sent"{return 142u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Char{ch:'z'},mods:ui.Mods{cmd:true}})
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Char{ch:'z'},mods:ui.Mods{cmd:true}})
+    if s.thread.draft!="Café 👋\nTomorrow at 3\nAt the café?"{return 143u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Up})
+    paint_demo(mut w,mut sh,mut s)
+    composer_observe(w,mut s)
+    if s.composer.selection.caret!="Café 👋\nTomorrow at ".len{return 148u8}
+    replay_event(mut w,mut s,.Key{key:.Down})
+    paint_demo(mut w,mut sh,mut s)
+    composer_observe(w,mut s)
+    if s.composer.selection.caret!=s.thread.draft.len{return 149u8}
+    let old=draft_ref(s)
+    let other=draft_ref(s)
+    other.account="other"
+    replay_control(mut w,mut s,.ComposerKey(move other,"send"))
+    if s.thread.draft==""{return 137u8}
+    replay_control(mut w,mut s,.Select(1))
+    replay_control(mut w,mut s,.ComposerKey(old,"break"))
+    if s.id!="lin"||s.thread.draft!=""{return 138u8}
+    replay_control(mut w,mut s,.Select(0))
+    if s.thread.draft!="Café 👋\nTomorrow at 3\nAt the café?"{return 139u8}
+    if s.scene=="multiline"{return 0u8}
+    s.thread.enter=false
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Enter})
+    if s.thread.draft!="Café 👋\nTomorrow at 3\nAt the café?\n"{return 144u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Enter,mods:ui.Mods{cmd:true}})
+    if s.thread.draft!=""||s.thread.rows.len()!=4||s.thread.rows[3].body!="Café 👋\nTomorrow at 3\nAt the café?\n"{return 146u8}
+    if !run_db("DELETE FROM messages WHERE chat='ada' AND id=?",[s.thread.rows[3].id.clone()]){return 147u8}
+    reload_log(mut s,true)
+    s.thread.enter=true
+    replay_control(mut w,mut s,.Write("ada",""))
+    0u8
+}

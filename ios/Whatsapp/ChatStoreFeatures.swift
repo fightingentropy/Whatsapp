@@ -363,15 +363,34 @@ extension ChatStore {
     func importStickers(file: URL) { perform(["type": "import_sticker_archive", "path": file.path], online: false) }
     func deletePack(_ pack: StickerPack) { perform(["type": "delete_sticker_pack", "path": pack.dir], online: false) }
     func searchGifs(_ query: String) {
-        gifQuery = query; gifError = nil; gifsLoading = true
-        guard !preferences.giphyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { gifs = []; gifsLoading = false; return }
-        perform(["type": "gifs", "query": query, "key": preferences.giphyKey], online: false) { [weak self] accepted in
-            if !accepted || self?.isDemo == true { self?.gifsLoading = false }
+        gifSearch?.cancel()
+        gifQuery = query; gifError = nil; gifs = []
+        let key = preferences.giphyKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isDemo, !key.isEmpty, let owner = accountID else { gifsLoading = false; return }
+        gifsLoading = true
+        gifSearch = Task { [weak self] in
+            let result = try? await Giphy.search(query, key: key, account: owner)
+            guard !Task.isCancelled, let self, self.accountID == owner, self.gifQuery == query else { return }
+            self.gifsLoading = false
+            self.gifs = result ?? []
+            if result == nil { self.gifError = "Could not search GIPHY. Check your key and connection." }
         }
     }
+
     func sendGif(_ gif: GifItem) {
-        guard canPost, let chat = selectedChat else { return }
-        perform(["type": "gif", "chat": chat, "id": gif.id, "mp4": gif.mp4, "width": gif.width, "height": gif.height])
+        guard !isDemo, canPost, let chat = selectedChat, let owner = accountID, gifs.contains(gif) else { return }
+        Task { [weak self] in
+            do {
+                let file = try await Giphy.video(gif.mp4, account: owner)
+                guard let self, self.accountID == owner, self.selectedChat == chat else {
+                    try? FileManager.default.removeItem(at: file)
+                    return
+                }
+                self.perform(["type": "gif", "chat": chat, "path": file.path]) { accepted in
+                    if !accepted { try? FileManager.default.removeItem(at: file) }
+                }
+            } catch { self?.error = "Could not download this GIF." }
+        }
     }
     func unlink() { perform(["type": "unlink"]) }
 }

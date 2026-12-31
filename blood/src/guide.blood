@@ -80,7 +80,6 @@ fn backdrop(mut v:ui.View<Msg>,key:str,c:Colors){
     click(mut v,"Dismiss",.Action("dismissGuide"))
 }
 
-const ABOUT_CLIENT:str="A native Mac client built with Blood, Rust and egui. It connects through whatsapp-rust. Messages are end-to-end encrypted on this device."
 const ABOUT_NOTICE:str="This is an unofficial client. Using it may be against WhatsApp’s terms of service and could get an account suspended."
 fn about_sheet(g:Guide,mut v:ui.View<Msg>,c:Colors){
     backdrop(mut v,"above",c)
@@ -95,7 +94,7 @@ fn about_sheet(g:Guide,mut v:ui.View<Msg>,c:Colors){
         v.spacer("links",.Fill,.Fill)
         v.row("actions",ui.Box{w:.Hug,gap:10.0}){mut v=>
             filter_button(mut v,c,"source","Source code",true,.Action("aboutSource"))
-            filter_button(mut v,c,"library","whatsapp-rust",false,.Action("aboutLibrary"))
+            filter_button(mut v,c,"library",ABOUT_LIBRARY,false,.Action("aboutLibrary"))
         }
     }
     backdrop(mut v,"below",c)

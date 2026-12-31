@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Whatsapp</string>
-    <key>CFBundleDisplayName</key><string>Whatsapp</string>
+    <key>CFBundleName</key><string>Whatsapp Blood</string>
+    <key>CFBundleDisplayName</key><string>Whatsapp Blood</string>
     <!-- This fork has an independent app and privacy-permission identity. -->
-    <key>CFBundleIdentifier</key><string>org.erlin.whatsapp</string>
+    <key>CFBundleIdentifier</key><string>org.erlin.whatsapp.blood</string>
     <key>CFBundleExecutable</key><string>whatsapp</string>
     <key>CFBundleIconFile</key><string>whatsapp</string>
     <key>CFBundlePackageType</key><string>APPL</string>

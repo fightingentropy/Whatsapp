@@ -10,14 +10,17 @@ enum CachedMedia {
     struct Prepared { var events: [CoreEvent]; var deferred: [String] }
 
     static func avatarURL(root: URL, id: String, full: Bool = false) -> URL? {
-        // Keep this filename mapping identical to AppDirs::avatar_file in Rust.
+        readableFile(avatarFile(root: root, id: id, full: full), root: root)
+    }
+
+    static func avatarFile(root: URL, id: String, full: Bool = false) -> URL {
         let stem = String(id.unicodeScalars.map { scalar -> Character in
             let n = scalar.value
             return (48...57).contains(n) || (65...90).contains(n) || (97...122).contains(n)
                 ? Character(String(scalar)) : "_"
         })
         let url = root.appendingPathComponent("cache/avatars/\(stem)\(full ? "-full" : "").jpg")
-        return readableFile(url, root: root)
+        return url
     }
 
     static func readableFile(_ url: URL, root: URL) -> URL? {

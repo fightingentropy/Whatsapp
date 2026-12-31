@@ -101,9 +101,8 @@ enum AttachmentImport {
     }
 
     static func clearTransientMedia(root: URL) {
-        for name in ["outgoing", "audio-preview"] {
-            try? FileManager.default.removeItem(at: root.appendingPathComponent("cache/" + name, isDirectory: true))
-        }
+        // Outgoing files may belong to another account's recoverable drafts.
+        try? FileManager.default.removeItem(at: root.appendingPathComponent("cache/audio-preview", isDirectory: true))
     }
 }
 

@@ -1,0 +1,78 @@
+namespace whatsapp
+
+// The visible rows and the active chat share one native texture per
+// full chat address. The protocol cache owns decoded bytes, never texture IDs.
+struct PortraitSlot {
+    chat:str="",version:u64=0,image:ui.ImageId=ui.ImageId.none()
+}
+struct Portraits {
+    first:u64=0,end:u64=0,next:u64=0,scan:bool=true,slots:Vec<PortraitSlot> = []
+}
+fn portrait_visible(w:ui.Scene<Msg>,mut s:State){
+    if !s.portraits.scan||!s.linked||s.thread.demo{return}
+    s.portraits.scan=false
+    s.portraits.first=0
+    s.portraits.end=0
+    if !s.side||s.settings{return}
+    let list=chat_list(s)
+    if w.rect_of(list) is .Some(view){
+        for i in 0..s.rows.len(){
+            if w.rect_of(list.child("entry").index(i)) is .Some(row){
+                if row.y>=view.y+view.h{break}
+                if row.y+row.h>view.y{
+                    if s.portraits.end==0{s.portraits.first=i}
+                    s.portraits.end=i+1
+                }
+            }
+        }
+    }
+}
+fn portrait_cached(s:State,chat:str)->ui.ImageId{
+    for slot in s.portraits.slots{if slot.chat==chat{return slot.image}}
+    ui.ImageId.none()
+}
+fn portrait_clear(mut s:State) needs{Host}{
+    for slot in s.portraits.slots{let _=Host.media_release(s.host,slot.image.raw.to_u64())}
+    s.portraits=Portraits{}
+    s.page.photo=ui.ImageId.none()
+    for i in 0..s.rows.len(){s.rows[i].image=ui.ImageId.none()}
+}
+fn portrait_read(s:State,chat:str,mut rgba:[u8],mut slots:Vec<PortraitSlot>) needs{Host,ui.WindowHost}{
+    if chat==""{return}
+    let previous=0u64
+    let image=0u64
+    for slot in s.portraits.slots{
+        if slot.chat==chat{previous=slot.version;image=slot.image.raw.to_u64();break}
+    }
+    let version=Host.portrait(chat,previous,mut rgba)
+    if version==0{return}
+    if version!=previous{image=ui.WindowHost.image(s.host,image,rgba,86,86)}
+    if image!=0{slots.push(PortraitSlot{chat:chat.clone(),version:version,image:ui.ImageId{raw:image.to_u32()}})}
+}
+fn portrait_tick(mut s:State) needs{Host,ui.WindowHost}{
+    if !s.linked||s.thread.demo||s.settings||s.media.large||s.guide.page!=""||(s.thread.modal!=""&&s.thread.modal!="info"){return}
+    let now=call("clock")
+    if now<s.portraits.next{return}
+    s.portraits.next=now+375
+    s.portraits.scan=true
+    if call("front")==0{return}
+    let next:Vec<PortraitSlot> = []
+    provide{std.mem.Arena}{
+        let rgba:[u8]=std.slice.new<u8>(86*86*4,0u8)
+        portrait_read(s,s.id,mut rgba,mut next)
+        if s.side&&s.thread.modal==""{
+            let end=std.num.min(s.portraits.end,s.rows.len())
+            for i in std.num.min(s.portraits.first,end)..end{
+                if s.rows[i].id!=s.id{portrait_read(s,s.rows[i].id,mut rgba,mut next)}
+            }
+        }
+    }
+    for old in s.portraits.slots{
+        let used=false
+        for slot in next{if old.image.raw==slot.image.raw{used=true;break}}
+        if !used{let _=Host.media_release(s.host,old.image.raw.to_u64())}
+    }
+    s.portraits.slots=move next
+    s.page.photo=portrait_cached(s,s.id)
+    for i in 0..s.rows.len(){s.rows[i].image=portrait_cached(s,s.rows[i].id)}
+}

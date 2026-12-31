@@ -58,7 +58,7 @@ struct ChatDetails: View {
             TextField("Full name", text: $name)
             Button("Save") { store.saveContact(id: id, name: name) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text(store.preferences.saveContactsToPhone ? "The name will also be saved to your phone’s address book through WhatsApp." : "The name will sync as a WhatsApp contact.") }
+        } message: { Text("The name will be saved in this app only.") }
     }
 }
 

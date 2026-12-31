@@ -1,8 +1,7 @@
 namespace whatsapp
 
-// One scalar per slot. Rust supplies Unicode alphanumeric and whitespace
-// properties in the high bits. Blood emits a style/role for each source
-// scalar. Keeping source positions lets egui use its own emoji glyph map.
+// One scalar per slot. Unicode properties occupy the high bits so the
+// renderer can preserve source positions when applying inline styles.
 const SCALAR:u32=0x1fffff
 const WORD:u32=0x200000
 const SPACE:u32=0x400000

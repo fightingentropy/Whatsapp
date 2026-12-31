@@ -1,0 +1,5 @@
+Package {
+    name: "phone",
+    src: "src",
+    ffi: Ffi { symbols: ["wa_*"] }
+}

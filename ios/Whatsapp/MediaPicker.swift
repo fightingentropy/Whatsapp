@@ -8,8 +8,6 @@ struct MediaPicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var tab: Tab
     @State private var query = ""
-    @State private var packURL = ""
-    @State private var importPresented = false
     @State private var deletePack: StickerPack?
     init(initialTab: Tab = .emoji, insertEmoji: @escaping (String) -> Void) {
         self.insertEmoji = insertEmoji
@@ -35,13 +33,6 @@ struct MediaPicker: View {
                     do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                     store.searchGifs(query)
                 } else if tab == .stickers { store.loadStickers() }
-            }
-            .fileImporter(isPresented: $importPresented, allowedContentTypes: [.zip, UTType(filenameExtension: "wastickers") ?? .data]) { result in
-                guard case .success(let url) = result else { return }
-                Task {
-                    do { let file = try await Task.detached { try AttachmentImport.copy(url) }.value; store.importStickers(file: file) }
-                    catch { store.error = "Could not open this sticker pack." }
-                }
             }
             .confirmationDialog("Delete this saved sticker pack?", isPresented: Binding(get: { deletePack != nil }, set: { if !$0 { deletePack = nil } }), titleVisibility: .visible) {
                 if let pack = deletePack { Button("Delete \(pack.name)", role: .destructive) { store.deletePack(pack); deletePack = nil } }
@@ -80,19 +71,14 @@ struct MediaPicker: View {
 
     private var stickerGrid: some View {
         VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                TextField("signal.art pack link", text: $packURL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Import") { store.importStickers(url: packURL); packURL = "" }.disabled(packURL.isEmpty)
-            }.textFieldStyle(.roundedBorder)
-            Button("Import a .wastickers or ZIP file") { importPresented = true }
             if !store.savedStickers.isEmpty { Text("Saved").font(.headline); stickers(store.savedStickers, saved: true) }
-            if !store.recentStickers.isEmpty { Text("Recent from your phone").font(.headline); stickers(store.recentStickers, saved: false) }
+            if !store.recentStickers.isEmpty { Text("Recent").font(.headline); stickers(store.recentStickers, saved: false) }
             ForEach(store.stickerPacks.filter { query.isEmpty || $0.name.localizedStandardContains(query) }) { pack in
                 HStack { Text(pack.name).font(.headline); Spacer(); Button { deletePack = pack } label: { Image(systemName: "trash") }.tint(.secondary) }
                 stickers(pack.stickers, saved: false)
             }
             if store.savedStickers.isEmpty && store.recentStickers.isEmpty && store.stickerPacks.isEmpty {
-                Text("Save a sticker from a message, or import a pack above.").foregroundStyle(.secondary)
+                Text("Download a sticker in a chat. Touch and hold it to save it here.").foregroundStyle(.secondary)
             }
         }.padding()
     }

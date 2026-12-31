@@ -1,0 +1,157 @@
+namespace whatsapp
+
+// Only protocol identity events reach this function. The legacy lids table
+// stores user parts. Every chat, contact, sender and reader uses a full JID.
+fn identity_part(jid:str,server:str)->str{
+    let .Ok(parts)=try std.text.split_once(jid,"@") else{return ""}
+    if parts.after!=server||parts.before.len==0||parts.before.len>24{return ""}
+    let bytes:[u8]=parts.before
+    for i in 0..bytes.len{if bytes[i]<48||bytes[i]>57{return ""}}
+    parts.before.clone()
+}
+
+fn identity_plan(lid:str,phone:str,source:str,target:str)->bool needs{Host}{
+    provide{std.mem.Arena}{
+        let buf:[u8]=std.slice.new<u8>(16384,0u8)
+        let had=0u32
+        for step in 0..19u64{
+            let plan=history_identity(step.to_u32(),had,mut buf)
+            let action=plan>>32
+            let n=plan&4294967295
+            if action==HIST_DONE{return true}
+            if n==0||n>buf.len{return false}
+            let stmt=std.text.from_utf8_lossy(buf[0..n])
+            if action==MAP_EXISTS{
+                if query_db("SELECT (${stmt}) AS present",[lid.clone()])!=1{return false}
+                had=number("present",0).to_u32()
+            }else if action==MAP_RECORD{
+                if !run_db(stmt,[source.clone(),target.clone()]){return false}
+            }else if action==MAP_SOURCE{
+                if !run_db(stmt,[lid.clone()]){return false}
+            }else if action==MAP_TARGET{
+                if !run_db(stmt,[phone.clone()]){return false}
+            }else if action==MAP_BOTH{
+                if !run_db(stmt,[lid.clone(),phone.clone()]){return false}
+            }else{return false}
+        }
+    }
+    false
+}
+
+// Never concatenate two drafts into one sendable field. Keep the open
+// composer and recover any conflicting alternative from the local archive.
+fn identity_drafts(lid:str,phone:str,prefer_lid:bool)->bool needs{Host}{
+    let n=query_db("SELECT body FROM drafts WHERE chat=?",[lid.clone()])
+    if n==0{return true}
+    if n!=1{return false}
+    let previous=text("body",0)
+    let m=query_db("SELECT body FROM drafts WHERE chat=?",[phone.clone()])
+    if m>1{return false}
+    let next=if m==1{text("body",0)}else{""}
+    if previous!=""&&next!=""&&previous!=next{
+        if !batch("CREATE TABLE IF NOT EXISTS draft_conflicts(chat TEXT NOT NULL,source TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(chat,source,body))"){return false}
+        let source=if prefer_lid{phone.clone()}else{lid.clone()}
+        let body=if prefer_lid{next.clone()}else{previous.clone()}
+        if !run_db("INSERT OR IGNORE INTO draft_conflicts VALUES(?,?,?)",[phone.clone(),move source,move body]){return false}
+    }
+    if previous!=""&&(prefer_lid||next=="")&&!save_draft(phone,previous){return false}
+    save_draft(lid,"")
+}
+
+fn identity_rows(lid:str,phone:str,source:str,target:str,prefer_lid:bool)->bool needs{Host}{
+    // A fresh history sync normally announces mappings before the first
+    // message. Probe the indexes once instead of running all merge steps.
+    let probe="SELECT EXISTS(SELECT 1 FROM chats WHERE id=?1) OR EXISTS(SELECT 1 FROM contacts WHERE id=?1) OR EXISTS(SELECT 1 FROM messages WHERE chat=?1) OR EXISTS(SELECT 1 FROM messages WHERE sender=?1 AND sender LIKE '%@lid') OR EXISTS(SELECT 1 FROM chat_timers WHERE chat=?1) OR EXISTS(SELECT 1 FROM group_receipts WHERE recipient=?1) OR EXISTS(SELECT 1 FROM drafts WHERE chat=?1) OR EXISTS(SELECT 1 FROM reactions_local WHERE chat=?1 OR sender=?1) OR EXISTS(SELECT 1 FROM private_media WHERE chat=?1) OR EXISTS(SELECT 1 FROM temp.waiting_reads WHERE chat=?1) AS present"
+    if query_db(probe,[lid.clone()])!=1{return false}
+    if !yes("present",0){
+        return run_db("INSERT OR IGNORE INTO lids(lid,pn) VALUES(?,?)",[source.clone(),target.clone()])
+    }
+    if !identity_drafts(lid,phone,prefer_lid){return false}
+    // Move these before history_identity deletes duplicate messages. Copy
+    // the opaque descriptor intact, including its original protocol binding.
+    if !run_db("INSERT OR IGNORE INTO private_media(chat,id,token) SELECT ?2,id,token FROM private_media WHERE chat=?1",[lid.clone(),phone.clone()])
+        ||!run_db("DELETE FROM private_media WHERE chat=?",[lid.clone()]){return false}
+    if !run_db("INSERT INTO temp.waiting_reads(chat,id,level,seen) SELECT ?2,id,level,seen FROM temp.waiting_reads WHERE chat=?1 ON CONFLICT(chat,id) DO UPDATE SET level=max(level,excluded.level),seen=max(seen,excluded.seen)",[lid.clone(),phone.clone()])
+        ||!run_db("DELETE FROM temp.waiting_reads WHERE chat=?",[lid.clone()]){return false}
+    let reactions="INSERT INTO reactions_local(chat,id,sender,glyph,sent_at) SELECT CASE WHEN chat=?1 THEN ?2 ELSE chat END,id,CASE WHEN sender=?1 THEN ?2 ELSE sender END,glyph,sent_at FROM reactions_local WHERE chat=?1 OR sender=?1 ON CONFLICT(chat,id,sender) DO UPDATE SET glyph=excluded.glyph,sent_at=excluded.sent_at WHERE excluded.sent_at>reactions_local.sent_at OR (excluded.sent_at=reactions_local.sent_at AND excluded.glyph='')"
+    if !run_db(reactions,[lid.clone(),phone.clone()])
+        ||!run_db("DELETE FROM reactions_local WHERE chat=?1 OR sender=?1",[lid.clone()]){return false}
+    if !identity_plan(lid,phone,source,target){return false}
+    // A revoked or edited duplicate can have won the merge.
+    run_db("DELETE FROM private_media WHERE chat=?1 AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat=?1 AND m.id=private_media.id AND json_extract(m.content,'$.kind') IN ('image','video','audio','sticker','document'))",[phone.clone()])
+}
+fn prior_mapping_conflict(source:str,target:str)->u64 needs{Host}{
+    query_db("SELECT 1 FROM lids WHERE lid=?1 AND pn!=?2",[source.clone(),target.clone()])
+}
+
+// The event loop may skip malformed or known conflicting identities.
+// A storage error (NONE) must go through remap_chat and its retry path.
+fn acceptable_mapping(lid:str,phone:str)->bool needs{Host}{
+    let source=identity_part(lid,"lid")
+    let target=identity_part(phone,"s.whatsapp.net")
+    source!=""&&target!=""&&prior_mapping_conflict(source,target)!=1
+}
+fn remap_chat(mut s:State,lid:str,phone:str)->bool needs{Host}{
+    let source=identity_part(lid,"lid")
+    let target=identity_part(phone,"s.whatsapp.net")
+    if source==""||target==""{return false}
+    if prior_mapping_conflict(source,target)!=0{return false}
+    if !batch("SAVEPOINT resolve_identity"){return false}
+    if !identity_rows(lid,phone,source,target,s.id==lid)||!batch("RELEASE resolve_identity"){
+        let _=batch("ROLLBACK TO resolve_identity; RELEASE resolve_identity")
+        return false
+    }
+    if s.pressed_chat==lid{s.pressed_chat=""}
+    if s.compose.chat==lid{s.compose.chat=phone.clone()}
+    if s.compose.sender==lid{s.compose.sender=phone.clone()}
+    if s.id==lid{
+        s.id=phone.clone()
+        if s.page.find.id==lid{s.page.find.id=phone.clone()}
+        if s.page.title==lid{s.page.title=phone.clone();s.page.initial=initial_letter(phone)}
+    }
+    if s.id==phone&&s.thread.draft==""&&query_db("SELECT body FROM drafts WHERE chat=?",[phone.clone()])==1{
+        s.thread.draft=text("body",0)
+    }
+    true
+}
+
+fn identity_fixture()->bool needs{Host}{
+    let lid="123@lid"
+    let phone="456@s.whatsapp.net"
+    let s=State{id:lid.clone(),pressed_chat:lid.clone()}
+    s.page.find.id=lid.clone()
+    s.compose=Intent{chat:lid.clone(),sender:lid.clone(),id:"photo",op:"reply",body:"Photo"}
+    s.thread.draft="first draft"
+    if !save_draft(lid,s.thread.draft)||!save_draft(phone,"second draft"){return false}
+    if !insert_entry(Entry{chat:lid.clone(),id:"photo",kind:"image",body:"",sender:lid.clone(),epoch:3},true)
+      ||!insert_entry(Entry{chat:lid.clone(),id:"gone",kind:"image",body:"",sender:lid.clone(),epoch:2},false)
+      ||!insert_entry(Entry{chat:phone.clone(),id:"gone",kind:"revoked",body:"",sender:phone.clone(),epoch:2},false){return false}
+    if !batch("INSERT INTO private_media(chat,id,token) VALUES('123@lid','photo','opaque'),('123@lid','gone','stale'); INSERT INTO reactions_local(chat,id,sender,glyph) VALUES('123@lid','photo','123@lid','+1'),('club@g.us','msg','123@lid','-1');"){return false}
+    if acceptable_mapping("123@lid@lid",phone)||acceptable_mapping(lid,"456@g.us")||!acceptable_mapping(lid,phone){return false}
+    if !remap_chat(mut s,lid,phone)||!remap_chat(mut s,lid,phone)||remap_chat(mut s,lid,"789@s.whatsapp.net"){return false}
+    if !acceptable_mapping(lid,phone)||acceptable_mapping(lid,"789@s.whatsapp.net"){return false}
+    if s.compose.chat!=phone||s.compose.sender!=phone||s.compose.id!="photo"{return false}
+    if s.id!=phone||s.page.find.id!=phone||s.pressed_chat!=""||s.thread.draft!="first draft"{return false}
+    if query_db("SELECT 1 FROM chats WHERE id=?",[lid.clone()])!=0
+      ||query_db("SELECT 1 FROM messages WHERE chat=?1 AND sender=?1",[phone.clone()])!=2
+      ||query_db("SELECT 1 FROM drafts WHERE chat=? AND body='first draft'",[phone.clone()])!=1
+      ||query_db("SELECT 1 FROM draft_conflicts WHERE chat=? AND body='second draft'",[phone.clone()])!=1
+      ||query_db("SELECT 1 FROM private_media WHERE chat=? AND token='opaque'",[phone.clone()])!=1
+      ||query_db("SELECT 1 FROM private_media WHERE token='stale'",[])!=0
+      ||query_db("SELECT 1 FROM reactions_local WHERE sender=?1 AND chat IN (?1,'club@g.us')",[phone.clone()])!=2{return false}
+    if !remap_chat(mut s,"777@lid","888@s.whatsapp.net")
+      ||query_db("SELECT 1 FROM lids WHERE lid='777' AND pn='888'",[])!=1{return false}
+    // A write failure after moving the draft must leave neither a
+    // partially migrated composer nor a changed selected recipient.
+    s.id="111@lid"
+    if !save_draft(s.id,"still here")||!batch("CREATE TEMP TRIGGER fail_map BEFORE INSERT ON main.lids WHEN NEW.lid='111' BEGIN SELECT RAISE(ABORT,'fixture'); END;"){return false}
+    if remap_chat(mut s,s.id.clone(),"222@s.whatsapp.net")||s.id!="111@lid"{return false}
+    if query_db("SELECT 1 FROM drafts WHERE chat='111@lid' AND body='still here'",[])!=1{return false}
+    if !batch("ALTER TABLE lids RENAME TO unavailable_lids"){return false}
+    acceptable_mapping(lid,phone)&&!remap_chat(mut s,lid,phone)
+}
+fn exercise_identity()->bool needs{Host}{
+    if !yes("launch.fixture")||!batch("SAVEPOINT identity_fixture"){return false}
+    let ok=identity_fixture()
+    batch("ROLLBACK TO identity_fixture; RELEASE identity_fixture")&&ok
+}

@@ -1,7 +1,7 @@
 namespace whatsapp
 
 // A frame owns its state on the caller's stack. Measurements arrive in the
-// exact order egui produces them, including rows with images still loading.
+// exact order the renderer produces them, including rows with images still loading.
 // Never estimate a height. state[0] is the pass flags, state[1] the first
 // visible index. y holds the viewport edges, previous anchor, correction,
 // first visible top, and the two measurements for the current operation.

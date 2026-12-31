@@ -11,34 +11,8 @@ task explicitly changes it.
   contents, phone numbers, device keys, authorization material, or QR payloads.
   Preserve the linked-device session, the message archive, raw attachment
   protobufs, and backward compatibility of settings and state files.
-- Keep the UI/runtime boundary intact. Views in `src/ui/` draw and emit
-  `model::Action`s, `src/app.rs` applies them after drawing, and WhatsApp or
-  other blocking work runs through `Command` and `Event` on the backend
-  runtime. Every backend event that affects the interface must wake the window.
-- Use whatsapp-rust for protocol behavior. Do not treat protobuf fields as
-  supported features, reimplement protocol pieces locally, or imply that an
-  unsupported WhatsApp capability works.
-- Keep protobufs out of `src/ui/` and `src/model.rs`. Translate them in the
-  backend, canonicalize every arriving `Jid` through `Worker::canonical`, and
-  retain raw messages where attachment recovery depends on their keys.
-- Check optimistic and asynchronous state carefully. A delayed backend answer
-  must not undo a newer action the person already sees.
-- Build and test Apple Silicon macOS only, retaining the M1 baseline. Report
-  compiled, tested, signed and notarized states separately.
-- Route text that can contain emoji through the existing rich-text and markup
-  paths. Preserve selectable transcript behavior, nested click targets, and
-  right-aligned bubble layout rules described in `AGENTS.md`.
-- For visual changes, use the deterministic `demo` feature and inspect the
-  affected screens in representative sizes and both themes. Do not accept an
-  interface redesign without explicit maintainer approval of its visual scope.
-- Prefer existing dependencies. Flag new crates, changes to network access,
-  storage formats, permissions, or release packaging for explicit scrutiny.
-- Require focused regression tests and the full checks from `AGENTS.md` for
-  code changes. Do not weaken a lint or test to make a change pass.
-
-## Review communication
-
-Lead with concrete, actionable defects introduced by the change. Distinguish
-confirmed bugs from questions, avoid speculative redesigns and adjacent
-refactors, and do not claim a platform was tested when it was only inspected or
-compiled. Never use em dashes in repository-facing prose.
+- Review the Mac Blood app, the iPhone Blood library and SwiftUI app, and the
+  shared Go adapter as separate targets. Keep blocking work off UI threads.
+  Preserve the read-only agent and isolate account keys from archive imports.
+- Require synthetic offline tests and clear disclosure of any unverified live
+  behavior. See `blood/README.md` and `ios/README.md` for the current commands.

@@ -130,7 +130,7 @@ fn dialog_controls(surface:u32,f:u32,mut out:[u8])->u64{
         n=control(mut out,n,4,ABOUT_CLIENT)
         n=control(mut out,n,5,ABOUT_NOTICE)
         n=control(mut out,n,6,"Source code")
-        return control(mut out,n,7,"whatsapp-rust")
+        return control(mut out,n,7,ABOUT_LIBRARY)
     }
     if surface==14||surface==15{return chat_menu(f,surface==15,mut out)}
     if surface==16{

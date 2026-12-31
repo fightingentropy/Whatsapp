@@ -320,7 +320,7 @@ static void executeRead(WARead *out,Operation op,NSDictionary *options,NSString 
         }
     }
     struct stat metadata;
-    if (stat(database.fileSystemRepresentation,&metadata) || !S_ISREG(metadata.st_mode)) {
+    if (!database.length || stat(database.fileSystemRepresentation,&metadata) || !S_ISREG(metadata.st_mode)) {
         if (op==Status) out.body=utf8(@"null");
         else out.error=@"archive_unavailable";
         return;

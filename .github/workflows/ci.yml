@@ -14,95 +14,51 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  macos:
-    name: Apple Silicon checks
-    runs-on: macos-15
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.98.0
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Check native runner
-        run: test "$(uname -m)" = arm64
-      - name: Formatting
-        run: cargo fmt --all --check
-      - name: Clippy (default features)
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Clippy (all features)
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - name: Tests (default features)
-        run: cargo test --locked --all-targets
-      - name: Tests (all features)
-        run: cargo test --locked --all-targets --all-features
-      - name: Rustdoc
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --all-features --no-deps
-      - name: macOS window smoke test
-        timeout-minutes: 3
-        run: |
-          cargo build --locked --features demo
-          binary=target/aarch64-apple-darwin/debug/whatsapp
-          test "$(lipo -archs "$binary")" = arm64
-          "$binary" --demo --demo-macos --demo-shot "$RUNNER_TEMP/whatsapp-content.png"
-          test -s "$RUNNER_TEMP/whatsapp-content.png"
-          "$binary" --demo --demo-macos --demo-page video --demo-shot "$RUNNER_TEMP/whatsapp-video.png"
-          test -s "$RUNNER_TEMP/whatsapp-video.png"
-          "$binary" --demo --demo-macos --demo-page long --demo-shot "$RUNNER_TEMP/whatsapp-long-history.png"
-          test -s "$RUNNER_TEMP/whatsapp-long-history.png"
-          "$binary" --demo --demo-macos --demo-page many-chats --demo-shot "$RUNNER_TEMP/whatsapp-many-chats.png"
-          test -s "$RUNNER_TEMP/whatsapp-many-chats.png"
-          "$binary" --demo --demo-macos --demo-page login-expired --demo-shot "$RUNNER_TEMP/whatsapp-login-expired.png"
-          test -s "$RUNNER_TEMP/whatsapp-login-expired.png"
-          "$binary" --demo --demo-macos --demo-page login --demo-size 720x480 --demo-shot "$RUNNER_TEMP/whatsapp-login-compact.png"
-          test -s "$RUNNER_TEMP/whatsapp-login-compact.png"
-          "$binary" --demo --demo-macos --demo-page about --demo-shot "$RUNNER_TEMP/whatsapp-about.png"
-          test -s "$RUNNER_TEMP/whatsapp-about.png"
-      - name: Main-thread background wake test
-        run: cargo run --locked --example background_probe
-      - name: macOS preview
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-preview
-          path: ${{ runner.temp }}/whatsapp-*.png
-
   blood:
-    name: Blood desktop
+    name: Blood on Apple Silicon
     runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v6
         with:
-          toolchain: 1.98.0
-          targets: aarch64-apple-darwin
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: blood/core
-      - name: Check the desktop adapter
-        working-directory: blood/core
+          go-version-file: blood/protocol/go.mod
+          cache-dependency-path: blood/protocol/go.sum
+      - name: Check the protocol adapter
+        working-directory: blood/protocol
         run: |
-          cargo fmt --all --check
-          cargo clippy --locked --all-targets --all-features -- -D warnings
-          cargo test --locked --all-targets --all-features
+          go mod download
+          go test -race -tags libsqlite3,sqlite_omit_load_extension ./...
+          go vet -tags libsqlite3,sqlite_omit_load_extension ./...
       - name: Install the pinned Blood SDK
         if: vars.BLOOD_SDK_URL != ''
         env:
           BLOOD_SDK_URL: ${{ vars.BLOOD_SDK_URL }}
           BLOOD_SDK_SHA256: ${{ vars.BLOOD_SDK_SHA256 }}
         run: bash scripts/ci-sdk.sh
-      - name: Exercise the packaged window on synthetic conversations
-        if: vars.BLOOD_SDK_URL != ''
+      - name: Exercise native media and notification bridges offline
         run: |
-          cargo fetch --manifest-path blood/core/Cargo.toml --locked --target aarch64-apple-darwin
+          bash blood/tests/media.sh
+          bash blood/tests/alerts.sh
+      - name: Check the Mac app, archive access and packaging offline
+        if: vars.BLOOD_SDK_URL != ''
+        env:
+          GOPROXY: 'off'
+          GOTOOLCHAIN: local
+        run: |
+          bash blood/scripts/build.sh check
+          bash blood/scripts/build.sh dev
           bash packaging/macos/build-app.sh
           python3 -IB blood/tests/installer.py
-          python3 -IB blood/tests/smoke.py dist/Whatsapp.app --all
+          python3 -IB blood/tests/launch.py "dist/Whatsapp Blood.app"
+          python3 -IB blood/tests/agent_compare.py blood/dist/whatsapp-dev "dist/Whatsapp Blood.app"
+          bash blood/tests/clean.sh
+      - name: Generate and compile the iPhone simulator app and tests
+        if: vars.BLOOD_SDK_URL != ''
+        working-directory: ios
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -project Whatsapp.xcodeproj -scheme Whatsapp -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build-for-testing

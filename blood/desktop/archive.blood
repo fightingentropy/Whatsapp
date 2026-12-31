@@ -1,0 +1,238 @@
+namespace whatsapp
+
+// Bind every argument, including searches and drafts. The next statement
+// releases the current row set. NONE is never a row count.
+fn query_db(stmt:str,args:Vec<str>)->u64 needs{Host}{
+    Host.execute(stmt,std.json.encode<Vec<str>>(args))
+}
+fn run_db(stmt:str,args:Vec<str>)->bool needs{Host}{query_db(stmt,args)!=NONE}
+fn batch(stmt:str)->bool needs{Host}{Host.execute(stmt,"")!=NONE}
+fn flag(value:bool)->str{if value{"1"}else{"0"}}
+fn create_archive(account:str)->bool needs{Host}{
+    if call("archive",account)==0{return false}
+    provide{std.mem.Arena}{
+        let buf:[u8]=std.slice.new<u8>(16384,0u8)
+        let facts=0u32
+        for i in 0..7u64{
+            let plan=history_boot(i.to_u32(),facts,mut buf)
+            let action=plan>>32
+            let n=plan&4294967295
+            if action==HIST_DONE{
+                // The group timer is known only after a full metadata query.
+                // Keep potentially disappearing outbox content in memory.
+                if !batch("PRAGMA temp_store=MEMORY; CREATE TEMP TABLE waiting_timers(dest TEXT,token TEXT,payload TEXT NOT NULL,PRIMARY KEY(dest,token));"){return false}
+                if !batch("CREATE TEMP TABLE waiting_reads(chat TEXT,id TEXT,level INTEGER NOT NULL,seen INTEGER NOT NULL,PRIMARY KEY(chat,id));"){return false}
+                if !reaction_schema(){return false}
+                return batch("CREATE TABLE IF NOT EXISTS private_media(chat TEXT,id TEXT,token TEXT NOT NULL,PRIMARY KEY(chat,id)); CREATE TRIGGER IF NOT EXISTS remove_media AFTER DELETE ON messages BEGIN DELETE FROM private_media WHERE chat=OLD.chat AND id=OLD.id; END; CREATE TABLE IF NOT EXISTS drafts(chat TEXT PRIMARY KEY,body TEXT NOT NULL); UPDATE messages SET status=6 WHERE status=1 AND from_me=1;")
+            }
+            if n==0||n>buf.len{return false}
+            let ddl=std.text.from_utf8_lossy(buf[0..n])
+            if action==BOOT_FACTS{
+                if query_db("SELECT (${ddl}) AS facts",[])!=1{return false}
+                facts=number("facts",0).to_u32()
+            }else if action==BOOT_ATOMIC{
+                if !batch("BEGIN IMMEDIATE")||!batch(ddl)||!batch("COMMIT"){let _=batch("ROLLBACK");return false}
+            }else if !batch(ddl){return false}
+        }
+    }
+    false
+}
+// Existing four-column archives need a zero (undated) clock for every
+// reaction. Add the column atomically, preserving rows and indexes.
+fn reaction_schema()->bool needs{Host}{
+    if !batch("CREATE TABLE IF NOT EXISTS reactions_local(chat TEXT,id TEXT,sender TEXT,glyph TEXT,sent_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(chat,id,sender)); CREATE INDEX IF NOT EXISTS reactions_local_by_sender ON reactions_local(sender);"){return false}
+    let n=query_db("SELECT 1 FROM pragma_table_info('reactions_local') WHERE name='sent_at'",[])
+    n==1||(n==0&&batch("ALTER TABLE reactions_local ADD COLUMN sent_at INTEGER NOT NULL DEFAULT 0"))
+}
+fn record_reaction(chat:str,id:str,author:str,glyph:str,at:u64,history:bool)->bool needs{Host}{
+    if id==""||author==""||at>9223372036854775807u64{return true}
+    // Keep removals as empty glyphs with a clock. A replayed snapshot must
+    // not resurrect an older reaction. Never display the empty glyphs.
+    let sql="INSERT INTO reactions_local(chat,id,sender,glyph,sent_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(chat,id,sender) DO UPDATE SET glyph=excluded.glyph,sent_at=excluded.sent_at WHERE excluded.sent_at>reactions_local.sent_at OR (excluded.sent_at=reactions_local.sent_at AND (excluded.glyph='' OR ?6='0'))"
+    run_db(sql,[chat.clone(),id.clone(),author.clone(),glyph.clone(),"${at}",flag(history)])
+}
+// A receipt is a position in this chat, not the phone's current clock.
+// Use the existing archive query, which also orders same-second arrivals.
+fn phone_read_to(chat:str,id:str)->bool needs{Host}{
+    provide{std.mem.Arena}{
+        let buf:[u8]=std.slice.new<u8>(1024,0u8)
+        let n=history_read(17,mut buf)
+        if n==0||n>buf.len{return false}
+        run_db(std.text.from_utf8_lossy(buf[0..n]),[chat.clone(),id.clone()])
+    }
+}
+fn phone_receipt(chat:str,id:str,level:u64)->bool needs{Host}{
+    if id==""||(level!=4&&level!=5){return true}
+    let count=query_db("SELECT from_me FROM messages WHERE chat=? AND id=?",[chat.clone(),id.clone()])
+    if count==NONE{return false}
+    if count==0{
+        // Offline drains can deliver receipts ahead of the message. Hold
+        // only identifiers, in memory, for up to one hour or 512 records.
+        let sql="INSERT INTO temp.waiting_reads VALUES(?1,?2,?3,unixepoch()) ON CONFLICT(chat,id) DO UPDATE SET level=max(level,excluded.level),seen=excluded.seen"
+        return run_db(sql,[chat.clone(),id.clone(),"${level}"])&&batch("DELETE FROM temp.waiting_reads WHERE seen<unixepoch()-3600 OR rowid IN (SELECT rowid FROM temp.waiting_reads ORDER BY seen DESC,rowid DESC LIMIT -1 OFFSET 512)")
+    }
+    if yes("from_me",0){return true}
+    run_db("UPDATE messages SET status=max(status,CAST(?3 AS INTEGER)) WHERE chat=?1 AND id=?2 AND from_me=0",[chat.clone(),id.clone(),"${level}"])&&phone_read_to(chat,id)
+}
+fn restore_timers(account:str)->bool needs{Host}{
+    let after=""
+    while true{
+        let n=query_db("SELECT chat,seconds||':'||updated_at AS token FROM chat_timers WHERE chat>? ORDER BY chat LIMIT 512",[after.clone()])
+        if n==NONE{return false}
+        for i in 0..n{
+            after=text("chat",i)
+            if Host.request("timer",after,account,text("token",i))==0{return false}
+        }
+        if n<512{return true}
+    }
+    false
+}
+fn save_timer(chat:str,seconds:u64,epoch:u64)->bool needs{Host}{
+    run_db("INSERT INTO chat_timers VALUES(?1,?2,?3) ON CONFLICT(chat) DO UPDATE SET seconds=excluded.seconds,updated_at=excluded.updated_at WHERE excluded.updated_at>=chat_timers.updated_at",[chat.clone(),"${seconds}","${epoch}"])
+}
+// A delayed history event may identify an existing row as restricted.
+// Redact only a matching author and keep an existing revocation intact.
+fn protect_entry(chat:str,id:str,own:bool,sender:str,kind:str)->bool needs{Host}{
+    if !run_db("UPDATE messages SET content=json_object('kind',?3,'text',''),raw=NULL,quoted=NULL WHERE chat=?1 AND id=?2 AND from_me=?4 AND (from_me=1 OR sender=?5) AND json_extract(content,'$.kind')!='revoked'",[chat.clone(),id.clone(),kind.clone(),flag(own),sender.clone()]){return false}
+    run_db("DELETE FROM private_media WHERE chat=?1 AND id=?2 AND EXISTS(SELECT 1 FROM messages WHERE chat=?1 AND id=?2 AND json_extract(content,'$.kind') IN ('ephemeral','once','view_once'))",[chat.clone(),id.clone()])
+}
+fn finish_timer(chat:str,id:str,destination:str,timed:bool)->bool needs{Host}{
+    let original=if destination==""{chat.clone()}else{destination.clone()}
+    if timed{
+        if !protect_entry(chat,id,true,"","ephemeral"){return false}
+    }else{
+        if !run_db("UPDATE messages SET content=coalesce((SELECT payload FROM temp.waiting_timers WHERE dest=?3 AND token=?2),content) WHERE chat=?1 AND id=?2 AND from_me=1 AND json_extract(content,'$.kind')='waiting_timer'",[chat.clone(),id.clone(),original.clone()]){return false}
+    }
+    run_db("DELETE FROM temp.waiting_timers WHERE dest=? AND token=?",[original.clone(),id.clone()])
+}
+fn ensure_chat(id:str,name:str)->bool needs{Host}{
+    let kind=if std.text.ends_with(id,"@g.us"){"group"}else{"direct"}
+    run_db("INSERT INTO chats(id,name,kind) VALUES(?1,coalesce(nullif(?2,''),?1),?3) ON CONFLICT(id) DO UPDATE SET name=excluded.name WHERE chats.name=chats.id AND excluded.name!=chats.id",[id.clone(),name.clone(),kind.clone()])
+}
+fn save_draft(id:str,body:str)->bool needs{Host}{
+    if id==""{return false}
+    if body==""{return run_db("DELETE FROM drafts WHERE chat=?",[id.clone()])}
+    run_db("INSERT OR REPLACE INTO drafts(chat,body) VALUES(?,?)",[id.clone(),body.clone()])
+}
+fn preference(key:str,otherwise:str)->str needs{Host}{
+    if query_db("SELECT value FROM meta WHERE key=?", [key.clone()])==1{return text("value",0)}
+    otherwise.clone()
+}
+fn set_preference(key:str,value:str)->bool needs{Host}{
+    run_db("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",[key.clone(),value.clone()])
+}
+struct Entry{
+    chat:str,id:str,body:str,sender:str="",name:str="",kind:str="text",epoch:u64=0,own:bool=false,status:u64=0,source:str="",quote:str="",author:str=""
+}
+fn insert_entry(e:Entry,unread:bool,notify:bool=false)->bool needs{Host}{
+    let group=std.text.ends_with(e.chat,"@g.us")
+    let name=if group||e.own{""}else{e.name.clone()}
+    if e.id==""||e.chat==""||!ensure_chat(e.chat,name){return false}
+    let pending=false
+    if e.own&&e.status==1{
+        let known=query_db("SELECT 1 FROM chat_timers WHERE chat=? AND seconds>0",[e.chat.clone()])
+        if known==NONE{return false}
+        // The transport can already know a timer from a new phone event
+        // or a verified alternate address before its archive event arrives.
+        pending=group||known==1||Host.request("untimed",e.chat,e.sender,e.id)==0
+        if pending&&!run_db("INSERT INTO temp.waiting_timers VALUES(?1,?2,json_object('kind',?3,'text',?4,'quote_id',?5,'quote',?6,'quote_sender',?7))",[e.chat.clone(),e.id.clone(),e.kind.clone(),e.body.clone(),e.source.clone(),e.quote.clone(),e.author.clone()]){return false}
+    }
+    let hide=pending||e.kind=="ephemeral"||e.kind=="once"||e.kind=="view_once"
+    let args:Vec<str> = [e.chat.clone(),e.id.clone(),e.sender.clone(),e.name.clone(),flag(e.own),"${e.epoch}",
+        if pending{"waiting_timer"}else{e.kind.clone()},if hide{""}else{e.body.clone()},"${e.status}",
+        if hide{""}else{e.source.clone()},if hide{""}else{e.quote.clone()},if hide{""}else{e.author.clone()}]
+    if !run_db("INSERT INTO messages(chat,id,sender,sender_name,from_me,timestamp,content,status) VALUES(?1,?2,?3,?4,?5,?6,json_object('kind',?7,'text',?8,'quote_id',?10,'quote',?11,'quote_sender',?12),?9) ON CONFLICT(chat,id) DO NOTHING",args){return false}
+    if notify&&!hide&&query_db("SELECT muted_until IS NOT NULL AS muted FROM chats WHERE id=? AND changes()=1",[e.chat.clone()])==1{
+        act("alert",e.name,e.body,number("muted",0))
+    }
+    run_db("UPDATE chats SET last_activity=max(last_activity,CAST(?2 AS INTEGER)), unread=unread+changes()*?3 WHERE id=?1",[e.chat.clone(),"${e.epoch}",flag(unread&&!e.own)])
+}
+fn entry_line(kind:str,body:str)->str{
+    if kind=="text"{return body.clone()}
+    let title=match kind{
+        "waiting_timer"=>"Sending…","revoked"=>"Message deleted","image"=>"Photo","audio"=>"Audio","video"=>"Video",
+        "document"=>"Document","sticker"=>"Sticker","ephemeral"=>"Disappearing message","once"=>"View once","view_once"=>"View once",
+        _=>"Unsupported message"
+    }
+    if body==""||kind=="revoked"{return title.clone()}
+    "${title} · ${body}"
+}
+fn initial_letter(value:str)->str{
+    let bytes:[u8]=value
+    if bytes.len==0{return "?"}
+    let i=1u64
+    while i<bytes.len&&(bytes[i]&192)==128{i+=1}
+    std.text.upper(std.text.from_utf8_lossy(bytes[0..i]))
+}
+fn refresh_rows(mut s:State) needs{Host}{
+    if query_db("SELECT count(*) AS n FROM chats WHERE archived=1",[])==1{s.archives=number("n",0)}
+    let projection="SELECT c.id,coalesce(nullif(t.full_name,''),nullif(c.name,c.id),nullif(t.push_name,''),c.id) AS title,c.pinned,c.unread,c.muted_until IS NOT NULL AS muted,d.body AS draft,strftime('%H:%M',c.last_activity,'unixepoch','localtime') AS stamp,json_extract(m.content,'$.kind') AS kind,coalesce(json_extract(m.content,'$.text'),json_extract(m.content,'$.caption'),'') AS preview,m.status,m.from_me,m.sender_name AS who FROM chats c LEFT JOIN contacts t ON t.id=c.id LEFT JOIN drafts d ON d.chat=c.id LEFT JOIN messages m ON m.rowid=(SELECT rowid FROM messages WHERE chat=c.id ORDER BY timestamp DESC,rowid DESC LIMIT 1)"
+    let cond="WHERE c.archived=?1 AND (?2='' OR (?2='unread' AND c.unread>0) OR (?2='groups' AND c.id LIKE '%@g.us')) AND (?3='' OR instr(lower(title),lower(?3)) OR instr(c.id,?3) OR instr(lower(preview),lower(?3)) OR (c.id=?5 AND (lower(?3)='me' OR instr(lower(?6),lower(?3))))) ORDER BY c.pinned DESC,c.last_activity DESC,c.id LIMIT 101 OFFSET ?4"
+    let n=query_db("${projection} ${cond}",[flag(s.archived),s.filter.clone(),s.query.clone(),"${s.offset}",s.account.clone(),s.name.clone()])
+    if n==NONE{s.status="Couldn’t load chats";return}
+    if n==0&&s.offset!=0{s.offset=0;refresh_rows(mut s);return}
+    s.more=if n>PAGE_SIZE{1u64}else{0u64}
+    s.previous=s.offset>0
+    let next:Vec<Row> = []
+    for i in 0..std.num.min(PAGE_SIZE,n){
+        let id=text("id",i)
+        let name=text("title",i)
+        let draft=text("draft",i)
+        let kind=text("kind",i)
+        let body=if kind==""{""}else{entry_line(kind,text("preview",i))}
+        if yes("from_me",i)&&number("status",i)!=6{
+            let mark=if number("status",i)>=3{"✓✓"}else if number("status",i)==1{"…"}else{"✓"}
+            body="${mark} ${body}"
+        }else if std.text.ends_with(id,"@g.us")&&text("who",i)!=""&&text("who",i)!=name{
+            let who=text("who",i)
+            body="${who}: ${body}"
+        }
+        let summary=if draft!=""{"Draft: ${ui.field_single_line(draft)}"}else if number("status",i)==6{"Failed · ${body}"}else{body.clone()}
+        next.push(Row{id:id.clone(),name:name.clone(),line:move summary,initial:initial_letter(name),kind:"chat",message:"",stamp:text("stamp",i),portrait:"",image:portrait_cached(s,id),
+            pinned:yes("pinned",i),unread:number("unread",i),draft:draft!="",muted:yes("muted",i),typing:false,hue:id.len+name.len})
+    }
+    extra_results(s,mut next)
+    s.rows=move next
+    s.page.empty=s.rows.is_empty()
+    if s.cursor>=s.rows.len(){s.cursor=0}
+}
+fn reload_log(mut s:State,follow:bool) needs{Host}{
+    s.thread.loaded=false
+    if s.id==""{return}
+    let n=query_db("SELECT id,sender,sender_name,from_me,edited,status,timestamp,json_extract(coalesce(w.payload,content),'$.quote') AS quote,json_extract(coalesce(w.payload,content),'$.quote_id') AS source,json_extract(coalesce(w.payload,content),'$.quote_sender') AS author,(SELECT glyph FROM reactions_local WHERE chat=m.chat AND id=m.id AND sender=?3) AS mine,EXISTS(SELECT 1 FROM private_media p WHERE p.chat=m.chat AND p.id=m.id) AS file,strftime('%H:%M',timestamp,'unixepoch','localtime') AS stamp,json_extract(coalesce(w.payload,content),'$.kind') AS kind,coalesce(json_extract(coalesce(w.payload,content),'$.text'),json_extract(coalesce(w.payload,content),'$.caption'),'') AS body,(SELECT group_concat(glyph,' ') FROM reactions_local WHERE chat=m.chat AND id=m.id AND glyph!='') AS glyph FROM messages m LEFT JOIN temp.waiting_timers w ON w.dest=m.chat AND w.token=m.id AND m.from_me=1 AND json_extract(content,'$.kind')='waiting_timer' WHERE chat=?1 ORDER BY timestamp DESC,m.rowid DESC LIMIT 81 OFFSET ?2",[s.id.clone(),"${s.thread.offset}",s.account.clone()])
+    if n==NONE{s.thread.rows=[];s.thread.earlier=false;s.show_bubble=NONE;s.status="Couldn’t load messages";return}
+    let log:Vec<Bubble> = []
+    s.thread.earlier=n>80
+    let i=std.num.min(n,80u64)
+    while i>0{
+        i-=1
+        let kind=text("kind",i)
+        log.push(Bubble{id:text("id",i),sender:text("sender",i),name:text("sender_name",i),
+            kind:kind.clone(),epoch:number("timestamp",i),quote:text("quote",i),source:text("source",i),author:text("author",i),mine:text("mine",i),
+            body:entry_line(kind,text("body",i)),stamp:text("stamp",i),own:yes("from_me",i),edited:yes("edited",i),
+            status:number("status",i),file:yes("file",i),glyph:text("glyph",i)})
+    }
+    s.log_rows=log.len()
+    s.thread.rows=move log
+    s.thread.loaded=true
+    if follow&&!s.thread.rows.is_empty(){s.show_bubble=s.thread.rows.len()-1}
+}
+fn lookup_hits(mut s:State) needs{Host}{
+    let p=s.page.find
+    let n=query_db("SELECT id,coalesce(nullif(sender_name,''),nullif((SELECT full_name FROM contacts WHERE id=messages.sender),''),nullif((SELECT name FROM chats WHERE id=messages.sender),''),sender) AS sender_name,from_me,coalesce(json_extract(content,'$.text'),json_extract(content,'$.caption'),'') AS body,strftime('%d/%m %H:%M',timestamp,'unixepoch','localtime') AS stamp FROM messages WHERE chat=?1 AND (?2='' OR instr(lower(body),lower(?2))) AND (?3='0' OR strftime('%Y%m%d',timestamp,'unixepoch','localtime')=?3) ORDER BY timestamp DESC,rowid DESC LIMIT 201",[s.id.clone(),p.query.clone(),"${p.date}"])
+    let hits:Vec<Hit> = []
+    if n!=NONE{
+        for i in 0..std.num.min(n,200u64){
+            hits.push(Hit{id:text("id",i),author:if yes("from_me",i){"You"}else{text("sender_name",i)},body:text("body",i),stamp:text("stamp",i)})
+        }
+    }
+    s.page.find.hits=move hits
+    s.page.find.selected=0
+    s.page.find.truncated=n>200&&n!=NONE
+}
+fn jump_message(mut s:State,id:str) needs{Host}{
+    if query_db("SELECT count(*) AS n FROM messages m JOIN messages a ON a.chat=m.chat WHERE a.id=?1 AND a.chat=?2 AND (m.timestamp,m.rowid)>(a.timestamp,a.rowid)",[id.clone(),s.id.clone()])!=1{return}
+    s.thread.offset=(number("n",0)/80)*80
+    reload_log(mut s,false)
+    for i in 0..s.thread.rows.len(){if s.thread.rows[i].id==id{s.show_bubble=i;s.thread.highlight=id.clone()}}
+}

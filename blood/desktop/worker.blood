@@ -1,0 +1,335 @@
+namespace whatsapp
+
+fn alert_settings(mut s:State,ask:bool) needs{Host}{
+    let bits=if s.thread.alerts{1u64}else{0u64}
+    if s.thread.previews{bits+=2}
+    if ask{bits+=4}
+    act("alerts","","",bits)
+}
+fn desktop_preferences(mut s:State) needs{Host,ui.WindowHost}{
+    let theme=preference("theme","dark")
+    s.dark=theme=="dark"||(theme=="system"&&call("dark")!=0)
+    let _=ui.WindowHost.set_theme(s.host,if s.dark{0u64}else{1u64})
+    s.thread.enter=preference("enter","on")=="on"
+    s.thread.typing=preference("typing","off")=="on"
+    s.thread.receipts=preference("receipts","off")=="on"
+    s.thread.alerts=preference("alerts","off")=="on"
+    s.thread.previews=preference("previews","off")=="on"
+    alert_settings(mut s,false)
+    s.page.hints=preference("tips","on")=="on"
+    let zoom=100u64
+    if launch_number(preference("zoom","100")) is .Some(z){zoom=std.num.min(170u64,std.num.max(80u64,z))}
+    let p=Preferences{theme:move theme,zoom:zoom,query:s.prefs.query.clone()}
+    p.rows.push(Preference{id:"theme",section:"Appearance",title:"Theme",note:"",enabled:false})
+    p.rows.push(Preference{id:"zoom",section:"Appearance",title:"Zoom",note:"Conversation text size",enabled:false})
+    p.rows.push(Preference{id:"enter",section:"Chats",title:"Enter sends",note:"You can always use ⌘Enter.",enabled:s.thread.enter})
+    p.rows.push(Preference{id:"receipts",section:"Chats",title:"Send read receipts",note:"Mark incoming messages read when opening a chat.",enabled:s.thread.receipts})
+    p.rows.push(Preference{id:"typing",section:"Chats",title:"Show when you are typing",note:"",enabled:s.thread.typing})
+    p.rows.push(Preference{id:"alerts",section:"Notifications",title:"Desktop notifications",note:"Only while the app is running in the background.",enabled:s.thread.alerts})
+    p.rows.push(Preference{id:"previews",section:"Notifications",title:"Show message previews",note:"Include names and text in notifications.",enabled:s.thread.previews})
+    p.rows.push(Preference{id:"tips",section:"Chats",title:"Show shortcut hints",note:"",enabled:s.page.hints})
+    p.rows.push(Preference{id:"Account",section:"Account",title:s.name.clone(),note:"Linked device",enabled:false})
+    p.rows.push(Preference{id:"Files",section:"Files",title:"Archive",note:"Open the local archive folder.",enabled:false})
+    p.rows.push(Preference{id:"about",section:"About",title:"Whatsapp",note:"Blood for macOS",enabled:false})
+    s.prefs=move p
+}
+fn account_ready(mut s:State,id:str,name:str) needs{Host,ui.WindowHost}{
+    if id==""||(s.account!=""&&s.account!=id){
+        act("clearAccount")
+        reset_connection(mut s,"Account changed. Connect again to load its archive.")
+        return
+    }
+    if !s.linked{
+        if !create_archive(id){reset_connection(mut s,"Couldn’t open the message archive. Try again.");return}
+        if !s.thread.demo&&!restore_timers(id){reset_connection(mut s,"Couldn’t restore disappearing message settings. Try again.");return}
+        s.account=id.clone()
+        s.name=name.clone()
+        s.linked=true
+        s.page.mode=2
+        let _=set_preference("me_pn",id)
+        let _=set_preference("me_name",name)
+        desktop_preferences(mut s)
+    }
+    s.connected=true
+    s.status=if s.thread.demo{"Offline demo"}else{"Connected"}
+    refresh_rows(mut s)
+}
+fn apply_event(mut s:State,kind:str)->bool needs{Host}{
+    let id=text("id")
+    let chat=text("chat")
+    if chat==""{return true}
+    let peer=text("sender")
+    let name=text("name")
+    let body=text("body")
+    let t=text("type")
+    if kind=="identity"{
+        let phone=text("phone")
+        if !acceptable_mapping(chat,phone){return true}
+        return remap_chat(mut s,chat,phone)
+    }
+    if kind=="older"||kind=="older_requested"{
+        if chat==s.id&&kind=="older"{s.thread.older_until=0;s.status=if number("count")==0{"No more history available"}else{"Earlier messages received"}}
+        return true
+    }
+    if kind=="op_failed"{
+        if t=="older"&&chat==s.id{s.thread.older_until=0}
+        if chat==s.id&&s.thread.modal=="info"{s.details.waiting=false;s.details.about="Couldn’t load or change details."}
+        s.status="Couldn’t complete the change."
+        return true
+    }
+    if kind=="info"{
+        if chat==s.id&&s.thread.modal=="info"{s.details.waiting=false;s.details.about=body.clone();s.details.members=text("members");s.details.count=number("count")}
+        return true
+    }
+    if kind=="group_name"{
+        if chat==s.id{s.page.title=name.clone();s.page.initial=initial_letter(name)}
+        return run_db("UPDATE chats SET name=? WHERE id=?",[name.clone(),chat.clone()])
+    }
+    if kind=="timer"{return save_timer(chat,number("seconds"),number("epoch"))}
+    if kind=="mute"{return run_db("UPDATE chats SET muted_until=CASE WHEN ?='1' THEN 2147483647 ELSE NULL END WHERE id=?",[flag(yes("muted")),chat.clone()])}
+    if kind=="played_ok"{return run_db("UPDATE messages SET status=5 WHERE chat=? AND id=? AND from_me=0",[chat.clone(),id.clone()])}
+    if kind=="read_ok"{return run_db("UPDATE messages SET status=max(status,4) WHERE chat=? AND id=? AND from_me=0",[chat.clone(),id.clone()])}
+    if kind=="phone_read"{return phone_receipt(chat,id,if t=="played"{5u64}else{4u64})}
+    if kind=="message"{
+        let own=yes("own")
+        let history=yes("history")
+        let status=if own{2u64}else{0u64}
+        if own&&history&&number("status")>=2&&number("status")<=6{status=number("status")}
+        if !own{
+            let early=query_db("SELECT level FROM temp.waiting_reads WHERE chat=? AND id=? AND seen>=unixepoch()-3600",[chat.clone(),id.clone()])
+            if early==NONE{return false}
+            if early==1{status=number("level",0)}
+        }
+        let e=Entry{chat:chat.clone(),id:id.clone(),body:body.clone(),sender:peer.clone(),name:name.clone(),
+            source:text("quote_id"),quote:text("quote"),author:text("quote_sender"),
+            kind:if t==""{"text"}else{t.clone()},epoch:number("epoch"),own:own,status:status}
+        let incoming=!history&&!own&&status==0
+        if !insert_entry(e,incoming&&(s.id!=chat||s.settings||!s.thread.read_focus||call("front")==0),s.thread.alerts&&incoming){return false}
+        if !own&&status>=4{
+            if !phone_receipt(chat,id,status)||!run_db("DELETE FROM temp.waiting_reads WHERE chat=? AND id=?",[chat.clone(),id.clone()]){return false}
+        }
+        if own&&!history&&!phone_read_to(chat,id){return false}
+        if own&&history&&status>2&&status<6{
+            if !run_db("UPDATE messages SET status=CAST(?3 AS INTEGER) WHERE chat=?1 AND id=?2 AND from_me=1 AND (status<CAST(?3 AS INTEGER) OR status=6)",[chat.clone(),id.clone(),"${status}"]){return false}
+        }
+        if t=="ephemeral"||t=="once"||t=="view_once"{return protect_entry(chat,id,own,peer,t)}
+        let descriptor=text("media")
+        if descriptor==""{return true}
+        return run_db("INSERT OR IGNORE INTO private_media SELECT chat,id,?3 FROM messages WHERE chat=?1 AND id=?2 AND json_extract(content,'$.kind') IN ('image','audio','video','document','sticker')",[chat.clone(),id.clone(),descriptor.clone()])
+    }
+    if kind=="chat"{
+        return ensure_chat(chat,name)&&run_db("UPDATE chats SET archived=?2,pinned=?3,unread=max(unread,CAST(?4 AS INTEGER)) WHERE id=?1",[chat.clone(),flag(yes("archived")),flag(yes("pinned")),std.json.encode<u64>(number("unread"))])
+    }
+    if kind=="edit"||kind=="delete"{
+        if kind=="delete"{
+            if !insert_entry(Entry{chat:chat.clone(),id:id.clone(),body:"",sender:peer.clone(),kind:"revoked",own:yes("own")},false){return false}
+        }
+        let action=if kind=="delete"{"revoked"}else{"text"}
+        if !run_db("UPDATE messages SET content=CASE WHEN ?3='revoked' THEN json_object('kind','revoked','text','') ELSE json_set(content,'$.text',?4) END,edited=1 WHERE chat=?1 AND id=?2 AND json_extract(content,'$.kind')!='revoked' AND (?3='revoked' OR json_extract(content,'$.kind')='text') AND (sender=?5 OR (from_me=1 AND ?6='1'))",[chat.clone(),id.clone(),action.clone(),body.clone(),peer.clone(),flag(yes("own"))]){return false}
+        return run_db("DELETE FROM private_media WHERE chat=?1 AND id=?2 AND EXISTS(SELECT 1 FROM messages WHERE chat=?1 AND id=?2 AND edited=1)",[chat.clone(),id.clone()])
+    }
+    if kind=="reaction"{return record_reaction(chat,id,peer,body,number("reaction_ms"),yes("history"))}
+    if kind=="contact"{return run_db("INSERT INTO contacts(id,full_name) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET full_name=?2",[chat.clone(),name.clone()])}
+    if kind=="push"{return run_db("INSERT INTO contacts(id,push_name) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET push_name=?2",[chat.clone(),name.clone()])}
+    if kind=="pin"{return run_db("UPDATE chats SET pinned=? WHERE id=?",[flag(yes("pinned")),chat.clone()])}
+    if kind=="archive"{return run_db("UPDATE chats SET archived=? WHERE id=?",[flag(yes("archived")),chat.clone()])}
+    if media_event(mut s,kind,id){return true}
+    if kind=="sent"||kind=="failed"{
+        if !finish_timer(chat,id,text("destination"),yes("timed")){return false}
+    }
+    if kind=="sent"&&!yes("timed")&&text("media")!=""{
+        if !run_db("INSERT OR IGNORE INTO private_media SELECT chat,id,?3 FROM messages WHERE chat=?1 AND id=?2 AND json_extract(content,'$.kind') IN ('image','video','audio','document','sticker')",[chat.clone(),id.clone(),text("media")]){return false}
+    }
+    if kind=="downloaded"{s.status="File saved";return true}
+    if kind=="download_failed"{s.status="Couldn’t save file. Choose a new filename.";return true}
+    if kind=="failed"{return run_db("UPDATE messages SET status=6 WHERE chat=? AND id=? AND status=1",[chat.clone(),id.clone()])}
+    if kind=="sent"||kind=="receipt"{
+        if kind=="receipt"&&(std.text.ends_with(chat,"@g.us")||(t!=""&&t!="read"&&t!="played")){return true}
+        let level=if kind=="sent"{"2"}else if t=="read"{"4"}else if t=="played"{"5"}else{"3"}
+        return run_db("UPDATE messages SET status=max(CASE WHEN status=6 THEN 1 ELSE status END,CAST(?3 AS INTEGER)) WHERE chat=?1 AND id=?2 AND from_me=1",[chat.clone(),id.clone(),level.clone()])
+    }
+    if kind=="typing"&&chat==s.id{
+        s.thread.expires=if yes("typing"){call("clock")+7000}else{1u64}
+    }
+    true
+}
+fn release_qr(mut s:State) needs{ui.WindowHost}{
+    if !s.thread.qr.is_none(){
+        let _=ui.WindowHost.release_image(s.host,s.thread.qr.raw.to_u64())
+        s.thread.qr=ui.ImageId.none()
+    }
+}
+fn reset_connection(mut s:State,reason:str) needs{Host,ui.WindowHost}{
+    release_qr(mut s)
+    portrait_clear(mut s)
+    media_clear(mut s)
+    act("disconnect")
+    // Never carry inbox rows, search, a draft or queued file state to a new device.
+    let fresh=State{host:s.host,viewport:s.viewport,dark:s.dark,shot:s.shot.clone(),scene:s.scene.clone(),
+        thread:Timeline{demo:s.thread.demo},status:reason.clone()}
+    s=move fresh
+}
+fn drain(mut s:State) needs{Host,ui.WindowHost}{
+    s.viewport=call("viewport").to_f32()
+    fit_sidebar(mut s)
+    let now=call("clock")
+    let dirty=false
+    let active=false
+    let arriving=false
+    let previous=s.id.clone()
+    let target=s.compose.chat.clone()
+    let sender=s.compose.sender.clone()
+    for i in 0..72u64{
+        if call("event")==0{break}
+        let kind=text("kind")
+        if dirty&&(kind=="qr"||kind=="connected"||kind=="disconnected"||kind=="loggedout"||kind=="expired"||kind=="error"||kind=="storage"){
+            if !batch("COMMIT"){retry_events(mut s,previous,target,sender);return}
+            dirty=false
+            refresh_rows(mut s)
+            if active{reload_log(mut s,false)}
+        }
+        if kind=="qr"{
+            release_qr(mut s)
+            provide{std.mem.Arena}{
+                let pixels:[u8]=std.slice.new<u8>(320*320*4,0u8)
+                if Host.qr(mut pixels)!=0{
+                    s.thread.qr=ui.ImageId{raw:ui.WindowHost.image(s.host,0,pixels,320,320).to_u32()}
+                    if !s.thread.pairing{s.status="Scan with WhatsApp on your phone under Linked Devices"}
+                }
+            }
+            if s.thread.qr.is_none(){reset_connection(mut s,"Couldn’t display the code. Try again.");return}
+        }else if kind=="phone"{
+            s.thread.pair_code=text("code");s.thread.pair_wait=false;s.thread.phone=""
+        }else if kind=="phone_failed"{
+            s.thread.pair_wait=false;s.status="Couldn’t get a code. Check the number and try again."
+        }else if kind=="connected"{
+            s.thread.pair_code="";s.thread.phone="";s.thread.pair_wait=false;s.thread.pairing=false
+            release_qr(mut s)
+            account_ready(mut s,text("chat"),text("name"))
+            if !s.linked{return}
+        }else if kind=="disconnected"{s.connected=false;s.status="Reconnecting…"}
+        else if kind=="loggedout"||kind=="expired"||kind=="error"||kind=="storage"{
+            if kind=="loggedout"{act("clearAccount")}
+            let reason=match kind{
+                "expired"=>"Code expired. Connect again for a new code."
+                "loggedout"=>"This Mac was signed out. Connect again to link it."
+                "storage"=>"Can’t open the device store. Check its permissions and try again."
+                _=>"Can’t connect. Check your network and try again."
+            }
+            reset_connection(mut s,reason)
+            return
+        }else if s.linked{
+            if !dirty&&!batch("BEGIN IMMEDIATE"){act("retryEvents");s.status="Archive busy";return}
+            dirty=true
+            if !apply_event(mut s,kind){retry_events(mut s,previous,target,sender);return}
+            if text("chat")==s.id||kind=="identity"{
+                active=true
+                if kind=="message"&&!yes("history"){arriving=true}
+            }
+        }
+        if !dirty{act("acceptEvents");previous=s.id.clone();target=s.compose.chat.clone();sender=s.compose.sender.clone()}
+    }
+    if dirty{
+        if !batch("COMMIT"){retry_events(mut s,previous,target,sender);return}
+        act("acceptEvents")
+        refresh_rows(mut s)
+        if active{reload_log(mut s,arriving&&s.thread.offset==0&&s.follow_log)}
+    }
+    update_read_focus(mut s,arriving)
+    if s.thread.older_until>0&&now>s.thread.older_until{s.thread.older_until=0;s.status="Phone didn’t respond. Try again."}
+    if s.thread.expires>0{
+        s.page.active=now<s.thread.expires
+        s.page.subtitle=if s.page.active{"typing…"}else{""}
+        if !s.page.active{s.thread.expires=0}
+    }
+    if s.thread.last_key!=0&&now>s.thread.last_key+3500{
+        let _=Host.request("paused",s.id,"","")
+        s.thread.last_key=0
+    }
+}
+
+fn retry_events(mut s:State,previous:str,target:str,sender:str) needs{Host}{
+    let _=batch("ROLLBACK")
+    act("retryEvents")
+    s.compose.chat=target.clone()
+    s.compose.sender=sender.clone()
+    if s.id!=previous{
+        s.id=previous.clone()
+        if s.page.find.id!=""{s.page.find.id=previous.clone()}
+    }
+    s.status="Couldn’t save updates. Retrying…"
+}
+
+// Run only inside the offline in-memory demo, including identity changes
+// between submission and acknowledgment. No transport calls are involved.
+fn timer_fixture()->bool needs{Host}{
+    let chat="101@s.whatsapp.net"
+    let group="222@g.us"
+    if !save_timer(chat,86400,30)||!save_timer(chat,0,20){return false}
+    if query_db("SELECT 1 FROM chat_timers WHERE chat=? AND seconds=86400",[chat.clone()])!=1{return false}
+    let e=Entry{chat:chat.clone(),id:"private",own:true,body:"sensitive text",source:"source",quote:"sensitive quote",status:1}
+    if !insert_entry(e,false)||query_db("SELECT 1 FROM messages WHERE id='private' AND content LIKE '%sensitive%'",[])!=0{return false}
+    let s=State{id:chat.clone()}
+    reload_log(mut s,false)
+    if s.thread.rows.len()!=1||s.thread.rows[0].body!="sensitive text"{return false}
+    if !batch("INSERT INTO private_media VALUES('101@s.whatsapp.net','private','opaque');"){return false}
+    if !finish_timer(chat,"private","",true){return false}
+    if query_db("SELECT 1 FROM messages WHERE id='private' AND json_extract(content,'$.kind')='ephemeral' AND content NOT LIKE '%sensitive%'",[])!=1
+      ||query_db("SELECT 1 FROM private_media WHERE id='private'",[])!=0
+      ||query_db("SELECT 1 FROM temp.waiting_timers WHERE token='private'",[])!=0{return false}
+    if !insert_entry(Entry{chat:group.clone(),id:"duplicate",sender:chat.clone(),body:"old caption",kind:"image"},false){return false}
+    if !batch("INSERT INTO private_media VALUES('222@g.us','duplicate','old-token');"){return false}
+    if !protect_entry(group,"duplicate",false,"333@s.whatsapp.net","once")
+      ||query_db("SELECT 1 FROM private_media WHERE id='duplicate'",[])!=1{return false}
+    if !protect_entry(group,"duplicate",false,chat,"ephemeral")
+      ||query_db("SELECT 1 FROM private_media WHERE id='duplicate'",[])!=0
+      ||query_db("SELECT 1 FROM messages WHERE id='duplicate' AND content LIKE '%old caption%'",[])!=0{return false}
+    if !save_timer(chat,0,40)||!save_timer(chat,86400,33){return false}
+    if query_db("SELECT 1 FROM chat_timers WHERE chat=? AND seconds=0",[chat.clone()])!=1{return false}
+    if !insert_entry(Entry{chat:group.clone(),id:"ordinary",own:true,status:1,body:"group text",quote:"quoted"},false){return false}
+    if query_db("SELECT 1 FROM messages WHERE id='ordinary' AND content LIKE '%group text%'",[])!=0{return false}
+    if !finish_timer(group,"ordinary","",false)||query_db("SELECT 1 FROM messages WHERE id='ordinary' AND json_extract(content,'$.text')='group text' AND json_extract(content,'$.quote')='quoted'",[])!=1{return false}
+    let lid="301@lid"
+    let phone="401@s.whatsapp.net"
+    if !save_timer(lid,86400,30)||!insert_entry(Entry{chat:lid.clone(),id:"moved",own:true,status:1,body:"moved message"},false){return false}
+    if !remap_chat(mut s,lid,phone)||!finish_timer(phone,"moved",lid,true){return false}
+    query_db("SELECT 1 FROM messages WHERE chat=? AND id='moved' AND json_extract(content,'$.kind')='ephemeral'",[phone.clone()])==1
+      &&query_db("SELECT 1 FROM temp.waiting_timers",[])==0
+}
+fn exercise_timers()->bool needs{Host}{
+    if !yes("launch.fixture")||!batch("SAVEPOINT timer_fixture"){return false}
+    let ok=timer_fixture()
+    batch("ROLLBACK TO timer_fixture; RELEASE timer_fixture")&&ok
+}
+
+// In-memory standalone upgrade and linked-device receipt tests.
+fn sync_fixture()->bool needs{Host}{
+    if !batch("ALTER TABLE reactions_local RENAME TO prior_fixture; CREATE TABLE reactions_local(chat TEXT,id TEXT,sender TEXT,glyph TEXT,PRIMARY KEY(chat,id,sender)); INSERT INTO reactions_local VALUES('old','m','peer','👍')"){return false}
+    if !reaction_schema()||!reaction_schema()||query_db("SELECT 1 FROM reactions_local WHERE chat='old' AND glyph='👍' AND sent_at=0",[])!=1{return false}
+    let lid="599@lid"
+    let chat="699@s.whatsapp.net"
+    if !record_reaction(lid,"first",lid,"👍",101,true)
+      ||!record_reaction(chat,"first",chat,"",102,false)
+      ||!record_reaction(chat,"first",chat,"❤️",100,true)
+      ||!record_reaction(chat,"first",chat,"❤️",102,true){return false}
+    if !phone_receipt(lid,"missing",5)||!phone_receipt(lid,"missing",4){return false}
+    let s=State{}
+    if !remap_chat(mut s,lid,chat){return false}
+    if query_db("SELECT 1 FROM temp.waiting_reads WHERE chat=?1 AND id='missing' AND level=5",[chat.clone()])!=1
+      ||query_db("SELECT 1 FROM reactions_local WHERE chat=?1 AND sender=?1 AND id='first' AND glyph='' AND sent_at=102",[chat.clone()])!=1{return false}
+    if !insert_entry(Entry{chat:chat.clone(),id:"first",body:"A",epoch:10},true)
+      ||!insert_entry(Entry{chat:chat.clone(),id:"second",body:"B",epoch:10},true)
+      ||!insert_entry(Entry{chat:chat.clone(),id:"last",body:"C",epoch:11},true)
+      ||!insert_entry(Entry{chat:chat.clone(),id:"own",body:"D",epoch:12,own:true,status:2},false){return false}
+    if !phone_receipt(chat,"first",5)||!phone_receipt(chat,"first",4)||!phone_receipt(chat,"own",4){return false}
+    if query_db("SELECT 1 FROM chats WHERE id=? AND read_through=10 AND unread=2",[chat.clone()])!=1
+      ||query_db("SELECT 1 FROM messages WHERE chat=? AND id='first' AND status=5",[chat.clone()])!=1
+      ||query_db("SELECT 1 FROM messages WHERE chat=? AND id='own' AND status=2",[chat.clone()])!=1{return false}
+    if !record_reaction(chat,"first",chat,"🔥",103,true)||!record_reaction(chat,"first",chat,"",102,false){return false}
+    query_db("SELECT 1 FROM reactions_local WHERE chat=? AND id='first' AND sent_at=103 AND glyph='🔥'",[chat.clone()])==1
+}
+fn exercise_sync()->bool needs{Host}{
+    if !yes("launch.fixture")||!batch("SAVEPOINT sync_fixture"){return false}
+    let ok=sync_fixture()
+    batch("ROLLBACK TO sync_fixture; RELEASE sync_fixture")&&ok
+}

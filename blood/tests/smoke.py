@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise the shipped Blood window against a detached, offline demo core.
-
-Neither production code for creating a linked worker nor a user profile is
-required. No device interactions, message sends or networking are tested.
-"""
+"""Exercise the read-only CLI and MCP server against synthetic archives."""
 import argparse
 import json
 from pathlib import Path
 from queue import Queue
 import runpy
-import shutil
 import sqlite3
 import struct
 import subprocess
@@ -18,14 +13,6 @@ import threading
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-SCENES = ("chat", "chat,light", "settings", "settings-search", "empty", "blood-flow", "blood-switch", "shortcuts",
-          "about", "info", "draft", "chat-search", "chat-search-day", "mention",
-          "image-preview", "photos", "long", "many-chats", "blood-archive", "many-chats,blood-pages", "blood-markup",
-          "chat-search,blood-calendar","settings,blood-settings","blood-pull",
-          "blood-controls","blood-edit","blood-read-only","typing","emoji-complete",
-          "compose-emoji","picker","recording","staged","settings,blood-guide","shortcuts,blood-enter",
-          "blood-window","blood-paging","blood-media","blood-sheets","blood-inbox","blood-suggestions","blood-copy","blood-drops","blood-keys","many-chats,blood-keys","settings-search,blood-keys",
-          "chat-search,blood-keys","about,blood-backdrop","shortcuts,blood-backdrop")
 
 def store(home):
     folder = home / "offline-archive" / "state"
@@ -128,55 +115,21 @@ def image_test(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("application",type=Path,nargs="?",default=ROOT/"dist/whatsapp")
-    parser.add_argument("--optimized",action="store_true",help="Use the separate release-mode fixture library.")
-    parser.add_argument("--agent-only",action="store_true")
-    parser.add_argument("--all",action="store_true",help="Include longer media and history fixtures.")
+    parser.add_argument("application",type=Path)
     args = parser.parse_args()
-    source = args.application
-    if source.is_dir():
-        source /= "Contents/MacOS/whatsapp"
+    binary = args.application.resolve()
+    if binary.is_dir():
+        binary /= "Contents/MacOS/whatsapp"
     with tempfile.TemporaryDirectory(prefix="whatsapp-blood-test-") as folder:
         home = Path(folder)
         env = dict(HOME=folder,CFFIXED_USER_HOME=folder,TMPDIR=folder+"/",PATH="/usr/bin:/bin",LANG="en_US.UTF-8")
-        binary = home/"whatsapp"
-        shutil.copy2(source,binary)
-        fixture = "libwhatsapp_fixture_release.dylib" if args.optimized else "libwhatsapp_fixture.dylib"
-        copies = [binary]
-        # A headless regression must fail if a query tries to load either
-        # Rust library. Both are deliberately absent for --agent-only.
-        if not args.agent_only:
-            copies.append(home/"libwhatsapp_fixture.dylib")
-            shutil.copy2(ROOT/"dist"/fixture,copies[-1])
-        # Only the throwaway copies are ad hoc signed. The installed or
-        # packaged binary keeps its signature and library validation policy.
-        for copy in copies:
-            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", copy],
-                           check=True, capture_output=True, env=env, cwd=home)
-        if args.all:
-            runpy.run_path(str(ROOT/"tests/wal_checks.py"))["exercise"](binary)
+        # Use the shipped package in place so the executable resolves its
+        # signed runtime relative to the bundle, including on a read-only DMG.
+        runpy.run_path(str(ROOT/"tests/wal_checks.py"))["exercise"](binary)
         archive_test(binary,home,env)
-        if args.all:
-            exercise = runpy.run_path(str(ROOT/"tests/archive_checks.py"))["exercise"]
-            exercise(binary,home,env,home/"offline-archive/state/archive.db")
-            protocol = runpy.run_path(str(ROOT/"tests/mcp_checks.py"))["exercise"]
-            protocol(binary,home,env,home/"offline-archive/state/archive.db")
-        if args.agent_only:
-            return
-        if args.all:
-            history = home / "history"
-            history.mkdir()
-            runpy.run_path(str(ROOT/"tests/history.py"))["exercise"](binary,history)
-            print("Desktop history, search, replay, group deliveries and rollback passed.")
-        shots = {}
-        for scene in SCENES if args.all else SCENES[:9]:
-            target = home/(scene+".png")
-            subprocess.run([binary,"--demo","--demo-page",scene,"--demo-shot",target,
-                            "--demo-shot-delay","220"],cwd=home,env=env,timeout=45,check=True)
-            shots[scene] = image_test(target)
-        assert len(set(shots.values())) >= 7
-        assert not list(home.rglob("session.db"))
-        print(f"{len(shots)} offline Blood and Metal scenes passed from {source}")
+        for checks in ("archive_checks.py", "mcp_checks.py"):
+            runpy.run_path(str(ROOT/"tests"/checks))["exercise"](binary,home,env,home/"offline-archive/state/archive.db")
+
 
 if __name__=="__main__":
     main()

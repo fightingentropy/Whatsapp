@@ -1,0 +1,166 @@
+namespace whatsapp
+
+// Keep every page of 80 messages within the scene budget, even if all
+// alternate delimiters. Larger inputs use one native wrapping text box.
+// Preserve the original UTF-8 separately for copy, reply and search.
+const BODY_RUNS:u64=24
+const BODY_LINES:u64=12
+@derive(Copy)
+struct BodyRun{start:u64=0,stop:u64=0,line:u64=0,flags:u32=0}
+
+fn body_candidate(b:[u8])->bool{
+    if b.len<3||b.len>2048{return false}
+    for i in 0..b.len{
+        let x=b[i]
+        if x==42||x==95||x==96||x==126||x==62||x==58||x==226{return true}
+        if x==46&&i+2<b.len{return true}
+        if x==45&&i+1<b.len&&b[i+1]==32{return true}
+    }
+    false
+}
+
+fn body_font(size:f32,flags:u32)->ui.Font{
+    // The built-in Mac faces include medium but no italic variant.
+    if (flags&MONO)!=0{return ui.Font.sized(size*0.93,ui.FACE_MONO)}
+    if (flags&STRONG)!=0{return ui.Font.sized(size,ui.FACE_BOLD)}
+    if (flags&EMPHASIS)!=0{return ui.Font.sized(size,ui.FACE_MEDIUM)}
+    ui.Font.sized(size,ui.FACE_REGULAR)
+}
+
+// Break only at whitespace between words. A single wide word or URL
+// takes its own row, so the native text shaper can wrap intact graphemes.
+fn body_fit(mut v:ui.View<Msg>,bytes:[u8],chars:[u32],pos:[u64],start:u64,end:u64,face:ui.Font,space:f32)->u64{
+    if space<=0.0{return start}
+    let lo=start
+    let hi=end
+    while lo+1<hi{
+        let mid=lo+(hi-lo)/2
+        if v.measure_bytes(bytes[pos[start]..pos[mid]],face)<=space{lo=mid}else{hi=mid}
+    }
+    while lo>start&&!white(chars[lo-1]){lo-=1}
+    lo
+}
+
+fn body_runs(mut v:ui.View<Msg>,body:str,size:f32,width:f32,mut runs:[BodyRun])->u64{
+    let bytes:[u8]=body
+    provide{std.mem.Arena}{
+        let chars:[u32]=std.slice.new<u32>(body.len,0u32)
+        let pos:[u64]=std.slice.new<u64>(body.len+1,0u64)
+        let n=0u64
+        let at=0u64
+        while at<body.len{
+            let d=std.text.decode_char(body,at)
+            let ch:u32=d.c
+            if std.text.is_alphanumeric(d.c){ch=ch|WORD}
+            else if std.text.is_whitespace(d.c){ch=ch|SPACE}
+            chars[n]=ch
+            pos[n]=at
+            n+=1
+            at+=d.len
+        }
+        pos[n]=body.len
+        let styles:[u32]=std.slice.new<u32>(n,0u32)
+        let users:[u32]=std.slice.new<u32>(0,0u32)
+        // The exported markup entry point is restricted to FFI callers.
+        // Feed its shared paragraph parser the original scalar offsets.
+        let start=0u64
+        let block=false
+        for k in 0..n{
+            if codepoint(chars[k])==10{
+                block=paragraph(chars,users,mut styles,start,k,block)
+                styles[k]=BREAK
+                start=k+1
+            }
+        }
+        let _=paragraph(chars,users,mut styles,start,n,block)
+        let styled=false
+        for k in 0..n{if (styles[k]&(STRONG|EMPHASIS|STRIKE|MONO|BAR|BULLET|URL|WEB))!=0{styled=true;break}}
+        if !styled{return 0}
+        let row=0u64
+        let total=0u64
+        let used:f32=0.0
+        let i=0u64
+        while i<n{
+            let flags=styles[i]
+            if (flags&BREAK)!=0{
+                if total>0||i==0{row+=1}
+                used=0.0
+                i+=1
+                continue
+            }
+            let end=i+1
+            while end<n&&styles[end]==flags{end+=1}
+            if (flags&SKIP)!=0{i=end;continue}
+            let face=body_font(size,flags)
+            while i<end{
+                if total>=runs.len{return 0}
+                let stop=end
+                let w:f32=if (flags&BAR)!=0{7.0}else if (flags&BULLET)!=0{v.measure_text("• ",face)}else{v.measure_bytes(bytes[pos[i]..pos[end]],face)}
+                if used>0.0&&used+w>width{
+                    let cut=if (flags&(URL|WEB|EMAIL|BAR|BULLET))!=0{i}else{body_fit(mut v,bytes,chars,pos,i,end,face,width-used)}
+                    if cut>i{stop=cut}else{row+=1;used=0.0}
+                }
+                if row>=BODY_LINES{return 0}
+                runs[total]=BodyRun{start:pos[i],stop:pos[stop],line:row,flags:flags}
+                total+=1
+                if stop<end{used=0.0;row+=1}else{used+=w}
+                i=stop
+            }
+        }
+        total
+    }
+}
+
+fn body_span(mut v:ui.View<Msg>,c:Colors,part:BodyRun,index:u64,body:[u8],size:f32,dark:bool){
+    let flags=part.flags
+    if (flags&BAR)!=0{
+        v.row_at("quote",index,ui.Box{w:.Fixed(7.0),h:.Fixed(size+2.0)}){mut v=>
+            v.rect("bar",ui.Box{w:.Fixed(2.0),h:.Fill,style:fill(mut v,c.good,1.0)})
+        }
+        return
+    }
+    let value=if (flags&BULLET)!=0{"• "}else{std.text.from_utf8_lossy(body[part.start..part.stop])}
+    let link=""
+    if (flags&WEB)!=0{link="https://${value}"}
+    else if (flags&URL)!=0&&!std.text.starts_with(std.text.lower(value),"mailto:"){link=value.clone()}
+    let accent=if dark{0x9ec5f4u32}else{0x184f95u32}
+    let color=if link!=""{accent}else if (flags&QUOTED)!=0{c.muted}else if (flags&MONO)!=0{c.good}else{c.ink}
+    let style=v.style(ui.Style{font:body_font(size,flags),color:.Some(rgb(color))})
+    if (flags&STRIKE)!=0{
+        v.stack_at("strike",index,ui.Box{w:.Hug,h:.Hug,align:.Center,justify:.Center}){mut v=>
+            v.text("word",value,style)
+            v.col("bar",ui.Box{w:.Fill,h:.Fixed(size+3.0),justify:.Center}){mut v=>
+                v.rect("line",ui.Box{w:.Fill,h:.Fixed(1.0),style:fill(mut v,color)})
+            }
+        }
+    }else if link!=""{
+        // Bind the pointer target to the address across row reorderings.
+        v.row_at(link,index,ui.Box{w:.Hug,h:.Hug}){mut v=>v.text("address",value,style)}
+    }else{v.label_styled(value,style)}
+    if link!=""{click(mut v,value,.Web(move link))}
+}
+
+fn rich_body(mut v:ui.View<Msg>,c:Colors,body:str,size:f32,width:f32,dark:bool){
+    if width>size*3.0&&body_candidate(body){
+        provide{std.mem.Arena}{
+            let runs:[BodyRun]=std.slice.new<BodyRun>(BODY_RUNS,BodyRun{})
+            let count=body_runs(mut v,body,size,width,mut runs)
+            if count>0{
+                let outer=v.open_col("body",ui.Box{w:.Fill,h:.Hug})
+                let at=0u64
+                for i in 0..(runs[count-1].line+1){
+                    let empty=at>=count||runs[at].line!=i
+                    let row=v.open_row_at("line",i,ui.Box{w:.Fill,h:if empty{.Fixed(size+3.0)}else{.Hug},align:.Center})
+                    while at<count&&runs[at].line==i{
+                        body_span(mut v,c,runs[at],at,body,size,dark)
+                        at+=1
+                    }
+                    v.end(move row)
+                }
+                v.end(move outer)
+                return
+            }
+        }
+    }
+    v.text_box("body",body,.Fill,.Hug,font(mut v,size,c.ink))
+}

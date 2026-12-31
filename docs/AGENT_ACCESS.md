@@ -4,6 +4,12 @@ Whatsapp includes a local, read-only interface for agents. Use it instead of
 screen reading when asked to find or summarize content in a chat. It is part of
 the Mac executable; no plugin, web service or second WhatsApp connection is needed.
 
+By default the CLI follows the active account in
+`~/Library/Application Support/org.erlin.whatsapp.blood`. Link this Mac before
+querying it. An older installation and its archive remain separate. The
+optional history import in Settings copies supported records from a matching
+account. The CLI never starts a network session or switches the active account.
+
 ## Connect an MCP client
 
 Set the server command to the **absolute path** of your installed executable and
@@ -11,17 +17,17 @@ the arguments to `agent mcp`. For the usual personal installation:
 
 ```toml
 [mcp_servers.whatsapp]
-command = "/Users/YOUR_USER/Applications/Whatsapp.app/Contents/MacOS/whatsapp"
+command = "/Users/YOUR_USER/Applications/Whatsapp Blood.app/Contents/MacOS/whatsapp"
 args = ["agent", "mcp"]
 ```
 
 Codex can add that configuration with its CLI:
 
 ```sh
-codex mcp add whatsapp -- "$HOME/Applications/Whatsapp.app/Contents/MacOS/whatsapp" agent mcp
+codex mcp add whatsapp -- "$HOME/Applications/Whatsapp Blood.app/Contents/MacOS/whatsapp" agent mcp
 ```
 
-Use `/Applications/Whatsapp.app/Contents/MacOS/whatsapp` instead if installed for
+Use `/Applications/Whatsapp Blood.app/Contents/MacOS/whatsapp` instead if installed for
 all users. Restart/reconnect the client if it has already loaded its server list.
 The MCP server uses stdin/stdout; do not paste commands into its stdin manually.
 For other agents, use their equivalent stdio MCP configuration, or the JSON CLI
@@ -75,7 +81,7 @@ object on stdout, with a nonzero exit status on failure. No message content is
 written to the app's log. Avoid redirecting results to shared/public files.
 
 ```sh
-APP="$HOME/Applications/Whatsapp.app/Contents/MacOS/whatsapp"
+APP="$HOME/Applications/Whatsapp Blood.app/Contents/MacOS/whatsapp"
 "$APP" agent status
 "$APP" agent tools
 "$APP" agent call list_chats '{"query":"Family","limit":10}'

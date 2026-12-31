@@ -47,7 +47,7 @@ pub fn draft(text:[u8],value:[u8],request:[u64],mut result:[u8],mut cursor:[u64]
 }
 // Each scalar begins with one class byte. Trailing zeroes keep the same
 // offsets as UTF-8: 1 other, 2 Unicode letter/digit, 3 shortcode symbol,
-// 4 colon, 5 mention, 6 newline. egui supplies a scalar cursor while drafts
+// 4 colon, 5 mention, 6 newline. The editor supplies a scalar cursor while drafts
 // and the completion actions retain byte positions.
 fn active_query(classes:[u8],start:u64,end:u64,emoji:bool)->bool{
     if start>=end{return false}

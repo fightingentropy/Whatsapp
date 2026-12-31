@@ -40,7 +40,7 @@ struct Message: Codable, Identifiable, Equatable {
     var content: RichContent? = nil
     var reactionDetails: [Reaction]? = nil
     /// A TikTok or Facebook link the bubble can play in place (canonical, from
-    /// the shared Rust finder), its site, the text without it, and its shape.
+    /// the link finder), its site, the text without it, and its shape.
     var clip: String? = nil
     var clipSite: String? = nil
     var clipText: String? = nil

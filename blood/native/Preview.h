@@ -1,20 +1,18 @@
 #pragma once
-#import "Host.h"
 
 // A non-activating child keeps keyboard and IME focus in the editor. The
 // panel lives only while a specific row is hovered in the active window.
 static NSPanel *previewPanel;
 static void HidePreview(void){
     if(!previewPanel)return;
-    [Host.window removeChildWindow:previewPanel];
+    [previewPanel.parentWindow removeChildWindow:previewPanel];
     [previewPanel orderOut:nil];previewPanel=nil;
 }
-static void ShowPreview(NSString *text){
+static void ShowTextPreview(NSWindow *window,CGFloat side,BOOL dark,NSString *text){
     HidePreview();
-    NSWindow *window=Host.window;
-    if(!text.length||!window.keyWindow||NSEvent.pressedMouseButtons||Host.shot.length)return;
+    if(!text.length||!window.keyWindow||NSEvent.pressedMouseButtons)return;
     NSPoint local=window.mouseLocationOutsideOfEventStream;
-    if(local.x<0||local.x>=Host.side||!NSMouseInRect(local,window.contentView.bounds,NO))return;
+    if(local.x<0||local.x>=side||!NSMouseInRect(local,window.contentView.bounds,NO))return;
     NSTextField *label=[NSTextField wrappingLabelWithString:text];
     label.font=[NSFont systemFontOfSize:13];label.maximumNumberOfLines=12;
     label.preferredMaxLayoutWidth=360;label.cell.truncatesLastVisibleLine=YES;
@@ -33,8 +31,8 @@ static void ShowPreview(NSString *text){
     previewPanel.backgroundColor=NSColor.clearColor;
     NSView *view=previewPanel.contentView;
     view.wantsLayer=YES;view.layer.cornerRadius=8;view.layer.masksToBounds=YES;
-    view.layer.backgroundColor=(Dark()?[NSColor colorWithWhite:0.16 alpha:1]:[NSColor colorWithWhite:0.98 alpha:1]).CGColor;
-    label.textColor=Dark()?NSColor.whiteColor:NSColor.blackColor;
+    view.layer.backgroundColor=(dark?[NSColor colorWithWhite:0.16 alpha:1]:[NSColor colorWithWhite:0.98 alpha:1]).CGColor;
+    label.textColor=dark?NSColor.whiteColor:NSColor.blackColor;
     label.frame=NSMakeRect(11,8,width-22,height-16);[view addSubview:label];
     [window addChildWindow:previewPanel ordered:NSWindowAbove];[previewPanel orderFront:nil];
 }

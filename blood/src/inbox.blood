@@ -1,5 +1,10 @@
 namespace whatsapp
 
+struct Row {
+    id:str,name:str,line:str,initial:str,kind:str,message:str,stamp:str,portrait:str
+    pinned:bool,unread:u64,draft:bool,muted:bool,typing:bool,hue:u64
+    image:ui.ImageId=ui.ImageId.none()
+}
 fn title(s:State,mut v:ui.View<Msg>,c:Colors){
     v.row("header",ui.Box{h:.Fixed(60.0),align:.Center,gap:2.0}){mut v=>
         if s.shot==""{v.spacer("traffic",.Fixed(72.0),.Fixed(12.0))}
@@ -70,7 +75,7 @@ fn row(s:State,mut v:ui.View<Msg>,c:Colors,i:u64){
         let at_top=143.0+67.0*i.to_f32()
         let can_peek=!r.draft&&!r.typing&&r.line!=""
         let open=s.reveal
-        if can_pull{
+        if can_pull||GUARD_CHAT_PRESS{
             // Drag capture suppresses on_click even for a stationary press.
             // A list refresh can also put a different chat under the pointer.
             v.on_drag{e=>
@@ -82,7 +87,7 @@ fn row(s:State,mut v:ui.View<Msg>,c:Colors,i:u64){
                     if dx<=5.0&&dy<=5.0&&s.pressed_chat==key&&e.x>=e.rect.x&&e.x<e.rect.x+e.rect.w&&e.y>=e.rect.y&&e.y<e.rect.y+e.rect.h{
                         return .Some(.Select(i))
                     }
-                    if dy>5.0&&dx<dy&&(e.rect.y>=at_top-0.5||open){return .Some(.Pull(e.dy,true))}
+                    if can_pull&&dy>5.0&&dx<dy&&(e.rect.y>=at_top-0.5||open){return .Some(.Pull(e.dy,true))}
                     return .Some(.PressChat(""))
                 }
                 .None

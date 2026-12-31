@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""Compare a detached prior agent with a Blood executable staged without any dylib.
-
-The reference directory needs the 'whatsapp' launcher and its own detached
-'libwhatsapp_fixture.dylib'. The candidate is just the new 'whatsapp' file.
-Both run with synthetic profiles. Only observed_at and JSON key order may vary.
+"""Compare two Blood builds against the same synthetic archives.
+Pass two app bundles or executable paths, such as the dev binary and packaged release.
 """
 import argparse
 import base64
@@ -180,16 +177,8 @@ def main():
                    PATH="/usr/bin:/bin", LANG="en_US.UTF-8")
         before = hashlib.sha256(db.read_bytes()).digest()
         paths = []
-        for label, source in [("old", args.reference/"whatsapp"), ("new", args.candidate)]:
-            stage = home/label
-            stage.mkdir()
-            shutil.copy2(source, stage/"whatsapp")
-            if label=="old":
-                library = "libwhatsapp_fixture.dylib"
-                shutil.copy2(args.reference/library, stage/library)
-            for file in stage.iterdir():
-                subprocess.run(["codesign","--force","--sign","-",file], check=True, capture_output=True)
-            paths.append(stage/"whatsapp")
+        for path in (args.reference.resolve(), args.candidate.resolve()):
+            paths.append(path/"Contents/MacOS/whatsapp" if path.is_dir() else path)
         count = 0
 
         def run(binary, words):
@@ -220,7 +209,7 @@ def main():
         compare("agent","--data-dir",profile,"status","--")
         compare("agent","--data-dir","missing","status","--data-dir="+profile)
         compare("--demo-page","ignored","agent","status","--data-dir",profile)
-        compare("--renderer=open-gl","agent","--data-dir="+profile,"call","--","status")
+        compare("--renderer=metal","agent","--data-dir="+profile,"call","--","status")
         compare("agent","--data-dir","missing","status")
         compare("agent","--data-dir","missing","call","list_chats")
         assert not (home/"missing").exists()
@@ -271,9 +260,14 @@ def main():
         finally:
             writer.close()
         # Discovery must open the same profile path without requiring the GUI.
-        default = home / "Library/Application Support/org.erlin.whatsapp"
+        base = home / "Library/Application Support/org.erlin.whatsapp.blood"
+        default = base / "123"
         default.mkdir(parents=True)
         shutil.copy2(db, default / "archive.db")
+        assert not compare("agent","status")["archive_available"]
+        (base / "current").write_text("../123")
+        assert not compare("agent","status")["archive_available"]
+        (base / "current").write_text("123")
         # Test the candidate before a reference connection can create the WAL sidecars.
         sidecars = [default / ("archive.db"+suffix) for suffix in ("-wal","-shm")]
         assert not any(p.exists() for p in sidecars)

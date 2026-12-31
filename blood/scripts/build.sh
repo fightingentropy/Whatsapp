@@ -1,14 +1,15 @@
 #!/bin/bash
-# Offline Blood build for Apple Silicon. The desktop core is built separately.
+# Apple Silicon build using the shared Blood SDK and the local protocol module.
 set -euo pipefail
 umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-usage() { fail "Usage: $0 [dev|release|check|stage]"; }
+usage() { fail "Usage: $0 [dev|release|check|stage|desktop|desktop-check]"; }
 mode=${1:-dev}
 case "$mode" in
-    dev)     binary=whatsapp-dev ;;
-    release) binary=whatsapp ;;
-    check|stage) [[ $# == 1 ]] || usage ;;
+    dev) binary=whatsapp-dev ;;
+    release|desktop) mode=release; binary=whatsapp-blood ;;
+    check|desktop-check) mode=check ;;
+    stage) ;;
     *) usage ;;
 esac
 [[ $# -lt 2 ]] || usage
@@ -49,6 +50,7 @@ done
 export BLOOD_CPU=apple-m1
 key=$(printf '%s\n' "$BLOOD_CPU" "$project" "$sdk" "$source_tree" "$(stat -f '%i:%m:%z' "$sdk/blood")" | cksum)
 cache="$base/whatsapp-${key%% *}"
+cache="$cache-desktop"
 work="$cache/workspace"
 [[ ! -L $cache && ! -L $work ]] || fail "Cache symlinks are unsupported."
 mkdir -p "$cache"
@@ -81,8 +83,24 @@ if [[ -n $changed ]]; then
     mv "$stamp.next" "$stamp"
 fi
 # Compare file contents even for edits made in the same second.
-rsync -rtc --delete --exclude=/native/AgentVersion.h "$project"/{package.blood,src,native} "$work/whatsapp/"
-version=$(awk -F'"' '/^version = / {print $2; exit}' "$project/core/Cargo.toml")
+app="$work/whatsapp"
+for child in src native lib package.blood; do
+    [[ ! -L $app/$child ]] || fail "Unexpected staged link at $child."
+done
+mkdir -p "$app"/{src,native,lib}
+rsync -rtc --delete "$project/src/" "$app/src/"
+rsync -rtc "$project"/desktop/*.blood "$app/src/"
+rsync -rtc --delete --exclude=AgentVersion.h "$project"/native/Agent*.{m,h} "$project/native/Clip."{m,h} "$project/native/Preview.h" \
+    "$project/desktop/Desktop.m" "$project/desktop/Alerts."{m,h} "$project/desktop/Media."{m,h} "$app/native/"
+rsync -tc "$project/desktop/manifest" "$app/package.blood"
+version=$(<"$project/desktop/VERSION")
+if [[ $mode != check ]]; then
+    # Darwin ar otherwise timestamps the symbol table on each identical build.
+    (cd "$project/protocol" && ZERO_AR_DATE=1 GOWORK=off CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=15.0 \
+        CGO_CFLAGS="-O2 -g -mmacosx-version-min=15.0" CGO_LDFLAGS="-mmacosx-version-min=15.0" \
+        go build -buildvcs=false -mod=readonly -trimpath -tags libsqlite3,sqlite_omit_load_extension \
+        -buildmode=c-archive -o "$app/lib/libprotocol.a" .)
+fi
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Invalid release version."
 header="$work/whatsapp/native/AgentVersion.h"
 [[ ! -L $header ]] || fail "Unexpected version header symlink."
@@ -112,7 +130,11 @@ build_key() {
         env | LC_ALL=C sort | grep -E '^(BLOOD_|DEVELOPER_DIR=|MACOSX_DEPLOYMENT_TARGET=|PATH=|CPATH=|CFLAGS=|LDFLAGS=|LIBRARY_PATH=)'
         stat -Lf '%N:%i:%m:%c:%z' "$stamp" "${tools[@]}" "$sdk"/{libblood_macho.dylib,system.tbd} "$BLOOD_CC" "$SDKROOT/SDKSettings.plist"
         cat "$project/scripts/build.sh" workspace.blood
-        COPYFILE_DISABLE=1 /usr/bin/tar -cf - whatsapp/package.blood whatsapp/src whatsapp/native
+        # Merging desktop and shared sources changes the staged directory
+        # timestamps. Key on sorted paths and contents, including the Go ABI.
+        /usr/bin/openssl dgst -sha256 whatsapp/package.blood whatsapp/lib/libprotocol.{a,h}
+        find whatsapp/src whatsapp/native -type f -print0 |
+            xargs -0 /usr/bin/openssl dgst -sha256 | LC_ALL=C sort
     } | /usr/bin/openssl dgst -sha256
 }
 artifact_key() {

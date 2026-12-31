@@ -1,0 +1,22 @@
+namespace whatsapp
+
+fn replay_control(mut w:ui.Scene<Msg>,mut s:State,move msg:Msg) needs{Host,ui.WindowHost}{
+    ui.dispatch_with(mut w,mut s,move msg,draw,|mut a,move b,move c|on(mut a,move b,move c))
+}
+fn replay_event(mut w:ui.Scene<Msg>,mut s:State,move e:ui.Input) needs{Host,ui.WindowHost}{
+    w.input_with(mut s,e,draw,|mut a,move b,move c|on(mut a,move b,move c))
+}
+fn in_view(w:ui.Scene<Msg>,list:ui.Id,id:ui.Id)->bool{
+    let .Some(view)=w.rect_of(list) else{return false}
+    let .Some(row)=w.rect_of(id) else{return false}
+    row.y>=view.y-0.5&&row.y+row.h<=view.y+view.h+0.5
+}
+fn replay_row(mut w:ui.Scene<Msg>,mut s:State,i:u64,left:f32,top:f32,dx:f32=0.0,dy:f32=0.0)->bool needs{Host,ui.WindowHost}{
+    let .Some(row)=w.rect_of(chat_list(s).child("entry").index(i)) else{return false}
+    let x=row.x+left
+    let y=row.y+top
+    replay_event(mut w,mut s,.Down{x:x,y:y})
+    if dx!=0.0||dy!=0.0{replay_event(mut w,mut s,.Move{x:x+dx,y:y+dy})}
+    replay_event(mut w,mut s,.Up{x:x+dx,y:y+dy})
+    true
+}

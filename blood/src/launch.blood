@@ -1,42 +1,25 @@
 namespace whatsapp
 
-// Parse once before AppKit, loading a core or opening an archive. The host
-// decodes the same JSON as the selected renderer. A fixture must stay offline
-// even if a renderer argument was placed before the first demo argument.
+// Parse before opening any window, device, or archive. Every accepted
+// demo flag selects the in-memory profile, in any argument order.
 @derive(std.Json)
 struct LaunchPlan {
-    fixture:bool=false,recovery:bool=false,verbose:bool=false
-    demo:bool=false,demo_macos:bool=false
-    demo_page:Option<str> = .None,demo_size:Option<str> = .None
-    demo_shot:Option<str> = .None,demo_shot_delay:u64=1500
-    demo_tour:bool=false,demo_tour_delay:Option<u64> = .None
-    demo_tour_events:Option<str> = .None,demo_benchmark:Option<str> = .None
-    demo_full_layout:bool=false,demo_benchmark_scroll:bool=false
-    width:u64=1180,height:u64=780,delay:u64=1000
+    fixture:bool=false
+    demo_page:Option<str> = .None
+    demo_shot:Option<str> = .None
+    width:u64=1180,height:u64=780
 }
 
 struct LaunchResult { status:u64=64,body:str="" }
 
-fn launch_label(key:str,recovery:bool)->str{
+fn launch_label(key:str)->str{
     match key{
         "--renderer"=>"--renderer <RENDERER>",
-        "--demo-size"=>if recovery{"--demo-size <WxH>"}else{"--demo-size <DEMO_SIZE>"},
-        "--demo-page"=>"--demo-page <DEMO_PAGE>",
-        "--demo-shot"=>if recovery{"--demo-shot <PATH>"}else{"--demo-shot <DEMO_SHOT>"},
-        "--demo-shot-delay"=>if recovery{"--demo-shot-delay <MS>"}else{"--demo-shot-delay <DEMO_SHOT_DELAY>"},
-        "--demo-tour-delay"=>"--demo-tour-delay <MS>",
-        "--demo-tour-events"=>"--demo-tour-events <PATH>",
-        "--demo-benchmark"=>"--demo-benchmark <PATH>",
+        "--demo-size"=>"--demo-size <WxH>",
+        "--demo-page"=>"--demo-page <SCENE>",
+        "--demo-shot"=>"--demo-shot <PATH>",
         _=>key.clone()
     }
-}
-fn launch_decimal(value:str)->bool{
-    let bytes:[u8]=value
-    for i in 0..bytes.len{
-        if i==0&&bytes[i]==43{continue}
-        if bytes[i]<48||bytes[i]>57{return false}
-    }
-    bytes.len>0&&value!="+"
 }
 fn launch_number(value:str)->Option<u64>{
     let parsed:Option<u64> = try std.text.parse_u64(value)
@@ -49,49 +32,11 @@ fn launch_size(value:str,mut plan:LaunchPlan)->bool{
     if width<720||width>3840||height<480||height>2160{return false}
     plan.width=width
     plan.height=height
-    plan.demo_size=.Some(value.clone())
     true
-}
-fn launch_check(plan:LaunchPlan,used:Vec<str>)->LaunchResult{
-    if plan.recovery&&plan.fixture{
-        if plan.demo_tour&&plan.demo_page is .Some(_){return launch_conflict(used,"--demo-tour","--demo-page")}
-        if plan.demo_benchmark is .Some(_){
-            if plan.demo_shot is .Some(_){return launch_conflict(used,"--demo-benchmark","--demo-shot")}
-            if plan.demo_tour{return launch_conflict(used,"--demo-benchmark","--demo-tour")}
-        }else if plan.demo_benchmark_scroll{return launch_requires(used,"--demo-benchmark")}
-        if !plan.demo_tour&&(plan.demo_tour_delay is .Some(_) || plan.demo_tour_events is .Some(_)){
-            return launch_requires(used,"--demo-tour")
-        }
-        if !plan.demo{
-            if plan.demo_macos||plan.demo_full_layout{return launch_requires(used,"--demo")}
-            if !plan.demo_tour&&plan.demo_shot is .None&&plan.demo_benchmark is .None{return LaunchResult{}}
-        }
-    }
-    LaunchResult{status:255,body:std.json.encode<LaunchPlan>(plan)}
-}
-
-// Recognize the explicit recovery surface before choosing its set of demo
-// options. Flag-like content after 'agent' always belongs to the agent.
-fn launch_route(words:Vec<str>,mut plan:LaunchPlan)->bool{
-    let detached=false
-    let renderer=false
-    for word in words{
-        if word=="agent"{plan.recovery=false;return true}
-        if word=="--demo"||std.text.starts_with(word,"--demo-"){plan.fixture=true}
-        if word=="--demo"||word=="--demo-shot"||word=="--demo-tour"||word=="--demo-benchmark"{detached=true}
-        if (renderer&&word=="open-gl")||word=="--renderer=open-gl"
-            ||std.text.starts_with(word,"--demo-tour")||std.text.starts_with(word,"--demo-benchmark"){
-            plan.recovery=true
-        }
-        renderer=word=="--renderer"
-    }
-    !plan.fixture||!plan.recovery||detached
 }
 fn launch_args(words:Vec<str>,version:str,mut chosen:[u64])->LaunchResult{
     let plan=LaunchPlan{}
-    if !launch_route(words,mut plan){return LaunchResult{}}
-    let recovery=plan.recovery
-    let usage=if recovery{"whatsapp [OPTIONS]"}else{LAUNCH_USAGE}
+    let usage=LAUNCH_USAGE
     let used:Vec<str> = []
     let i=0u64
     while i<words.len(){
@@ -99,15 +44,15 @@ fn launch_args(words:Vec<str>,version:str,mut chosen:[u64])->LaunchResult{
         i+=1
         if word=="--"&&i==words.len(){break}
         if word=="agent"{return archive_command(words,i,mut chosen)}
-        if word=="help"&&!recovery&&i<words.len(){
+        if word=="help"&&i<words.len(){
             if words[i]!="agent"{return launch_unknown(words[i],usage)}
             return archive_command(words,i+1,mut chosen,true)
         }
-        if word=="--help"||word=="-h"||word=="-vh"||(word=="help"&&!recovery){
-            return LaunchResult{status:0,body:launch_help(recovery,plan.fixture,word=="--help")}
+        if word=="--help"||word=="-h"||word=="help"{
+            return LaunchResult{status:0,body:launch_help()}
         }
-        if word=="-V"||word=="--version"||word=="-vV"{return LaunchResult{status:0,body:"whatsapp ${version}\n"}}
-        let key=if word=="-v"{"--verbose"}else{word.clone()}
+        if word=="-V"||word=="--version"{return LaunchResult{status:0,body:"whatsapp ${version}\n"}}
+        let key=word.clone()
         let value=""
         let inline=false
         if (try std.text.split_once(word,"=")) is .Ok(pair){
@@ -115,12 +60,8 @@ fn launch_args(words:Vec<str>,version:str,mut chosen:[u64])->LaunchResult{
             value=pair.after.clone()
             inline=true
         }
-        let label=launch_label(key,recovery)
-        let boolean=key=="--verbose"||key=="--demo"||key=="--demo-macos"
-            ||(recovery&&(key=="--demo-tour"||key=="--demo-full-layout"||key=="--demo-benchmark-scroll"))
-        if !recovery&&(key=="--demo-benchmark"||key=="--demo-tour-delay"||key=="--demo-tour-events"){
-            return launch_unknown(key,usage)
-        }
+        let label=launch_label(key)
+        let boolean=key=="--demo"
         if !boolean&&label==key{return launch_unknown(key,usage)}
         if boolean&&inline{return launch_error("unexpected value '${value}' for '${key}' found; no more were expected",usage)}
         for seen in used{if seen==key{return launch_error("the argument '${label}' cannot be used multiple times",usage)}}
@@ -131,45 +72,25 @@ fn launch_args(words:Vec<str>,version:str,mut chosen:[u64])->LaunchResult{
                 i+=1
                 if value!="-"&&std.text.starts_with(value,"-"){return launch_missing(label)}
             }
-            if value==""{
-                if key=="--renderer"||key=="--demo-benchmark"||key=="--demo-tour-events"||key=="--demo-tour-delay"{
-                    return launch_missing(label)
-                }
-                return LaunchResult{}
-            }
+            if value==""{return launch_missing(label)}
         }
         match key{
             "--renderer"=>{
-                if value!="open-gl"&&(recovery||value!="metal"){
-                    return launch_renderer_error(value,recovery)
-                }
+                if value!="metal"{return launch_error("invalid value '${value}' for '${label}' (expected metal)",usage)}
             }
-            "--verbose"=>{plan.verbose=true}
-            "--demo"=>{plan.demo=true}
-            "--demo-macos"=>{plan.demo_macos=true}
-            "--demo-page"=>{plan.demo_page=.Some(value.clone())}
-            "--demo-shot"=>{plan.demo_shot=.Some(value.clone())}
-            "--demo-size"=>{if !launch_size(value,mut plan){return LaunchResult{}}}
-            "--demo-tour"=>{plan.demo_tour=true}
-            "--demo-tour-events"=>{plan.demo_tour_events=.Some(value.clone())}
-            "--demo-benchmark"=>{plan.demo_benchmark=.Some(value.clone())}
-            "--demo-full-layout"=>{plan.demo_full_layout=true}
-            "--demo-benchmark-scroll"=>{plan.demo_benchmark_scroll=true}
-            "--demo-tour-delay"|"--demo-shot-delay"=>{
-                let .Some(delay)=launch_number(value) else{
-                    let reason=if launch_decimal(value){"number too large to fit in target type"}else{"invalid digit found in string"}
-                    return launch_error("invalid value '${value}' for '${label}': ${reason}","")
-                }
-                if key=="--demo-tour-delay"{plan.demo_tour_delay=.Some(delay)}
-                else{
-                    plan.demo_shot_delay=delay
-                    plan.delay=if delay<50{50u64}else if delay>30000{30000u64}else{delay}
+            "--demo"=>{plan.fixture=true}
+            "--demo-page"=>{plan.fixture=true;plan.demo_page=.Some(value.clone())}
+            "--demo-shot"=>{plan.fixture=true;plan.demo_shot=.Some(value.clone())}
+            "--demo-size"=>{
+                plan.fixture=true
+                if !launch_size(value,mut plan){
+                    return launch_error("invalid size '${value}' (expected 720x480 through 3840x2160)",usage)
                 }
             }
             _=>{return LaunchResult{}}
         }
     }
-    launch_check(plan,used)
+    LaunchResult{status:255,body:std.json.encode<LaunchPlan>(plan)}
 }
 
 // chosen[0..4] are one-based argument positions and a data-dir prefix

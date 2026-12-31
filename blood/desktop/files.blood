@@ -1,0 +1,67 @@
+namespace whatsapp
+
+// Legacy archive import is opt-in, per account, read-only on the source,
+// and additive on the destination. Do not transfer old device/session state,
+// attachment descriptors or paths. Never requeue an old outgoing message.
+fn import_rows(account:str)->bool needs{Host}{
+    if account==""||query_db("SELECT value FROM old.meta WHERE key='me_pn'",[])!=1||text("value",0)!=account{return false}
+    if !batch("INSERT OR IGNORE INTO main.chats(id,name,kind,last_activity,archived,pinned,muted_until) SELECT id,name,kind,last_activity,archived,pinned,muted_until FROM old.chats WHERE id!=''"){return false}
+    if !batch("INSERT OR IGNORE INTO main.contacts(id,full_name,push_name) SELECT id,full_name,push_name FROM old.contacts WHERE id!=''"){return false}
+    let columns="chat,id,sender,sender_name,from_me,timestamp,content,status,edited"
+    let fields="chat,id,sender,sender_name,from_me,timestamp,json_object('kind',json_extract(content,'$.kind'),'text',coalesce(json_extract(content,'$.text'),json_extract(content,'$.caption'),json_extract(content,'$.file_name'),'')),CASE WHEN status=1 THEN 6 ELSE status END,edited"
+    let source="FROM old.messages WHERE json_valid(content) AND json_extract(content,'$.kind') IN ('text','image','audio','video','document','sticker','revoked') AND chat IN (SELECT id FROM main.chats)"
+    if !batch("INSERT OR IGNORE INTO main.messages(${columns}) SELECT ${fields} ${source}"){return false}
+    batch("UPDATE main.chats SET last_activity=max(last_activity,coalesce((SELECT max(timestamp) FROM main.messages WHERE chat=chats.id),0))")
+}
+fn import_attached(account:str)->bool needs{Host}{
+    if !batch("BEGIN"){return false}
+    if import_rows(account)&&batch("COMMIT"){return true}
+    let _=batch("ROLLBACK")
+    false
+}
+fn import_history(mut s:State) needs{Host}{
+    if !s.linked||s.thread.demo{return}
+    let selected=call("import")
+    if selected==0{return}
+    if selected!=1||!run_db("ATTACH DATABASE ? AS old",[text("sourceURL")]){
+        s.status="Couldn’t open the archive"
+        return
+    }
+    let ok=import_attached(s.account)
+    let _=batch("DETACH DATABASE old")
+    if ok{
+        s.status="History imported"
+        refresh_rows(mut s)
+        reload_log(mut s,true)
+    }else{s.status="Check the archive format and linked account"}
+    s.thread.modal=""
+}
+fn exercise_import()->bool needs{Host}{
+    if !batch("ATTACH DATABASE ':memory:' AS old; CREATE TABLE old.meta(key TEXT,value TEXT); INSERT INTO old.meta VALUES('me_pn','another'); CREATE TABLE old.chats AS SELECT * FROM main.chats; CREATE TABLE old.contacts AS SELECT * FROM main.contacts; CREATE TABLE old.messages AS SELECT * FROM main.messages; UPDATE old.messages SET content=json_object('kind','text','text','changed') WHERE id='a1'; INSERT INTO old.messages(chat,id,sender,from_me,timestamp,content,status,edited) VALUES('ada','extra','ada',0,1,json_object('kind','text','text','old note'),0,0);"){return false}
+    if import_attached("demo")||query_db("SELECT id FROM main.messages WHERE id='extra'",[])!=0{return false}
+    if !batch("UPDATE old.meta SET value='demo'")||!import_attached("demo")||!import_attached("demo"){return false}
+    if query_db("SELECT id FROM main.messages WHERE id='extra'",[])!=1||query_db("SELECT id FROM main.messages WHERE id='a1' AND json_extract(content,'$.text')='changed'",[])!=0{return false}
+    batch("DETACH DATABASE old")
+}
+
+fn send_file(mut s:State,id:str) needs{Host}{
+    if s.thread.demo||s.id!=id||id==""||!s.connected||s.settings{return}
+    let ticket=call("upload",id,s.page.title)
+    if ticket==0{return}
+    if ticket!=1{s.status="Can’t send this file. Check size and connection.";return}
+    let mime=text("filetype")
+    let kind=if std.text.starts_with(mime,"image/"){"image"}else if std.text.starts_with(mime,"audio/"){"audio"}else if std.text.starts_with(mime,"video/"){"video"}else{"document"}
+    let e=Entry{chat:id.clone(),id:text("requestID"),body:text("filename"),sender:s.account.clone(),name:s.name.clone(),own:true,
+        kind:move kind,epoch:call("epoch"),status:1}
+    if !insert_entry(e,false){s.status="File queued. Couldn’t save to local history.";return}
+    s.thread.offset=0
+    reload_log(mut s,true)
+    refresh_rows(mut s)
+}
+fn download_file(mut s:State,chat:str,id:str) needs{Host}{
+    if s.thread.demo||chat!=s.id||!s.connected{return}
+    if query_db("SELECT token FROM private_media WHERE chat=? AND id=?",[chat.clone(),id.clone()])!=1{return}
+    let ticket=call("download",chat,text("token",0))
+    if ticket==1{s.status="Downloading…"}
+    if ticket==2{s.status="Choose a new filename or check your connection."}
+}

@@ -1,0 +1,142 @@
+namespace whatsapp
+
+// An edit has its own field, leaving the chat's persisted draft alone.
+// Never look up a message by display index after receiving a network update.
+struct Intent{
+    op:str="",id:str="",chat:str="",sender:str="",body:str="",value:str="",own:bool=false
+}
+struct Details{
+    about:str="",members:str="",count:u64=0,group_name:str="",waiting:bool=false,editing:bool=false
+}
+fn quote_view(mut v:ui.View<Msg>,c:Colors,author:str,body:str){
+    v.row("quote",ui.Box{h:.Fixed(46.0),gap:8.0,pad:ui.Insets.xy(6.0,3.0),align:.Center,style:fill(mut v,c.selection,6.0)}){mut v=>
+        v.rect("mark",ui.Box{w:.Fixed(3.0),h:.Fixed(34.0),style:fill(mut v,c.good,2.0)})
+        v.col("inside",ui.Box{justify:.Center}){mut v=>
+            line(mut v,"name",if author!=""{author}else{"Reply"},12.0,c.good,true)
+            line(mut v,"text",body,13.0,c.ink)
+        }
+    }
+}
+fn intent_banner(s:State,mut v:ui.View<Msg>,c:Colors){
+    v.row("intent",ui.Box{h:.Fixed(54.0),pad:ui.Insets.xy(16.0,3.0),align:.Center,gap:8.0}){mut v=>
+        let name=if s.compose.op=="edit"{"Editing message"}else if s.compose.own{"Replying to yourself"}else{"Replying to ${s.page.title}"}
+        quote_view(mut v,c,name,s.compose.body)
+        tool(mut v,c,"cancel","Cancel","xmark",.Action("cancelIntent"))
+    }
+}
+fn intent_payload(s:State,intent:Intent,value:str)->str{
+    std.json.encode<Vec<str>>([s.account.clone(),intent.sender.clone(),flag(intent.own),value.clone(),
+        if intent.op=="reply"{intent.body.clone()}else{""}])
+}
+fn intent_valid(s:State,intent:Intent)->bool needs{Host}{
+    if intent.chat==""||intent.chat!=s.id||intent.id==""||!s.thread.loaded||!s.connected{return false}
+    if query_db("SELECT from_me,sender,json_extract(content,'$.kind') AS kind,json_extract(content,'$.text') AS body FROM messages WHERE chat=? AND id=? AND status NOT IN(1,6)",[s.id.clone(),intent.id.clone()])!=1{return false}
+    let k=text("kind",0)
+    if yes("from_me",0)!=intent.own||text("sender",0)!=intent.sender||k=="revoked"||k=="once"||k=="view_once"||k=="ephemeral"{return false}
+    if intent.op=="edit"{return intent.own&&k=="text"&&text("body",0)==intent.body}
+    if intent.op=="delete"{return intent.own}
+    intent.op=="reply"||intent.op=="reaction"
+}
+fn perform_action(mut s:State,intent:Intent,value:str)->bool needs{Host}{
+    if !intent_valid(s,intent){s.status="Message changed. Select it again.";return false}
+    if Host.request(intent.op,s.id,intent_payload(s,intent,value),intent.id)==0{
+        s.status="Couldn’t send this change."
+        return false
+    }
+    // Offline fixtures exercise the same projection used for acknowledged events.
+    if s.thread.demo&&intent.op!="reply"{
+        let event=std.json.encode<AckDemo>(AckDemo{kind:intent.op.clone(),id:intent.id.clone(),body:value.clone(),chat:s.id.clone(),sender:s.account.clone()})
+        act("synthetic",event)
+    }
+    true
+}
+@derive(std.Json)
+struct AckDemo{kind:str,id:str,body:str,chat:str,sender:str,own:bool=true}
+fn message_action(mut s:State,chat:str,id:str,action:u64,mut cmds:ui.Cmds<Msg>) needs{Host}{
+    if chat!=s.id||chat==""||!s.thread.loaded||s.settings||s.thread.modal!=""||media_recording(s){return}
+    if action==8{jump_message(mut s,id);return}
+    for m in s.thread.rows{
+        if m.id!=id{continue}
+        let op=action
+        let editable=m.own&&m.kind=="text"&&m.epoch+900>=call("epoch")
+        let eligible=m.status!=1&&m.status!=6&&m.kind!="revoked"&&m.kind!="once"&&m.kind!="view_once"&&m.kind!="ephemeral"
+        if op==0{
+            let flags=if eligible{1u64}else{0u64}
+            if editable{flags+=2}
+            if m.own{flags+=4}
+            if m.mine!=""{flags+=8}
+            if m.file{flags+=16}
+            op=call("messageMenu","","",flags)
+        }
+        if op==0{return}
+        if op==1{act("copy",m.body);return}
+        if op==7&&m.file{cmds.send(.Download(chat.clone(),id.clone()));return}
+        if !eligible{return}
+        let intent=Intent{id:id.clone(),chat:chat.clone(),sender:m.sender.clone(),body:m.body.clone(),own:m.own}
+        if op==2||op==3{
+            if op==3&&!editable{return}
+            intent.op=if op==2{"reply"}else{"edit"}
+            if op==3{intent.value=m.body.clone()}
+            s.compose=move intent
+            cmds.focus(compose_key(if op==3{"edited"}else{chat}))
+            return
+        }
+        if op==4&&m.own{
+            intent.op="delete"
+            let _=perform_action(mut s,intent,"")
+        }else if op==5||op>=10{
+            let glyph=match op{5=>"",10=>"👍",11=>"❤️",12=>"😂",13=>"😮",14=>"😢",15=>"🙏",_=>"?"}
+            if glyph=="?"{return}
+            intent.op="reaction"
+            let _=perform_action(mut s,intent,if m.mine==glyph{""}else{glyph})
+        }
+        return
+    }
+}
+fn phone_link(s:State,mut v:ui.View<Msg>,c:Colors){
+    label(mut v,"heading","Link with phone number",22.0,c.ink,true)
+    if s.thread.pair_code!=""{
+        label(mut v,"hint","Enter this code on your phone under Linked Devices",14.0,c.muted)
+        label(mut v,"code",s.thread.pair_code,32.0,c.good,true)
+    }else{
+        v.row("entry",ui.Box{w:.Fixed(312.0),align:.Center,h:.Fixed(42.0),pad:ui.Insets.xy(10.0,0.0),style:fill(mut v,c.surface,9.0)}){mut v=>
+            v.field("phone","Phone with country code",s.thread.phone,ui.FieldSpec{},|move q|.NewChat(move q))
+            v.on_key(.Enter,ui.Mods{},.Action("requestCode"))
+        }
+        label(mut v,"status",s.status,13.0,c.muted)
+        if !s.thread.pair_wait{filter_button(mut v,c,"code","Get code",true,.Action("requestCode"))}
+    }
+    filter_button(mut v,c,"back","Use QR code instead",false,.Action("backToQR"))
+}
+fn info_panel(s:State,mut v:ui.View<Msg>,c:Colors){
+    let group=std.text.ends_with(s.id,"@g.us")
+    v.col("details",ui.Box{h:.Fill,align:.Center,pad:ui.Insets.xy(20.0,24.0),style:fill(mut v,c.surface)}){mut v=>
+        v.scroll("body",ui.Box{w:.Fixed(std.num.min(480.0,s.viewport-64.0)),h:.Fill,gap:12.0}){mut v=>
+            v.row("top",ui.Box{align:.Center,gap:12.0}){mut v=>
+                tool(mut v,c,"back","Back","chevron.left",.Escape)
+                label(mut v,"title",if group{"Group info"}else{"Contact info"},18.0,c.ink,true)
+            }
+            v.col("person",ui.Box{align:.Center,gap:9.0,pad:ui.Insets.xy(14.0,24.0),style:fill(mut v,c.base,12.0)}){mut v=>
+                if s.page.photo.is_none(){
+                    v.col("avatar",ui.Box{w:.Fixed(72.0),h:.Fixed(72.0),align:.Center,justify:.Center,style:fill(mut v,0x446d61,36.0)}){mut v=>label(mut v,"letter",s.page.initial,28.0,0xffffff,true)}
+                }else{v.image("photo",ui.Size{w:72.0,h:72.0},s.page.photo)}
+                label(mut v,"name",s.page.title,21.0,c.ink,true)
+                if !group{label(mut v,"number",s.id,13.0,c.muted)}
+                if s.details.waiting{label(mut v,"loading","Loading details…",13.0,c.muted)}
+                if s.details.about!=""{v.text_box("bio",s.details.about,.Fill,.Hug,font(mut v,14.0,c.ink))}
+                if group{
+                    if s.details.editing{
+                        v.field("group","Group name",s.details.group_name,ui.FieldSpec{},|move q|.GroupName(move q))
+                        filter_button(mut v,c,"save","Save name",true,.Action("saveName"))
+                    }else{filter_button(mut v,c,"change","Edit group name",false,.Action("changeName"))}
+                }
+            }
+            if s.details.members!=""{
+                label(mut v,"count","${s.details.count} members",14.0,c.muted,true)
+                v.col("people",ui.Box{pad:ui.Insets.xy(16.0,14.0),style:fill(mut v,c.base,12.0)}){mut v=>
+                    v.text_box("members",s.details.members,.Fill,.Hug,font(mut v,14.0,c.ink))
+                }
+            }
+        }
+    }
+}

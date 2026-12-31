@@ -7,34 +7,16 @@ on:
 permissions:
   contents: write
 
-env:
-  CARGO_TERM_COLOR: always
-  # Baked into the binary by settings.rs; releases built without the
-  # secret simply ship keyless and the picker asks for one.
-  WHATSAPP_GIPHY_KEY: ${{ secrets.WHATSAPP_GIPHY_KEY }}
-
 jobs:
   macos:
     name: Apple Silicon app
     runs-on: macos-15
-    env:
-      # Complete Apple credentials enable native-packages signing/notarization.
-      APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v6
         with:
-          toolchain: 1.98.0
-          targets: aarch64-apple-darwin
-      - run: rustup target add aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: macos-arm64
+          go-version-file: blood/protocol/go.mod
+          cache-dependency-path: blood/protocol/go.sum
 
       - name: Verify and install the pinned Blood SDK
         env:
@@ -43,9 +25,9 @@ jobs:
         run: bash scripts/ci-sdk.sh
       - name: Build Apple Silicon
         run: |
-          cargo fetch --manifest-path blood/core/Cargo.toml --locked --target aarch64-apple-darwin
-          bash blood/scripts/build.sh release
-          bash blood/scripts/core.sh release
+          test "${GITHUB_REF_NAME#v}" = "$(cat blood/desktop/VERSION)"
+          (cd blood/protocol && go test -race -tags libsqlite3,sqlite_omit_load_extension ./...)
+          bash packaging/macos/build-app.sh
 
       - uses: ruby/setup-ruby@v1
         with:
@@ -55,14 +37,20 @@ jobs:
 
       - name: App bundle
         run: |
-          version="${GITHUB_REF_NAME#v}"
           mkdir -p dist/macos-input
-          test "$version" = "$(awk -F '"' '/^version[[:space:]]*=/ {print $2;exit}' Cargo.toml)"
-          bash packaging/macos/bundle.sh blood/dist/whatsapp "dist/macos-input/Whatsapp.app" "$version" blood/dist/libwhatsapp_core.dylib
-          dist/macos-input/Whatsapp.app/Contents/MacOS/whatsapp --help >/dev/null
-          cp README.md LICENSE dist/macos-input/
+          ditto --noextattr --noqtn "dist/Whatsapp Blood.app" "dist/macos-input/Whatsapp Blood.app"
+          codesign --verify --deep --strict "dist/macos-input/Whatsapp Blood.app"
+          cp blood/desktop/README.md LICENSE dist/macos-input/
 
       - name: Package, sign and notarize macOS app
+        env:
+          # Complete Apple credentials enable native-packages signing/notarization.
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           native-packages --config native-packages.macos.yaml build \
             --version "${GITHUB_REF_NAME#v}" --target macos-arm64 \

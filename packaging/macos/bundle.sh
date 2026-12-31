@@ -1,7 +1,6 @@
 #!/bin/bash
-# Build Whatsapp.app from Blood and its linked-account library on macOS.
-#
-#   packaging/macos/bundle.sh <binary> <output.app> <version> <core.dylib>
+# Build Whatsapp Blood.app with an optional bundled Blood runtime.
+#   packaging/macos/bundle.sh <binary> <output.app> <version>
 #
 # Set CODESIGN_IDENTITY to use a Developer ID. Otherwise, use the ad-hoc
 # signature required on arm64.
@@ -10,23 +9,17 @@
 # Info.plist is next to this script.
 set -euo pipefail
 
+[[ $# == 3 ]] || exit 64
 binary="$1"
 app="$2"
 version="$3"
-core="$4"
 sdk="${BLOOD_ROOT:-$HOME/.local/share/blood}"
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $app == *.app && ! -e $app && ! -L $app ]]
-[[ $(basename "$core") = libwhatsapp_core.dylib && $(lipo -archs "$core") = arm64 ]]
 here="$(cd "$(dirname "$0")" && pwd)"
 
 # Reject a universal or Intel input before touching the destination.
 test "$(lipo -archs "$binary")" = arm64
 
-frameworks="$app/Contents/Frameworks"
-mkdir -p "$frameworks"
-install -m 755 "$core" "$frameworks/libwhatsapp_core.dylib"
-core="$frameworks/libwhatsapp_core.dylib"
-install_name_tool -id @rpath/libwhatsapp_core.dylib "$core"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 cp "$binary" "$app/Contents/MacOS/whatsapp"
@@ -34,6 +27,7 @@ chmod 755 "$app/Contents/MacOS/whatsapp"
 sed "s/__VERSION__/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 cp "$here/../../LICENSE" "$app/Contents/Resources/LICENSE"
 
+python3 -IB "$here/../../blood/scripts/notices.py" "$app/Contents/Resources/Protocol-Notices.txt"
 for notice in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
     cp "$sdk/$notice" "$app/Contents/Resources/Blood-$notice"
 done
@@ -61,7 +55,6 @@ if [[ "$identity" != - ]]; then
     flags+=(--options runtime)
     if [[ ${LOCAL_SIGNATURE:-0} == 1 ]]; then flags+=(--timestamp=none); else flags+=(--timestamp); fi
 fi
-codesign "${flags[@]}" "$core"
 # Keep a packaged ARM64 executable independent of the compiler's object cache.
 exe="$app/Contents/MacOS/whatsapp"
 runtime=libblood_rt_dev.dylib

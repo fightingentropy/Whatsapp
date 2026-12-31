@@ -1,0 +1,121 @@
+namespace whatsapp
+
+fn media_width(m:Bubble,limit:f32,width:f32)->f32{
+    if m.file&&media_displayable(m.kind){return std.num.min(limit,std.num.max(278.0,width))}
+    width
+}
+fn media_time(ms:u64)->str{
+    let seconds=ms/1000
+    let tail=seconds%60
+    let minutes=seconds/60
+    if tail<10{return "${minutes}:0${tail}"}
+    "${minutes}:${tail}"
+}
+fn media_bubble(s:State,mut v:ui.View<Msg>,c:Colors,m:Bubble,width:f32){
+    if !m.file||!media_displayable(m.kind){return}
+    let chat=s.id.clone()
+    let id=m.id.clone()
+    if s.media.id!=id||s.media.chat!=chat{
+        let symbol=if m.kind=="audio"{"play.circle.fill"}else if m.kind=="video"{"play.rectangle.fill"}else{"photo"}
+        let text=if m.kind=="audio"{"Play audio"}else if m.kind=="video"{"Play video"}else{"View image"}
+        v.row("attachment",ui.Box{w:.Fill,h:.Fixed(39.0),gap:8.0,align:.Center}){mut v=>
+            icon(mut v,"open",symbol,23.0,c.good)
+            label(mut v,"title",text,13.0,c.ink,true)
+        }
+        click(mut v,text,.Media(chat.clone(),id.clone(),"open"))
+        return
+    }
+    let media=s.media
+    if !media.image.is_none()&&media.h>0&&media.w>0{
+        let max_h=216.0
+        let scale=std.num.min((width-24.0)/media.w.to_f32(),max_h/media.h.to_f32())
+        v.image("preview",ui.Size{w:media.w.to_f32()*scale,h:media.h.to_f32()*scale},media.image)
+        click(mut v,"Enlarge preview",.Media(chat.clone(),id.clone(),"expand"))
+    }
+    v.row("media",ui.Box{w:.Fill,h:.Fixed(32.0),gap:3.0,align:.Center}){mut v=>
+        if media.stage==1||media.stage==2{
+            line(mut v,"loading",if media.stage==1{"Loading…"}else{"Opening…"},12.0,c.muted)
+        }else if media.stage==3||media.stage==13{
+            line(mut v,"image",if m.kind=="sticker"{"Sticker"}else if media.stage==13{"Animation"}else{"Photo"},12.0,c.muted)
+        }else{
+            let playing=media.stage==4
+            media_tool(mut v,c,"play",if playing{"Pause"}else{"Play"},if playing{"pause.fill"}else{"play.fill"},.Media(chat.clone(),id.clone(),"toggle"))
+            if width>=220.0{
+                media_tool(mut v,c,"back","Back five seconds","gobackward.5",.Media(chat.clone(),id.clone(),"back"))
+                media_tool(mut v,c,"next","Forward five seconds","goforward.5",.Media(chat.clone(),id.clone(),"next"))
+            }
+            let current=media_time(media.elapsed)
+            let duration=media_time(media.duration)
+            line(mut v,"clock",if width>=235.0{"${current} / ${duration}"}else{current.clone()},11.5,c.ink)
+        }
+        media_tool(mut v,c,"close","Close preview","xmark.circle",.Media(chat.clone(),id.clone(),"close"))
+    }
+    if media.duration>0{
+        let progress=std.num.min(1.0,media.elapsed.to_f32()/media.duration.to_f32())
+        v.row("track",ui.Box{w:.Fill,h:.Fixed(3.0),style:fill(mut v,c.outline,1.5)}){mut v=>
+            v.rect("position",ui.Box{w:.Fixed(std.num.max(1.0,(width-24.0)*progress)),h:.Fixed(3.0),style:fill(mut v,c.good,1.5)})
+        }
+    }
+}
+fn media_tool(mut v:ui.View<Msg>,c:Colors,key:str,title:str,glyph:str,move msg:Msg){
+    v.row(key,ui.Box{w:.Fixed(25.0),h:.Fixed(28.0),align:.Center,justify:.Center}){mut v=>
+        icon(mut v,"glyph",glyph,15.0,c.ink)
+    }
+    click(mut v,title,move msg)
+}
+fn voice_button(s:State,mut v:ui.View<Msg>,c:Colors){
+    tool(mut v,c,"record","Record voice message","mic.fill",.Media(s.id.clone(),"","record"))
+}
+fn voice_bar(s:State,mut v:ui.View<Msg>,c:Colors){
+    let stage=s.media.stage
+    let elapsed=media_time(s.media.elapsed)
+    let text=if stage==8{"Microphone permission"}else if stage==9{"Recording  ${elapsed}"}else{"Preparing voice message…"}
+    v.row("voice",ui.Box{h:.Fixed(62.0),gap:10.0,pad:ui.Insets.xy(15.0,0.0),align:.Center}){mut v=>
+        tool(mut v,c,"discard","Discard recording","trash",.Media(s.id.clone(),"","close"))
+        v.rect("signal",ui.Box{w:.Fixed(9.0),h:.Fixed(9.0),style:fill(mut v,c.danger,4.5)})
+        line(mut v,"status",text,13.0,c.ink,true)
+        if stage==9&&s.viewport-s.width-s.page.rail>395.0{
+            v.row("meter",ui.Box{w:.Fixed(86.0),h:.Fixed(5.0),style:fill(mut v,c.surface,2.5)}){mut v=>
+                let strength=std.num.min(86.0,std.num.max(2.0,s.media.level.to_f32()*0.86))
+                v.rect("strength",ui.Box{w:.Fixed(strength),h:.Fixed(5.0),style:fill(mut v,c.good,2.5)})
+            }
+        }
+        if stage==9&&s.media.elapsed>=250&&s.connected{
+            tool(mut v,c,"send","Send voice message","arrow.up.circle.fill",.Media(s.id.clone(),"","send"))
+        }
+    }
+}
+
+// Keep the same AVPlayer, texture and clock when enlarging a photo or video.
+fn media_expanded(s:State,mut v:ui.View<Msg>,c:Colors){
+    let m=s.media
+    let chat=m.chat.clone()
+    let id=m.id.clone()
+    let wide=std.num.max(1.0,v.width()-56.0)
+    let high=std.num.max(1.0,v.height()-112.0)
+    let scale=std.num.min(wide/std.num.max(1.0,m.w.to_f32()),high/std.num.max(1.0,m.h.to_f32()))
+    v.key(.Escape,ui.Mods{},.Media(chat.clone(),id.clone(),"expand"))
+    if m.kind=="video"{
+        v.key(.Space,ui.Mods{},.Media(chat.clone(),id.clone(),"toggle"))
+        v.key(.Left,ui.Mods{},.Media(chat.clone(),id.clone(),"back"))
+        v.key(.Right,ui.Mods{},.Media(chat.clone(),id.clone(),"next"))
+    }
+    v.col("preview",ui.Box{h:.Fill,gap:14.0,align:.Center,justify:.Center,style:fill(mut v,0x080808)}){mut v=>
+        if !m.image.is_none(){
+            v.image("picture",ui.Size{w:m.w.to_f32()*scale,h:m.h.to_f32()*scale},m.image)
+            click(mut v,"Return to conversation",.Media(chat.clone(),id.clone(),"expand"))
+        }
+        v.row("controls",ui.Box{w:.Hug,h:.Fixed(42.0),gap:8.0,pad:ui.Insets.xy(10.0,0.0),align:.Center,style:fill(mut v,c.base,16.0)}){mut v=>
+            if m.kind=="video"{
+                let playing=m.stage==4
+                tool(mut v,c,"back","Back five seconds","gobackward.5",.Media(chat.clone(),id.clone(),"back"))
+                tool(mut v,c,"toggle",if playing{"Pause"}else{"Play"},if playing{"pause.fill"}else{"play.fill"},.Media(chat.clone(),id.clone(),"toggle"))
+                tool(mut v,c,"next","Forward five seconds","goforward.5",.Media(chat.clone(),id.clone(),"next"))
+                let elapsed=media_time(m.elapsed)
+                let duration=media_time(m.duration)
+                label(mut v,"clock","${elapsed} / ${duration}",13.0,c.ink)
+            }
+            tool(mut v,c,"return","Return to conversation","xmark",.Media(chat.clone(),id.clone(),"expand"))
+        }
+    }
+}

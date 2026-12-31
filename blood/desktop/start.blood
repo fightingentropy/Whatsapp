@@ -1,0 +1,197 @@
+namespace whatsapp
+
+fn demo_archive(mut s:State)->bool needs{Host,ui.WindowHost}{
+    if !s.thread.demo{return false}
+    account_ready(mut s,"demo","Demo account")
+    if !s.linked{return false}
+    let now=call("epoch")
+    if !batch("BEGIN IMMEDIATE"){return false}
+    for i in 0..7u64{
+        let id=match i{0=>"ada",1=>"lin",2=>"group@g.us",3=>"kai",4=>"project@g.us",5=>"toni",_=>"sam"}
+        let name=match i{0=>"Ada",1=>"Lin",2=>"Book club",3=>"Kai",4=>"Studio",5=>"Toni",_=>"Sam"}
+        if !ensure_chat(id,name){return false}
+        let body=match i{0=>"See you there!",1=>"The new draft is ready",2=>"Next meeting on Friday",3=>"Thanks for the directions",4=>"The afternoon works for me",5=>"Nice",_=>"How was the trip?"}
+        if i==0{
+            if !insert_entry(Entry{chat:id.clone(),id:"a1",sender:"ada",body:"Are we still meeting at the café this afternoon?",epoch:now-3200},false){return false}
+            if !insert_entry(Entry{chat:id.clone(),id:"a2",own:true,body:"Yes, let’s meet at three.",status:4,epoch:now-2600},false){return false}
+        }
+        let e=Entry{chat:id.clone(),id:"sample${i}",body:body.clone(),sender:"demo-contact",name:name.clone(),epoch:now-300*i}
+        if !insert_entry(e,i==1||i==2){return false}
+    }
+    if !batch("UPDATE chats SET archived=1 WHERE id='sam'; UPDATE chats SET pinned=1 WHERE id='ada'; COMMIT;"){return false}
+    refresh_rows(mut s)
+    if s.rows.len()!=6{return false}
+    select_chat(mut s,"ada","Ada")
+    true
+}
+fn paint_demo(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State) needs{ui.WindowHost}{
+    w.invalidate()
+    let frame=layout_frame(mut w,mut sh,mut s)
+    let _=sh.present_offscreen(mut w,frame,false)
+}
+fn demo_actions(mut w:ui.Scene<Msg>,mut s:State)->u8 needs{Host,ui.WindowHost}{
+    if !s.thread.demo||s.id!="ada"{return 101u8}
+    let before=s.thread.rows.len()
+    if before<3{return 111u8}
+    replay_control(mut w,mut s,.Message("lin","a1",2))
+    replay_control(mut w,mut s,.Message("ada","a2",3))
+    if s.compose.op!=""{return 102u8}
+    replay_control(mut w,mut s,.Message("ada","a1",2))
+    replay_control(mut w,mut s,.Deliver("lin"))
+    if s.compose.id!="a1"||s.thread.draft!="Ada’s draft"{return 103u8}
+    replay_control(mut w,mut s,.Deliver("ada"))
+    if s.compose.op!=""||s.thread.draft!=""||s.thread.rows.len()!=before+1{return 104u8}
+    let reply=s.thread.rows[before]
+    if !reply.own||reply.source!="a1"||reply.quote!=s.thread.rows[before-3].body{return 105u8}
+    let id=reply.id.clone()
+    replay_control(mut w,mut s,.Write("ada","Next draft"))
+    replay_control(mut w,mut s,.Message("ada",id.clone(),3))
+    replay_control(mut w,mut s,.ChangeEdit("ada","stale","Incorrect edit"))
+    if s.compose.op!="edit"||s.compose.value!="Ada’s draft"{return 106u8}
+    replay_control(mut w,mut s,.ChangeEdit("ada",id.clone(),"Edited reply"))
+    replay_control(mut w,mut s,.Deliver("ada"))
+    drain(mut s)
+    if s.thread.rows.len()!=before+1||s.thread.rows[before].body!="Edited reply"||s.thread.draft!="Next draft"{return 107u8}
+    replay_control(mut w,mut s,.Message("ada","a1",10))
+    drain(mut s)
+    if s.thread.rows[before-3].mine!="👍"{return 108u8}
+    replay_control(mut w,mut s,.Message("ada","a1",5))
+    drain(mut s)
+    if s.thread.rows[before-3].mine!=""{return 109u8}
+    replay_control(mut w,mut s,.Message("ada",id.clone(),4))
+    drain(mut s)
+    replay_control(mut w,mut s,.Message("ada",id,2))
+    if s.thread.rows[before].kind!="revoked"||s.compose.op!=""||s.thread.draft!="Next draft"{return 115u8}
+    0u8
+}
+fn offline_suite(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->u8 needs{Host,ui.WindowHost}{
+    if !s.thread.demo||s.id!="ada"||s.archives!=1||s.thread.rows.len()!=3{return 81u8}
+    paint_demo(mut w,mut sh,mut s)
+    let code=replay_composer(mut w,mut sh,mut s)
+    if code!=0{return code}
+    // A delivery can reorder the inbox while a press is in flight.
+    let .Some(row)=w.rect_of(chat_list(s).child("entry").index(1)) else{return 118u8}
+    replay_event(mut w,mut s,.Down{x:row.x+88.0,y:row.y+21.0})
+    if !batch("SAVEPOINT reorder; UPDATE chats SET last_activity=last_activity+9000 WHERE id='group@g.us';"){return 119u8}
+    refresh_rows(mut s)
+    if s.rows.len()<2||s.rows[1].id!="group@g.us"{return 121u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Up{x:row.x+88.0,y:row.y+21.0})
+    if s.id!="ada"||!batch("ROLLBACK TO reorder; RELEASE reorder"){return 120u8}
+    refresh_rows(mut s)
+    paint_demo(mut w,mut sh,mut s)
+    if !replay_row(mut w,mut s,1,88.0,21.0){return 82u8}
+    if s.id!="lin"||s.thread.rows.len()!=1{return 83u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Commit{text:"This one’s Lin’s 👋"})
+    if s.thread.draft!="This one’s Lin’s 👋"{return 84u8}
+    if !replay_row(mut w,mut s,0,88.0,21.0){return 85u8}
+    paint_demo(mut w,mut sh,mut s)
+    if s.id!="ada"||s.thread.draft!=""{return 86u8}
+    replay_event(mut w,mut s,.Commit{text:"Ada’s draft"})
+    replay_control(mut w,mut s,.Deliver("lin"))
+    if s.thread.draft!="Ada’s draft"||s.thread.rows.len()!=3{return 87u8}
+    replay_control(mut w,mut s,.Select(1))
+    if s.thread.draft!="This one’s Lin’s 👋"{return 88u8}
+    paint_demo(mut w,mut sh,mut s)
+    replay_event(mut w,mut s,.Key{key:.Enter})
+    if s.thread.draft!=""||s.thread.rows.len()!=2||!s.thread.rows[1].own{return 89u8}
+    if query_db("SELECT chat FROM messages WHERE from_me=1 AND json_extract(content,'$.text')=?",["This one’s Lin’s 👋"])!=1||text("chat",0)!="lin"{return 90u8}
+    replay_control(mut w,mut s,.Select(0))
+    if s.thread.draft!="Ada’s draft"{return 91u8}
+    replay_control(mut w,mut s,.Filter("groups"))
+    if s.rows.len()!=2{return 92u8}
+    replay_control(mut w,mut s,.Filter(""))
+    if !batch("INSERT INTO contacts(id,full_name) VALUES('999@s.whatsapp.net','Jamie');"){return 123u8}
+    replay_control(mut w,mut s,.Search("Jami"))
+    if s.rows.len()!=1||s.rows[0].kind!="contact"{return 124u8}
+    replay_control(mut w,mut s,.Search("meeting at"))
+    if s.rows.len()!=1||s.rows[0].message!="a1"{return 125u8}
+    replay_control(mut w,mut s,.Select(0))
+    if s.id!="ada"||s.thread.highlight!="a1"||s.thread.draft!="Ada’s draft"{return 126u8}
+    replay_control(mut w,mut s,.Search("Book"))
+    if s.rows.len()!=1||s.rows[0].id!="group@g.us"{return 93u8}
+    replay_control(mut w,mut s,.Search(""))
+    replay_control(mut w,mut s,.Action("chatFind"))
+    replay_control(mut w,mut s,.Query("café"))
+    if s.page.find.hits.len()!=1{return 94u8}
+    replay_control(mut w,mut s,.Choose("a1"))
+    if s.thread.highlight!="a1"{return 95u8}
+    if !exercise_import(){return 96u8}
+    if !exercise_sync(){return 122u8}
+    if !exercise_timers(){return 116u8}
+    if !exercise_identity(){return 97u8}
+    if !replay_archive_errors(mut s){return 98u8}
+    replay_control(mut w,mut s,.Action("closeFind"))
+    demo_actions(mut w,mut s)
+}
+pub fn main()->u8{
+    provide{Host,Archive,ui.WindowHost,std.sys.SystemStdio}{
+        let result=call("prepare")
+        if result==254{return agent()}
+        if result!=255{return result.to_u8()}
+        defer act("stop")
+        let width=number("launch.width").to_f32()
+        let height=number("launch.height").to_f32()
+        let s=State{shot:text("launch.demo_shot"),scene:text("launch.demo_page"),viewport:width,status:"Use your phone to link this device."}
+        s.thread.demo=yes("launch.fixture")
+        if s.shot!=""&&!s.thread.demo{return 64u8}
+        let mode:ui.SurfaceMode=if s.shot!=""{.Headless{scale:.Retina2x}}else{.Standard{min_w_pt:720.0,min_h_pt:480.0}}
+        let sh=ui.Window.open(width,height,"Whatsapp",.Dark,mode)
+        if !sh.is_open(){return 2u8}
+        defer sh.close()
+        s.host=sh.host_handle()
+        if call("attach")==0{return 3u8}
+        let w=ui.Scene.open<Msg>(16384,width,height)
+        if s.thread.demo{
+            if !demo_archive(mut s){return 80u8}
+            if s.scene=="settings"{replay_control(mut w,mut s,.Action("settings"))}
+            if s.scene=="about"{replay_control(mut w,mut s,.Action("about"))}
+            if s.scene=="chat-search"{replay_control(mut w,mut s,.Action("chatFind"));replay_control(mut w,mut s,.Query("café"))}
+            if s.scene=="rich"{
+                if !insert_entry(Entry{chat:"ada",sender:"ada",id:"markup",epoch:call("epoch"),body:"*Café* · ~old~\n> See example.com/test?x=1\n- Try _this_"},false){return 117u8}
+                reload_log(mut s,true)
+            }
+            if s.scene=="light"{s.dark=false;let _=ui.WindowHost.set_theme(s.host,1u64)}
+            if s.scene=="reply"{replay_control(mut w,mut s,.Message("ada","a1",2))}
+            if s.scene=="info"{replay_control(mut w,mut s,.Action("info"))}
+            if s.scene=="phone"{s.linked=false;s.thread.linking=true;replay_control(mut w,mut s,.Action("pair"))}
+            if s.scene=="link"{s.linked=false;s.status="Use your phone to link this device."}
+            if s.scene=="qr"||s.scene=="expired"{
+                s.linked=false
+                s.thread.linking=true
+                act("synthetic","{\"kind\":\"qr\"}")
+                drain(mut s)
+                if s.thread.qr.is_none(){return 99u8}
+                if s.scene=="expired"{
+                    act("synthetic","{\"kind\":\"expired\"}")
+                    drain(mut s)
+                    if !s.thread.qr.is_none()||s.thread.linking||s.linked||s.connected||s.id!=""||s.rows.len()!=0||!s.thread.demo{return 100u8}
+                }
+            }
+            if s.shot!=""{
+                w.prefer(.Instant)
+                if s.scene=="multiline"{
+                    let rc=replay_composer(mut w,mut sh,mut s)
+                    if rc!=0{return rc}
+                }
+                if s.scene=="blood-switch"{
+                    let rc=offline_suite(mut w,mut sh,mut s)
+                    if rc!=0{return rc}
+                }
+                w.invalidate()
+                let frame=layout_frame(mut w,mut sh,mut s)
+                let _=sh.flush_offscreen(w.slab.v.decl.bytes.view_of(),frame,false)
+                if !sh.screenshot(s.shot){return 1u8}
+                return 0u8
+            }
+        }else if call("hasDevice")!=0{
+            replay_control(mut w,mut s,.Link)
+        }
+        replay_control(mut w,mut s,.Tick)
+        run_desktop(mut w,mut sh,mut s)
+        portrait_clear(mut s)
+        media_clear(mut s)
+        0u8
+    }
+}

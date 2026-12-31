@@ -8,6 +8,9 @@ the [0.14](https://github.com/crmne/zapfast/releases/tag/v0.14.0),
 [0.16.2](https://github.com/crmne/zapfast/releases/tag/v0.16.2) release notes,
 and their implementation through upstream commit `a4d4622`.
 
+This historical record describes an earlier client. Current implementation
+and verification details are in the [Blood guide](blood/README.md).
+
 ## Included
 
 - **Search the open chat, with a calendar day filter.** Adapted the behavior of
@@ -36,7 +39,7 @@ and their implementation through upstream commit `a4d4622`.
   [8f43318](https://github.com/crmne/zapfast/commit/8f43318)'s sleep/silence watch
   and updated both Mac and iPhone to the protocol revision used by 0.16.2,
   `f7468ae2920a2b0aedbd0848cf121de56a07f93c`. This includes the library's
-  [stalled-write keepalive fix](https://github.com/oxidezap/whatsapp-rust/pull/1547).
+  stalled-write keepalive fix.
   Adopted upstream's device-store compatibility repair for the legacy
   `created_at` column, and updated group metadata/routing calls to the new API.
 - **Playable audio attachments.** Ported
@@ -68,27 +71,3 @@ accompanies these ports.
 - Chat locks, synchronized deletion, richer receipt recovery, strict quote
   preservation and bidirectional-text changes warrant their own complete ports
   with migration/privacy and native-bridge tests; this batch does not claim them.
-
-## Validation
-
-All messaging tests and visual checks use local fixtures or `--demo`.
-Regression coverage includes indexed scoped search, date boundaries, stale search
-responses, search/preview keyboard behavior, preview routing and zoom, tooltip
-content, sleep/silence detection, attachment MIME handling, and device-store
-compatibility. The repository's full Rust checks cover the Mac app; shared-core
-host tests and iOS target builds check the companion separately. Compilation is
-not a claim of live delivery, physical-device testing or installation.
-
-- All six required Rust formatting, Clippy, test and documentation commands pass.
-  Default features pass 270 tests; all features pass 272. Seven opt-in tests
-  remain ignored in each suite.
-- Shared iPhone core host tests pass: 108 tests, with two opt-in tests ignored.
-- Release builds of the shared core pass for `aarch64-apple-ios` and
-  `aarch64-apple-ios-sim`. The Swift app was not run or installed on an iPhone.
-- Offline OpenGL screenshots were inspected for chat search, the day filter,
-  Settings search, and photo preview; coverage includes light/dark themes and
-  the 720-by-480 minimum Mac window. Metal was compiled and unit-tested through
-  the all-features checks, not run for these screenshots.
-- The existing exact-layout regression test now waits for its asynchronous
-  fixture photo to decode before comparing settled positions. Its equality
-  assertion is unchanged.

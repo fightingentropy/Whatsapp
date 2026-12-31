@@ -1,0 +1,29 @@
+namespace whatsapp
+
+// The model calls the shared Blood directory projection synchronously. The
+// window pages its ordered indices and fetches the exact navigation ID only
+// when requested. No per-field search round trips or retained pointers.
+const ARCHIVED:u64=1
+const UNREAD:u64=2
+const GROUP:u64=4
+const PINNED:u64=8
+const OWN_CHAT:u64=16
+const ACTIVE_CHAT:u64=32
+const PAGE_SIZE:u64=100
+const PEOPLE_SIZE:u64=15
+
+struct Person { index:u64, name:str }
+
+// Navigation uses the very same stable projection as the visible page.
+// Option+arrows cycle chats only. Supplementary contact and message hits
+// have their own search cursor. A jump from a different page starts at the
+// appropriate visible end, while stepping off a page crosses its boundary.
+fn target_index(count:u64,active:u64,offset:u64,down:bool)->u64{
+    if count==0{return NONE}
+    let start=if offset<count{offset}else{0u64}
+    let end=std.num.min(count,start+PAGE_SIZE)
+    if active==NONE{return start}
+    if active<start||active>=end{return if down{start}else{end-1}}
+    if down{return if active+1==count{0u64}else{active+1}}
+    if active==0{count-1}else{active-1}
+}

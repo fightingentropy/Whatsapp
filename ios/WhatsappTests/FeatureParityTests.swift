@@ -206,7 +206,7 @@ final class FeatureParityTests: XCTestCase {
         XCTAssertFalse(store.outgoingAttachments.contains { $0.id == first.id })
     }
 
-    func testUnlinkCleanupRemovesOnlyNativeTemporaryMedia() throws {
+    func testUnlinkPreservesRecoverableOutboxButRemovesAudioPreview() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         for name in ["cache/outgoing", "cache/audio-preview", "state/stickers"] {
@@ -215,7 +215,7 @@ final class FeatureParityTests: XCTestCase {
             try Data("fixture".utf8).write(to: folder.appendingPathComponent("fixture"))
         }
         AttachmentImport.clearTransientMedia(root: root)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("cache/outgoing").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("cache/outgoing/fixture").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("cache/audio-preview").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("state/stickers/fixture").path))
     }
