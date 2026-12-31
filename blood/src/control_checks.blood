@@ -3,9 +3,9 @@ namespace whatsapp
 // Replay through Blood's input router. AppKit, the pasteboard, live profiles
 // and transport are never involved in this detached screenshot path.
 fn control_scene(scene:str)->bool{
-    scene=="dune-switch"||scene=="many-chats,dune-keys"||scene=="settings-search,dune-keys"||
-    scene=="dune-keys"||scene=="dune-drops"||scene=="chat-search,dune-keys"||
-    scene=="about,dune-backdrop"||scene=="shortcuts,dune-backdrop"
+    scene=="blood-switch"||scene=="many-chats,blood-keys"||scene=="settings-search,blood-keys"||
+    scene=="blood-keys"||scene=="blood-drops"||scene=="chat-search,blood-keys"||
+    scene=="about,blood-backdrop"||scene=="shortcuts,blood-backdrop"
 }
 fn replay_control(mut w:ui.Scene<Msg>,mut s:State,move msg:Msg) needs{Host,ui.WindowHost}{
     ui.dispatch_with(mut w,mut s,move msg,draw,|mut a,move b,move c|on(mut a,move b,move c))
@@ -34,7 +34,7 @@ fn control_check(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State,stage:u64)->u8
     let opt=ui.Mods{opt:true}
     let root=ui.key("workspace")
     let inbox=root.child("inbox").child("search").child("query")
-    if s.scene=="dune-switch"{
+    if s.scene=="blood-switch"{
         // The detached worker cannot deliver messages. Drive both the list
         // and the editor so a dropped first character or leaked draft fails.
         if s.rows.len()<3||s.archives==0{return 107u8}
@@ -68,7 +68,7 @@ fn control_check(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State,stage:u64)->u8
             if s.rows[2].draft||s.rows[0].line!="Draft: another"{return 118u8}
             return 0u8
         }
-    }else if s.scene=="dune-drops"{
+    }else if s.scene=="blood-drops"{
         if stage==0{
             if s.drop_flags!=2||drop_warning(s.drop_flags)!=""{return 97u8}
             s.dragging=true
@@ -78,7 +78,7 @@ fn control_check(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State,stage:u64)->u8
             if w.rect_of(title) is .None{return 98u8}
             return 0u8
         }
-    }else if s.scene=="many-chats,dune-keys"{
+    }else if s.scene=="many-chats,blood-keys"{
         let list=chat_list(s)
         if stage==0{
             if target_index(0,NONE,0,true)!=NONE||target_index(101,100,100,true)!=0||
@@ -129,7 +129,7 @@ fn control_check(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State,stage:u64)->u8
             if !in_view(w,list,list.child("entry").index(79)){return 102u8}
             return 0u8
         }
-    }else if s.scene=="dune-keys"{
+    }else if s.scene=="blood-keys"{
         if stage==0{
             replay_event(mut w,mut s,.Key{key:.Char{ch:107u32},mods:cmd})
         }else if stage==1{
@@ -173,7 +173,7 @@ fn control_check(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State,stage:u64)->u8
             if s.query!=""{return 105u8}
             return 0u8
         }
-    }else if s.scene=="settings-search,dune-keys"{
+    }else if s.scene=="settings-search,blood-keys"{
         let field=root.child("settings").child("search").child("query")
         if stage==0{
             if !s.settings||s.prefs.query==""{return 78u8}
@@ -193,7 +193,7 @@ fn control_check(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State,stage:u64)->u8
             if s.settings||w.focused()!=inbox{return 82u8}
             return 0u8
         }
-    }else if s.scene=="chat-search,dune-keys"{
+    }else if s.scene=="chat-search,blood-keys"{
         let list=root.child("find").child("matches")
         let field=root.child("find").child("input").child("text")
         if stage==0{

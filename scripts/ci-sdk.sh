@@ -2,8 +2,6 @@
 # The SDK archive contains blood, std-store, license files and
 # the matching src/ tree directly at its root. Only use a pinned archive.
 set -euo pipefail
-BLOOD_SDK_URL=${BLOOD_SDK_URL:-${DUNE_SDK_URL:-}}
-BLOOD_SDK_SHA256=${BLOOD_SDK_SHA256:-${DUNE_SDK_SHA256:-}}
 : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}" "${BLOOD_SDK_URL:?Set the BLOOD_SDK_URL repository variable}" "${BLOOD_SDK_SHA256:?Pin the SDK archive digest}"
 [[ $BLOOD_SDK_SHA256 =~ ^[[:xdigit:]]{64}$ ]]
 root=$(mktemp -d "$RUNNER_TEMP/blood-sdk.XXXXXXXX")

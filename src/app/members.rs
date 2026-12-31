@@ -1,7 +1,7 @@
 use super::{App, Chat, MemberNames};
 impl App {
     /// Group members sorted by name, then phone number, with our id last.
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     fn standalone_list(&self, chat: &Chat) -> Vec<(String, String)> {
         let me = self.me.as_deref();
         let mut named = Vec::new();
@@ -30,7 +30,7 @@ impl App {
     }
 
     /// Group members matching the active composer mention query.
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     fn standalone_candidates(&self, members: &MemberNames, query: &str) -> Vec<(String, String)> {
         let needle = query.trim().to_lowercase();
         let digits: String = query.chars().filter(char::is_ascii_digit).collect();
@@ -57,7 +57,7 @@ impl App {
             .collect()
     }
 
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     fn standalone_subtitle(&self, chat: &Chat) -> String {
         let me = self.me.as_deref();
         let mut names = Vec::new();
@@ -166,13 +166,13 @@ impl App {
             );
             return members;
         }
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         return MemberNames {
             list: self.standalone_list(chat),
             subtitle: self.standalone_subtitle(chat),
             index: None,
         };
-        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        #[cfg(all(blood_text, not(any(feature = "demo", test))))]
         unreachable!("desktop text engine not installed")
     }
 
@@ -213,9 +213,9 @@ impl App {
             );
             return results;
         }
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         return self.standalone_candidates(&members, query);
-        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        #[cfg(all(blood_text, not(any(feature = "demo", test))))]
         unreachable!("desktop text engine not installed")
     }
 }

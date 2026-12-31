@@ -15,8 +15,8 @@ esac
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "Run natively on Apple Silicon."
 
 project=$(cd "$(dirname "$0")/.." && pwd -P)
-sdk=$(cd "${BLOOD_ROOT:-${DUNE_ROOT:-$HOME/.local/share/blood}}" && pwd -P) || fail "Set BLOOD_ROOT to the Blood SDK."
-source_tree=$(cd "${BLOOD_SOURCE:-${DUNE_SOURCE:-$sdk/src}}" && pwd -P) || fail "Set BLOOD_SOURCE to Blood's src directory."
+sdk=$(cd "${BLOOD_ROOT:-$HOME/.local/share/blood}" && pwd -P) || fail "Set BLOOD_ROOT to the Blood SDK."
+source_tree=$(cd "${BLOOD_SOURCE:-$sdk/src}" && pwd -P) || fail "Set BLOOD_SOURCE to Blood's src directory."
 [[ -x $sdk/blood && -d $sdk/std-store ]] || fail "Incomplete SDK in $sdk"
 [[ -f $source_tree/std/package.blood && -f $source_tree/pkg/ui/package.blood ]] || fail "Missing std or pkg/ui in $source_tree"
 
@@ -32,11 +32,11 @@ if [[ ${GITHUB_ACTIONS:-} == true && ! $launcher -ef $sdk/blood ]]; then
 fi
 tools=("$launcher" "$sdk/blood")
 if [[ -x $sdk/blood-m4 ]]; then tools+=("$sdk/blood-m4"); fi
-export BLOOD_ROOT="$sdk" DUNE_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
+export BLOOD_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
 export BLOOD_OBJ_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
 
 # Stage source members and receipts by checkout. The compiler owns both shared stores.
-base=${WHATSAPP_DUNE_CACHE:-$HOME/Library/Caches/org.erlin.whatsapp.dune}
+base=${WHATSAPP_BLOOD_CACHE:-$HOME/Library/Caches/org.erlin.whatsapp.blood}
 [[ $base == /* && $base != / && $base/ != */../* ]] || fail "Choose an absolute cache directory."
 ancestor=$base
 while [[ ! -e $ancestor ]]; do ancestor=${ancestor%/*}; ancestor=${ancestor:-/}; done
@@ -129,7 +129,7 @@ artifact_key() {
 }
 inputs=$(build_key)
 reuse=0
-if [[ ${BLOOD_FORCE:-${DUNE_FORCE:-0}} != 1 && -x $output && -f $receipt && ! -L $receipt ]] &&
+if [[ ${BLOOD_FORCE:-0} != 1 && -x $output && -f $receipt && ! -L $receipt ]] &&
    digest=$(artifact_key) && [[ $(<"$receipt") == "$inputs"$'\n'"$digest" ]]; then
     reuse=1
 fi

@@ -18,12 +18,12 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-SCENES = ("chat", "chat-search", "dune-flow", "many-chats")
+SCENES = ("chat", "chat-search", "blood-flow", "many-chats")
 COMPOSER = ("typing", "emoji-complete", "picker", "staged")
 # Only scenes identical on both sides of the history migration. The replay
 # probes run additional assertions and are unsuitable for paired timing.
 HISTORY = ("long", "photos", "chat-search", "chat-search-day")
-DIRECTORY = ("info", "shortcuts", "dune-archive", "many-chats,dune-pages")
+DIRECTORY = ("info", "shortcuts", "blood-archive", "many-chats,blood-pages")
 DELAY = "50"
 
 

@@ -18,14 +18,14 @@ import threading
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-SCENES = ("chat", "chat,light", "settings", "settings-search", "empty", "dune-flow", "dune-switch", "shortcuts",
+SCENES = ("chat", "chat,light", "settings", "settings-search", "empty", "blood-flow", "blood-switch", "shortcuts",
           "about", "info", "draft", "chat-search", "chat-search-day", "mention",
-          "image-preview", "photos", "long", "many-chats", "dune-archive", "many-chats,dune-pages", "dune-markup",
-          "chat-search,dune-calendar","settings,dune-settings","dune-pull",
-          "dune-controls","dune-edit","dune-read-only","typing","emoji-complete",
-          "compose-emoji","picker","recording","staged","settings,dune-guide","shortcuts,dune-enter",
-          "dune-window","dune-paging","dune-media","dune-sheets","dune-inbox","dune-suggestions","dune-copy","dune-drops","dune-keys","many-chats,dune-keys","settings-search,dune-keys",
-          "chat-search,dune-keys","about,dune-backdrop","shortcuts,dune-backdrop")
+          "image-preview", "photos", "long", "many-chats", "blood-archive", "many-chats,blood-pages", "blood-markup",
+          "chat-search,blood-calendar","settings,blood-settings","blood-pull",
+          "blood-controls","blood-edit","blood-read-only","typing","emoji-complete",
+          "compose-emoji","picker","recording","staged","settings,blood-guide","shortcuts,blood-enter",
+          "blood-window","blood-paging","blood-media","blood-sheets","blood-inbox","blood-suggestions","blood-copy","blood-drops","blood-keys","many-chats,blood-keys","settings-search,blood-keys",
+          "chat-search,blood-keys","about,blood-backdrop","shortcuts,blood-backdrop")
 
 def store(home):
     folder = home / "offline-archive" / "state"
@@ -136,7 +136,7 @@ def main():
     source = args.application
     if source.is_dir():
         source /= "Contents/MacOS/whatsapp"
-    with tempfile.TemporaryDirectory(prefix="whatsapp-dune-test-") as folder:
+    with tempfile.TemporaryDirectory(prefix="whatsapp-blood-test-") as folder:
         home = Path(folder)
         env = dict(HOME=folder,CFFIXED_USER_HOME=folder,TMPDIR=folder+"/",PATH="/usr/bin:/bin",LANG="en_US.UTF-8")
         binary = home/"whatsapp"

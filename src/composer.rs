@@ -78,7 +78,7 @@ impl Insertion {
             cursor as usize,
         ))
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     fn standalone(self, text: &str, value: &str) -> Option<(String, usize)> {
         let mut result = text.to_owned();
         let (start, end, inserted) = match self {
@@ -118,11 +118,11 @@ impl Insertion {
             );
             output
         } else {
-            #[cfg(any(not(dune_text), feature = "demo", test))]
+            #[cfg(any(not(blood_text), feature = "demo", test))]
             {
                 self.standalone(text, value)
             }
-            #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+            #[cfg(all(blood_text, not(any(feature = "demo", test))))]
             unreachable!("desktop text engine not installed")
         };
         let (updated, cursor) = result?;
@@ -132,7 +132,7 @@ impl Insertion {
 }
 
 pub(crate) fn remember(recent: &mut Vec<String>, emoji: &str) {
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     fn standalone(recent: &mut Vec<String>, emoji: &str) {
         recent.retain(|known| known != emoji);
         recent.insert(0, emoji.to_owned());
@@ -159,9 +159,9 @@ pub(crate) fn remember(recent: &mut Vec<String>, emoji: &str) {
         #[cfg(feature = "demo")]
         assert!(*recent == expected, "recent emoji order differed");
     } else {
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         standalone(recent, emoji);
-        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        #[cfg(all(blood_text, not(any(feature = "demo", test))))]
         unreachable!("desktop text engine not installed")
     }
 }

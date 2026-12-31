@@ -259,7 +259,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
 /// Byte position of a freshly typed standalone trigger immediately before
 /// the text cursor. Colons inside times and URLs, and `@` inside addresses,
 /// remain ordinary text.
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn standalone_trigger(text: &str, cursor: usize, trigger: char) -> Option<usize> {
     let cursor = text
         .char_indices()
@@ -278,7 +278,7 @@ fn standalone_trigger(text: &str, cursor: usize, trigger: char) -> Option<usize>
 }
 
 /// Active mention query from its `@` through the current text cursor.
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn active_mention(text: &str, start: Option<usize>, cursor: usize) -> Option<(usize, &str)> {
     let start = start?;
     let end = text
@@ -291,7 +291,7 @@ fn active_mention(text: &str, start: Option<usize>, cursor: usize) -> Option<(us
 
 /// Active emoji query from its `:` through the current text cursor. Spaces
 /// and punctuation end autocomplete without changing what the user typed.
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn active_emoji(text: &str, start: Option<usize>, cursor: usize) -> Option<(usize, &str)> {
     let start = start?;
     let after = start.checked_add(1)?;
@@ -316,7 +316,7 @@ struct EmojiSuggestion {
     name: &'static str,
 }
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 pub(crate) fn emoji_match_score(emoji: &emojis::Emoji, query: &str) -> Option<u8> {
     let name = emoji.name();
     let shortcodes = emoji.shortcodes();
@@ -353,7 +353,7 @@ fn emoji_suggestion(emoji: &'static emojis::Emoji) -> EmojiSuggestion {
     }
 }
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn standalone_candidates(recent: &[String], query: &str) -> Vec<EmojiSuggestion> {
     const LIMIT: usize = 6;
     let query = query.to_lowercase();
@@ -399,9 +399,9 @@ fn emoji_candidates(recent: &[String], query: &str) -> Vec<EmojiSuggestion> {
         );
         return result;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return standalone_candidates(recent, query);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop text engine not installed")
 }
 

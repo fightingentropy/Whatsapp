@@ -38,14 +38,14 @@ jobs:
 
       - name: Verify and install the pinned Blood SDK
         env:
-          BLOOD_SDK_URL: ${{ vars.BLOOD_SDK_URL || vars.DUNE_SDK_URL }}
-          BLOOD_SDK_SHA256: ${{ vars.BLOOD_SDK_SHA256 || vars.DUNE_SDK_SHA256 }}
+          BLOOD_SDK_URL: ${{ vars.BLOOD_SDK_URL }}
+          BLOOD_SDK_SHA256: ${{ vars.BLOOD_SDK_SHA256 }}
         run: bash scripts/ci-sdk.sh
       - name: Build Apple Silicon
         run: |
-          cargo fetch --manifest-path dune/core/Cargo.toml --locked --target aarch64-apple-darwin
-          bash dune/scripts/build.sh release
-          bash dune/scripts/core.sh release
+          cargo fetch --manifest-path blood/core/Cargo.toml --locked --target aarch64-apple-darwin
+          bash blood/scripts/build.sh release
+          bash blood/scripts/core.sh release
 
       - uses: ruby/setup-ruby@v1
         with:
@@ -58,7 +58,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           mkdir -p dist/macos-input
           test "$version" = "$(awk -F '"' '/^version[[:space:]]*=/ {print $2;exit}' Cargo.toml)"
-          bash packaging/macos/bundle.sh dune/dist/whatsapp "dist/macos-input/Whatsapp.app" "$version" dune/dist/libwhatsapp_core.dylib
+          bash packaging/macos/bundle.sh blood/dist/whatsapp "dist/macos-input/Whatsapp.app" "$version" blood/dist/libwhatsapp_core.dylib
           dist/macos-input/Whatsapp.app/Contents/MacOS/whatsapp --help >/dev/null
           cp README.md LICENSE dist/macos-input/
 

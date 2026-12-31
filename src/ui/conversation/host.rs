@@ -68,13 +68,13 @@ impl Layout {
         // separate implementation of layout or composer rules. This
         // distinction matters during sync, dialogs and OpenGL recovery.
         let Some(host) = self.delegate() else {
-            #[cfg(any(not(dune_text), feature = "demo", test))]
+            #[cfg(any(not(blood_text), feature = "demo", test))]
             return standalone();
-            #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+            #[cfg(all(blood_text, not(any(feature = "demo", test))))]
             unreachable!("desktop conversation engine not installed")
         };
         // No reference closure is executed or retained by release builds.
-        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        #[cfg(all(blood_text, not(any(feature = "demo", test))))]
         let _ = standalone;
         let result = delegate(host);
         #[cfg(feature = "demo")]

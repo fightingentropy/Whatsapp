@@ -5567,7 +5567,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "whatsapp-dune-core"
+name = "whatsapp-blood-core"
 version = "0.13.1"
 dependencies = [
  "egui",

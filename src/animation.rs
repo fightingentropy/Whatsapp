@@ -16,7 +16,7 @@ use egui::{ColorImage, TextureHandle, TextureOptions};
 mod preview;
 pub use preview::Playback;
 mod queue;
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 mod videotoolbox;
 
 #[cfg(feature = "demo")]
@@ -29,7 +29,7 @@ const MAX_FRAMES: usize = 150;
 /// Largest declared canvas edge accepted for GIF and WebP. Decoders allocate
 /// the whole canvas per frame, and a header can declare up to 16383 pixels.
 const MAX_CANVAS: u32 = 2048;
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 /// Time an unseen animation remains decoded.
 const IDLE: Duration = Duration::from_secs(20);
 /// Maximum concurrent decoders.
@@ -59,7 +59,7 @@ struct Decoded {
 
 struct Sprite {
     image: Arc<ColorImage>,
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     delay: Duration,
 }
 
@@ -220,7 +220,7 @@ impl Playing {
         }
     }
 
-    fn dune_tick(&self, elapsed: Duration, engine: &Playback) -> (usize, Option<Duration>) {
+    fn blood_tick(&self, elapsed: Duration, engine: &Playback) -> (usize, Option<Duration>) {
         let mut wait = 0;
         let index = (engine.tick)(
             self.ends.as_ptr(),
@@ -235,18 +235,18 @@ impl Playing {
 
     fn tick(&self, elapsed: Duration) -> (usize, Option<Duration>) {
         if let Some(engine) = crate::desktop_text::current() {
-            let result = self.dune_tick(elapsed, &engine.playback);
+            let result = self.blood_tick(elapsed, &engine.playback);
             #[cfg(feature = "demo")]
             assert_eq!(result, self.standalone_tick(elapsed));
             return result;
         }
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         return self.standalone_tick(elapsed);
-        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        #[cfg(all(blood_text, not(any(feature = "demo", test))))]
         unreachable!("desktop playback engine not installed")
     }
 
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     fn standalone_tick(&self, elapsed: Duration) -> (usize, Option<Duration>) {
         // Until EOF hold the latest frame instead of looping a partial clip.
         let mut position = if self.complete {
@@ -277,7 +277,7 @@ impl Playing {
                 self.ends.push(self.total.as_nanos() as u64);
                 self.frames.push(Sprite {
                     image: Arc::new(image),
-                    #[cfg(any(not(dune_text), feature = "demo", test))]
+                    #[cfg(any(not(blood_text), feature = "demo", test))]
                     delay,
                 });
             }
@@ -349,13 +349,13 @@ fn retire(
     if let Some(engine) = crate::desktop_text::current() {
         return engine.playback.retire(entries, now, budget);
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return standalone_retire(entries, now, budget);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop playback engine not installed")
 }
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn standalone_retire(
     entries: &mut HashMap<PathBuf, Playing>,
     now: Instant,
@@ -544,7 +544,7 @@ pub(crate) fn still_frame(path: &Path) -> Option<ColorImage> {
 /// A recognized, oversized canvas may not reach any decoder.
 fn canvas(bytes: &[u8], webp: bool) -> Option<bool> {
     let header = &bytes[..bytes.len().min(30)];
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     let original = || {
         let (w, h) = if webp {
             webp_canvas(header)
@@ -563,19 +563,19 @@ fn canvas(bytes: &[u8], webp: bool) -> Option<bool> {
         assert_eq!(result, original());
         return result;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return original();
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop playback engine not installed")
 }
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn canvas_allowed(width: u32, height: u32) -> bool {
     width > 0 && height > 0 && width <= MAX_CANVAS && height <= MAX_CANVAS
 }
 
 /// Logical screen size from the first ten bytes of a GIF.
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn gif_canvas(header: &[u8]) -> Option<(u32, u32)> {
     if header.len() < 10 || !header.starts_with(b"GIF8") {
         return None;
@@ -587,7 +587,7 @@ fn gif_canvas(header: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Canvas size declared by an extended (VP8X) WebP header.
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn webp_canvas(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 30 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return None;
@@ -603,7 +603,7 @@ fn webp_canvas(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn preview_size(w: u32, h: u32) -> (u32, u32) {
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     let original = || {
         let largest = w.max(h);
         if largest <= MAX_WIDTH {
@@ -620,9 +620,9 @@ fn preview_size(w: u32, h: u32) -> (u32, u32) {
         assert_eq!(size, original());
         return size;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return original();
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop playback engine not installed")
 }
 
@@ -643,9 +643,9 @@ fn hardware_stream(path: &Path, emit: &mut Sink<'_>) -> Option<()> {
     if let Some(engine) = crate::desktop_text::current() {
         return engine.playback.stream(path, true, emit);
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return videotoolbox::stream(path, emit);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop playback engine not installed")
 }
 
@@ -800,13 +800,13 @@ fn avcc_to_annex_b(out: &mut Vec<u8>, sample: &[u8]) {
         }
         return;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     standalone_annex(out, sample);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop playback engine not installed")
 }
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn standalone_annex(out: &mut Vec<u8>, sample: &[u8]) {
     let mut rest = sample;
     while rest.len() >= 4 {

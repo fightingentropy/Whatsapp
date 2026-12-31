@@ -1,6 +1,6 @@
 //! Forward one frame of native pointer and scroll input to the archive gesture.
 use egui::{Event, MouseWheelUnit, PointerButton, TouchPhase};
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 mod portable;
 
 #[derive(Clone, Default)]
@@ -8,7 +8,7 @@ pub(super) struct ArchivePull {
     pub(super) revealed: bool,
     state: [f32; 14],
     last: Option<f64>,
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     reference: portable::ArchivePull,
 }
 
@@ -18,12 +18,12 @@ impl ArchivePull {
             self.state[i] = 0.;
         }
         self.revealed = false;
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         self.reference.hide();
     }
 
     pub(super) fn is_moving(&self) -> bool {
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         if crate::desktop_text::current().is_none() {
             return self.reference.is_moving();
         }
@@ -37,15 +37,15 @@ impl ArchivePull {
         current: f32,
         height: f32,
     ) -> Option<f32> {
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         let expected = self.reference.update(ui, id, current, height);
         let Some(engine) = crate::desktop_text::current() else {
-            #[cfg(any(not(dune_text), feature = "demo", test))]
+            #[cfg(any(not(blood_text), feature = "demo", test))]
             {
                 self.revealed = self.reference.revealed;
                 return expected;
             }
-            #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+            #[cfg(all(blood_text, not(any(feature = "demo", test))))]
             unreachable!("desktop archive engine missing")
         };
         let ctx = ui.ctx();

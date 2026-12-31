@@ -56,7 +56,7 @@ def smoke(app):
                                 timeout=20, capture_output=True)
         if b"--renderer" not in result.stdout or b"agent" not in result.stdout:
             raise SystemExit("Unexpected command line in the signed build")
-        subprocess.run(["/usr/bin/python3", "-IB", ROOT/"dune/tests/smoke.py", app],
+        subprocess.run(["/usr/bin/python3", "-IB", ROOT/"blood/tests/smoke.py", app],
                        check=True, timeout=250)
         print(f"Passed isolated launch of {app}")
 

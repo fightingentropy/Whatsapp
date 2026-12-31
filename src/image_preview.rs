@@ -77,13 +77,13 @@ fn is_modal_navigation(key: Key) -> bool {
     )
 }
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 mod geometry;
 pub(crate) fn viewer(op: u32, v: &[f32]) -> [f32; 4] {
     let Some(engine) = crate::desktop_text::current() else {
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         return geometry::layout(op, v);
-        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        #[cfg(all(blood_text, not(any(feature = "demo", test))))]
         unreachable!("desktop viewer engine missing")
     };
     let mut out = [0.; 4];

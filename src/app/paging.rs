@@ -4,7 +4,7 @@ use super::{App, ChatId, Command, Conversation, Instant, LinkStatus, Message};
 use crate::desktop_text::current;
 
 mod merge;
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 mod standalone;
 #[cfg(any(test, feature = "demo"))]
 mod verify;
@@ -54,9 +54,9 @@ fn step(op: Op, facts: u32, elapsed: u64, state: &mut State) -> u32 {
         }
         return actions;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return standalone::step(op, facts, elapsed, state);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop paging engine missing")
 }
 

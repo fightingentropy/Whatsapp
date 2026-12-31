@@ -159,12 +159,12 @@ fn measured<T>(
     let mut old = Vec::new();
     let mut new = Vec::new();
     for trial in 0..=11 {
-        let mut time = |dune: bool| {
+        let mut time = |blood: bool| {
             let start = Instant::now();
-            let result = run(dune);
+            let result = run(blood);
             let elapsed = start.elapsed().as_nanos() as u64;
             if trial != 0 {
-                if dune {
+                if blood {
                     new.push(elapsed)
                 } else {
                     old.push(elapsed)
@@ -185,7 +185,7 @@ fn measured<T>(
         sorted.sort_unstable();
         sorted[sorted.len() / 2]
     };
-    Ok(json!({"original_ns":old,"dune_ns":new,"median_ns":[median(&old),median(&new)]}))
+    Ok(json!({"original_ns":old,"blood_ns":new,"median_ns":[median(&old),median(&new)]}))
 }
 
 fn same(a: &Decoded, b: &Decoded) -> anyhow::Result<()> {
@@ -203,8 +203,8 @@ fn same(a: &Decoded, b: &Decoded) -> anyhow::Result<()> {
 }
 
 fn benchmark_clip(path: &Path, playback: &Playback, expected: usize) -> anyhow::Result<Value> {
-    let decode = |dune: bool| {
-        if dune {
+    let decode = |blood: bool| {
+        if blood {
             collect(|emit| playback.stream(path, false, emit))
         } else {
             videotoolbox::decode_for_probe(path)
@@ -282,12 +282,12 @@ pub fn compare_playback() -> anyhow::Result<Value> {
     let mut clip = timeline();
     clip.complete = true;
     let ticks = measured(
-        |dune| {
+        |blood| {
             let mut sum = 0u64;
             for i in 0..50000u64 {
                 let dt = black_box(Duration::from_nanos(i * 71000321));
-                let (idx, w) = if dune {
-                    clip.dune_tick(dt, engine)
+                let (idx, w) = if blood {
+                    clip.blood_tick(dt, engine)
                 } else {
                     clip.standalone_tick(dt)
                 };

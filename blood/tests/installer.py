@@ -7,7 +7,7 @@ import shutil
 import tempfile
 
 root = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("installer", root/"scripts/install-dune.py")
+spec = importlib.util.spec_from_file_location("installer", root/"scripts/install-blood.py")
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 app = installer.BUILT

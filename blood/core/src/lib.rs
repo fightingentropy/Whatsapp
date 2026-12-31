@@ -112,7 +112,7 @@ pub unsafe extern "C" fn wa_prepare(
         return 70;
     }
     #[cfg(feature = "fixture")]
-    if !recovery && options.demo_page.as_deref() == Some("dune-history-db") {
+    if !recovery && options.demo_page.as_deref() == Some("blood-history-db") {
         return match whatsapp::archive::history::compare() {
             Ok(result) => {
                 println!("{result}");
@@ -131,7 +131,7 @@ pub unsafe extern "C" fn wa_prepare(
         return u32::from(whatsapp::recovery::run_with(options).is_err());
     }
     #[cfg(feature = "fixture")]
-    if options.demo_page.as_deref() == Some("dune-preview") {
+    if options.demo_page.as_deref() == Some("blood-preview") {
         return match whatsapp::animation::diagnostics::compare_playback() {
             Ok(result) => {
                 println!("{result}");
@@ -177,7 +177,7 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
         let (mut app, events) = App::headless(dirs, Settings::default());
         whatsapp::demo::populate(&mut app);
         let page = PAGE.get().cloned().flatten();
-        if page.as_deref() == Some("dune-markup") {
+        if page.as_deref() == Some("blood-markup") {
             whatsapp::markup::verify();
             whatsapp::transcript::verify();
             whatsapp::desktop_text::verify();
@@ -185,41 +185,41 @@ pub extern "C" fn wa_start(hooks: Hooks) -> u32 {
         }
         whatsapp::demo::apply_flags(&mut app, page.as_deref());
         match page.as_deref() {
-            Some("shortcuts,dune-enter") => app.settings.enter_sends = false,
-            Some("chat-search,dune-keys") => {
+            Some("shortcuts,blood-enter") => app.settings.enter_sends = false,
+            Some("chat-search,blood-keys") => {
                 // Repeat a known local hit to exercise scrolling without
                 // loading more history or triggering an archive lookup.
                 let sample = app.chat_search.hits.first().unwrap().clone();
                 app.chat_search.hits = vec![sample; 24];
             }
-            Some("dune-suggestions") => replay::verify_picker(layout, &dir),
-            Some("dune-inbox") => {
+            Some("blood-suggestions") => replay::verify_picker(layout, &dir),
+            Some("blood-inbox") => {
                 App::verify_directory();
                 whatsapp::ui::chats::verify_inbox();
             }
-            Some("dune-media") => {
+            Some("blood-media") => {
                 whatsapp::animation::diagnostics::check_playback();
                 whatsapp::ui::conversation::host::verify_cards();
                 replay::media(layout, &dir);
                 whatsapp::demo::apply_flags(&mut app, Some("tiktok-photos"));
             }
-            Some("dune-sheets") => {
+            Some("blood-sheets") => {
                 whatsapp::ui::dialogs::verify_sheets();
                 app.dialog = Some(whatsapp::model::Dialog::Forward {
                     chat: app.open_chat.clone().unwrap(),
                     message: "ada-link".into(),
                 });
             }
-            Some("dune-paging") => App::verify_paging(&dir),
-            Some("dune-window") => replay::verify_window(layout, &dir),
-            Some("dune-copy") => replay::verify_copy(layout, &dir),
-            Some("dune-drops") => replay::verify_drops(hooks.drop_policy, &dir),
-            Some("dune-controls") => {
+            Some("blood-paging") => App::verify_paging(&dir),
+            Some("blood-window") => replay::verify_window(layout, &dir),
+            Some("blood-copy") => replay::verify_copy(layout, &dir),
+            Some("blood-drops") => replay::verify_drops(hooks.drop_policy, &dir),
+            Some("blood-controls") => {
                 replay::verify(layout, &dir);
                 app.actions.push(Action::Reply("ada-link".into()));
             }
-            Some("dune-edit") => app.actions.push(Action::Edit("ada-link".into())),
-            Some("dune-read-only") => {
+            Some("blood-edit") => app.actions.push(Action::Edit("ada-link".into())),
+            Some("blood-read-only") => {
                 let id = app.open_chat.as_ref().unwrap();
                 app.chats
                     .iter_mut()

@@ -141,7 +141,7 @@ pub(crate) fn group_name(group: emojis::Group) -> &'static str {
 
 /// Every emoji with its lowercase name and shortcodes, built once so a
 /// search does not lowercase the whole table on every frame.
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn search_index() -> &'static [(&'static str, Vec<String>)] {
     static INDEX: std::sync::OnceLock<Vec<(&'static str, Vec<String>)>> =
         std::sync::OnceLock::new();
@@ -159,7 +159,7 @@ fn search_index() -> &'static [(&'static str, Vec<String>)] {
 }
 
 /// Emojis whose name or a shortcode contains the lowercase `query`.
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn search_emoji(query: &str) -> Vec<&'static str> {
     search_index()
         .iter()
@@ -168,7 +168,7 @@ fn search_emoji(query: &str) -> Vec<&'static str> {
         .collect()
 }
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn standalone_rows(recent: &[String], query: &str, columns: usize) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let mut rows = Vec::new();
@@ -220,9 +220,9 @@ pub(crate) fn rows_for(recent: &[String], query: &str, columns: usize) -> Vec<Ro
         );
         return result;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return standalone_rows(recent, query, columns);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop text engine not installed")
 }
 

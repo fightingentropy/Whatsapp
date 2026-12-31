@@ -1,7 +1,7 @@
 //! Sheet commands have the same bounded UTF-8 framing as the composer.
 //! No widget pointers, backend handles or model references are shared.
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 mod portable;
 
 pub(in crate::ui) type Sheet = Plan<2048>;
@@ -27,9 +27,9 @@ impl<const N: usize> Plan<N> {
             portable::check(kind, flags, &sheet);
             return sheet;
         }
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         return portable::sheet(kind, flags);
-        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        #[cfg(all(blood_text, not(any(feature = "demo", test))))]
         unreachable!("desktop dialog engine missing")
     }
     pub(in crate::ui) fn items(&self) -> impl Iterator<Item = (u8, &str)> {
@@ -65,9 +65,9 @@ pub(super) fn layout(op: u32, width: f32, spacing: f32, values: &mut [f32]) -> u
         }
         return count;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return portable::layout(op, width, spacing, values);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop dialog engine missing")
 }
 

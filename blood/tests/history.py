@@ -16,7 +16,7 @@ def exercise(exe, home):
                 (deny file-write*)(allow file-write* (subpath (param "Scratch")) (literal "/dev/null"))"""
     output = subprocess.check_output(
         ["/usr/bin/sandbox-exec", "-D", f"Scratch={home}", "-p", policy, exe,
-         "--demo", "--demo-page", "dune-history-db"],
+         "--demo", "--demo-page", "blood-history-db"],
         cwd=home, env=BENCH["isolated"](home), timeout=120, text=True)
     result = json.loads(output)
     assert not list(home.rglob("*.db"))
@@ -31,7 +31,7 @@ def exercise(exe, home):
                                      "older", "scope", "unread", "status", "batch",
                                      "existing_schema", "identity_merge", "identity_replay", "pending_aliases"}
     for case in result["timing"].values():
-        for i, key in enumerate(("rust_ns", "dune_ns")):
+        for i, key in enumerate(("rust_ns", "blood_ns")):
             assert len(case[key]) == 11
             assert sorted(case[key])[5] == case["median_ns"][i]
     return result

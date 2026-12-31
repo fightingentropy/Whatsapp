@@ -1,7 +1,7 @@
 //! Synchronous conversation projection. Blood receives measurements and
 //! indexes. Only the renderer owns glyphs, textures and scroll-area state.
 use crate::desktop_text::current;
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 mod standalone;
 #[cfg(feature = "demo")]
 pub mod verify;
@@ -77,9 +77,9 @@ impl Window {
             }
             return actions;
         }
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         return self.reference_step(op, flags, index, bytes);
-        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        #[cfg(all(blood_text, not(any(feature = "demo", test))))]
         unreachable!("desktop window engine not installed")
     }
 
@@ -145,9 +145,9 @@ pub(crate) fn measure(
         );
         return result;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return standalone::measure(op, flags, used, old, new, height, next);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop window engine not installed")
 }
 
@@ -179,8 +179,8 @@ pub(crate) fn project(op: u32, records: &[u64], ids: &[u8]) -> Vec<u64> {
         );
         return slots;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return standalone::project(op, records, ids);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop window engine not installed")
 }

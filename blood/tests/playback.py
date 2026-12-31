@@ -22,7 +22,7 @@ def main():
         home = base / "profile"
         home.mkdir()
         output = subprocess.check_output(
-            [exe, "--demo", "--demo-page", "dune-preview"], cwd=home,
+            [exe, "--demo", "--demo-page", "blood-preview"], cwd=home,
             env=BENCH["isolated"](home), timeout=90, text=True)
         result = json.loads(output)
         assert not list(home.rglob("session.db"))

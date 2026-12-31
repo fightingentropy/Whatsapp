@@ -30,9 +30,9 @@ pub(super) fn projection(mode: u32, old: usize, rows: &[u64]) -> Vec<u64> {
         }
         return out;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return super::standalone::schedule(mode, old, rows);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop history engine missing")
 }
 

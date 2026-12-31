@@ -4,7 +4,7 @@
 use super::{App, Contact, HashSet};
 use crate::model::{ChatKind, phone_of};
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 mod portable;
 
 pub struct Directory<'a> {
@@ -19,9 +19,9 @@ impl App {
     /// Mode 3 uses the forward search buffer and the displayed chat title.
     pub fn directory(&self, mode: u32) -> Directory<'_> {
         let Some(engine) = crate::desktop_text::current() else {
-            #[cfg(any(not(dune_text), feature = "demo", test))]
+            #[cfg(any(not(blood_text), feature = "demo", test))]
             return self.expected_directory(mode);
-            #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+            #[cfg(all(blood_text, not(any(feature = "demo", test))))]
             unreachable!("desktop directory engine missing")
         };
         let forwarding = mode == 3;

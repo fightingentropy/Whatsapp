@@ -3,7 +3,7 @@
 use super::*;
 use crate::ui::dialogs::plan::Plan;
 use crate::video::{Playback, State as VideoState};
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 pub(in crate::ui) mod portable;
 
 pub(in crate::ui) type Card = Plan<192>;
@@ -74,9 +74,9 @@ pub(in crate::ui) fn meter(
     out: &mut [f32],
 ) -> usize {
     let Some(engine) = crate::desktop_text::current() else {
-        #[cfg(any(not(dune_text), feature = "demo", test))]
+        #[cfg(any(not(blood_text), feature = "demo", test))]
         return portable::meter(op, left, width, progress, input, out);
-        #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+        #[cfg(all(blood_text, not(any(feature = "demo", test))))]
         unreachable!("desktop meter engine missing")
     };
     let n = (engine.layout.meter)(

@@ -195,7 +195,7 @@ pub fn plain(text: &str, mentions: &[Mention]) -> String {
 
 mod host;
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 mod standalone;
 
 fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
@@ -208,9 +208,9 @@ fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
         );
         return spans;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return standalone::parse(text, mentions);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop text engine not installed")
 }
 

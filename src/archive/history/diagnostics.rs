@@ -491,7 +491,7 @@ fn measurements(old: &Original, new: &Archive) -> Result<Value> {
             }
             let mut sorted=samples.clone();
             for v in &mut sorted{v.sort_unstable()}
-            data[$label]=json!({"calls":$n,"rust_ns":samples[0],"dune_ns":samples[1],"median_ns":[sorted[0][5],sorted[1][5]]});
+            data[$label]=json!({"calls":$n,"rust_ns":samples[0],"blood_ns":samples[1],"median_ns":[sorted[0][5],sorted[1][5]]});
         }}
     }
     pair!("oldest", 100, oldest("chat"));
@@ -553,7 +553,7 @@ fn measurements(old: &Original, new: &Archive) -> Result<Value> {
         for values in &mut sorted {
             values.sort_unstable()
         }
-        data[name] = json!({"calls":1,"rust_ns":samples[0],"dune_ns":samples[1],"median_ns":[sorted[0][5],sorted[1][5]]});
+        data[name] = json!({"calls":1,"rust_ns":samples[0],"blood_ns":samples[1],"median_ns":[sorted[0][5],sorted[1][5]]});
     }
     pair!("identity_replay", 10, put_lid("55", "10"));
     pair!("pending_aliases", 25, pending_lid_merges());

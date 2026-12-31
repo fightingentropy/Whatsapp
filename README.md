@@ -307,9 +307,9 @@ The repository pins Rust 1.98.0. Prepare locked dependencies once, then build
 and test a signed local bundle with the following commands.
 
 ~~~sh
-rustup run 1.98.0 cargo fetch --locked --manifest-path dune/core/Cargo.toml --target aarch64-apple-darwin
+rustup run 1.98.0 cargo fetch --locked --manifest-path blood/core/Cargo.toml --target aarch64-apple-darwin
 bash packaging/macos/build-app.sh
-python3 -IB dune/tests/smoke.py dist/Whatsapp.app --all
+python3 -IB blood/tests/smoke.py dist/Whatsapp.app --all
 ~~~
 
 Use `bash packaging/macos/build-app.sh --install` to update ~/Applications/Whatsapp.app.
@@ -317,7 +317,7 @@ The installer requires a stable Developer ID, verifies the app and library,
 and rolls back if its isolated checks fail. Quit the app first, including
 any menu-bar process. For a first installation supply CODESIGN_IDENTITY.
 
-The [Blood desktop](dune/README.md) draws the inbox, conversation header,
+The [Blood desktop](blood/README.md) draws the inbox, conversation header,
 in-chat search, calendar, Settings, About and keyboard shortcut sheets.
 The inbox, keyboard navigation and forwarding picker share one Blood query
 engine. It orders chats, searches local previews and filters writable destinations.

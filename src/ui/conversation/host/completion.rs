@@ -19,7 +19,7 @@ fn classes(text: &str) -> Vec<u8> {
     traits
 }
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn standalone(text: &str, cursor: usize, flags: u32, mut state: [u64; 4]) -> ([u64; 4], u32) {
     let mut decisions = u32::from(flags & 48 == 16) << 1;
     if flags & 1 != 0 {
@@ -52,9 +52,9 @@ fn standalone(text: &str, cursor: usize, flags: u32, mut state: [u64; 4]) -> ([u
 impl Layout {
     fn resolve(self, text: &str, cursor: usize, flags: u32, initial: [u64; 4]) -> ([u64; 4], u32) {
         let Some(engine) = self.delegate() else {
-            #[cfg(any(not(dune_text), feature = "demo", test))]
+            #[cfg(any(not(blood_text), feature = "demo", test))]
             return standalone(text, cursor, flags, initial);
-            #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+            #[cfg(all(blood_text, not(any(feature = "demo", test))))]
             unreachable!("desktop completion engine not installed")
         };
         let mut state = initial;

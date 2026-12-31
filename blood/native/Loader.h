@@ -22,7 +22,7 @@ static uint32_t Prepare(void){
     if(!path.isAbsolutePath)return 70;
     void *lib=dlopen(path.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL|RTLD_FIRST);
     if(!lib){
-        if(fixture)fprintf(stderr,"Offline demo core unavailable. Build dune/scripts/core.sh fixture first.\n");
+        if(fixture)fprintf(stderr,"Offline demo core unavailable. Build blood/scripts/core.sh fixture first.\n");
         else fprintf(stderr,"Could not open the bundled desktop core.\n");
         return 70;
     }
@@ -53,7 +53,10 @@ static uint32_t Attach(void){
         w.styleMask|=NSWindowStyleMaskFullSizeContentView;
         w.titlebarAppearsTransparent=YES;w.titleVisibility=NSWindowTitleHidden;
         w.acceptsMouseMovedEvents=YES;w.movableByWindowBackground=NO;
-        if(!fixture){[w setFrameUsingName:@"org.erlin.whatsapp.dune"];[w setFrameAutosaveName:@"org.erlin.whatsapp.dune"];}
+        if(!fixture){
+            if(![w setFrameUsingName:@"org.erlin.whatsapp.blood"])[w setFrameUsingName:@"org.erlin.whatsapp.dune"];
+            [w setFrameAutosaveName:@"org.erlin.whatsapp.blood"];
+        }
         [content addSubview:Host.pane];[Host.pane registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         Host.previous=w.delegate;w.delegate=Host;
         if(!fixture)[w registerForDraggedTypes:@[NSPasteboardTypeFileURL]];

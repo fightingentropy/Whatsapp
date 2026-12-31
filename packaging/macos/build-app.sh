@@ -14,10 +14,10 @@ if [[ ${1:-} == --install && -z ${CODESIGN_IDENTITY:-} ]]; then
     export CODESIGN_IDENTITY
     [[ -n $CODESIGN_IDENTITY ]] || { echo 'Set CODESIGN_IDENTITY to the existing Developer ID.' >&2; exit 1; }
 fi
-bash dune/scripts/build.sh release
-bash dune/scripts/core.sh release
-bash dune/scripts/core.sh fixture
+bash blood/scripts/build.sh release
+bash blood/scripts/core.sh release
+bash blood/scripts/core.sh fixture
 scratch=$(mktemp -d -t whatsapp-build)
 trap 'rm -rf "$scratch"' EXIT
-LOCAL_SIGNATURE=1 bash packaging/macos/bundle.sh dune/dist/whatsapp "$scratch/Whatsapp.app" "$version" dune/dist/libwhatsapp_core.dylib
-/usr/bin/python3 -IB scripts/install-dune.py --source "$scratch/Whatsapp.app" --dist "$@"
+LOCAL_SIGNATURE=1 bash packaging/macos/bundle.sh blood/dist/whatsapp "$scratch/Whatsapp.app" "$version" blood/dist/libwhatsapp_core.dylib
+/usr/bin/python3 -IB scripts/install-blood.py --source "$scratch/Whatsapp.app" --dist "$@"

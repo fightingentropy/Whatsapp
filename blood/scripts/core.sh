@@ -13,8 +13,8 @@ esac
 toolchain=$(awk -F '"' '/^channel[[:space:]]*=/ { print $2; exit }' "$root/../rust-toolchain.toml")
 bin=$(dirname "$(rustup which --toolchain "$toolchain" rustc)")
 export PATH="$bin:$PATH" RUSTC="$bin/rustc" RUSTDOC="$bin/rustdoc"
-export WHATSAPP_DUNE_TEXT=1
-export CARGO_TARGET_DIR="${WHATSAPP_DUNE_CACHE:-$HOME/Library/Caches/org.erlin.whatsapp.dune}/core"
+export WHATSAPP_BLOOD_TEXT=1
+export CARGO_TARGET_DIR="${WHATSAPP_BLOOD_CACHE:-$HOME/Library/Caches/org.erlin.whatsapp.blood}/core"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
 [[ $(uname -m) == arm64 && $(uname -s) == Darwin ]] || exit 1
 [[ ! -L "$root/dist" && ! -L "$root/dist/$name" ]] || exit 1

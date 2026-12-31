@@ -82,13 +82,13 @@ pub(crate) fn selection(view: egui::Rect, kind: u32, point: &mut egui::Pos2) -> 
         *point = egui::pos2(pos[0], pos[1]);
         return bits;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return standalone_selection(view, kind, point);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop text engine not installed")
 }
 
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 fn standalone_selection(view: egui::Rect, kind: u32, point: &mut egui::Pos2) -> u32 {
     if kind == 8 {
         *point = egui::pos2(point.x - view.left(), view.width());

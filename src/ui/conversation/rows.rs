@@ -288,7 +288,7 @@ impl Heights {
         (flags | changed, row.height, self.selection_bytes)
     }
 
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     pub fn get(&self, id: &str, previous: Option<&str>) -> Option<f32> {
         self.rows
             .get(id)
@@ -306,7 +306,7 @@ impl Heights {
         self.rows.get(id)?.selection.as_deref()
     }
 
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     pub fn needs_selection(&self, id: &str) -> bool {
         self.selection_bytes < SELECTION_BYTES
             && self

@@ -62,9 +62,9 @@ impl Row {
             + self.quote.as_ref().map_or(0, String::capacity)
     }
 }
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 mod standalone;
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 pub use standalone::annotate;
 mod host;
 #[cfg(feature = "demo")]
@@ -81,9 +81,9 @@ pub fn refine(copied: &str, rows: &[impl Borrow<Row>]) -> Option<String> {
         );
         return output;
     }
-    #[cfg(any(not(dune_text), feature = "demo", test))]
+    #[cfg(any(not(blood_text), feature = "demo", test))]
     return standalone::refine(copied, rows);
-    #[cfg(all(dune_text, not(any(feature = "demo", test))))]
+    #[cfg(all(blood_text, not(any(feature = "demo", test))))]
     unreachable!("desktop text engine not installed")
 }
 

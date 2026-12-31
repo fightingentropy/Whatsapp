@@ -22,7 +22,7 @@ static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
 pub fn install(engine: Engine) -> bool {
     ENGINE.set(engine).is_ok()
 }
-#[cfg(all(dune_text, not(test)))]
+#[cfg(all(blood_text, not(test)))]
 pub(crate) fn current() -> Option<&'static Engine> {
     ENGINE.get()
 }
@@ -30,14 +30,14 @@ pub(crate) fn current() -> Option<&'static Engine> {
 /// Shortest gap between frames drawn for worker events. Repaints are not
 /// vsync-limited, so a burst of events (a reconnect catch-up, a history
 /// chunk) would otherwise draw back-to-back frames.
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 pub(super) const EVENT_BATCH: std::time::Duration = std::time::Duration::from_millis(33);
 
 /// When the frame for a worker event should run: at once after a quiet
 /// spell, otherwise one [`EVENT_BATCH`] after the previous event frame.
 /// Returns the delay from `now` and the time of that frame, which may still
 /// lie ahead when a burst has already scheduled it.
-#[cfg(any(not(dune_text), feature = "demo", test))]
+#[cfg(any(not(blood_text), feature = "demo", test))]
 pub(crate) fn original_frame(
     last: Option<std::time::Instant>,
     now: std::time::Instant,
@@ -54,10 +54,10 @@ pub(crate) fn original_frame(
     }
 }
 
-#[cfg(any(not(dune_text), test))]
+#[cfg(any(not(blood_text), test))]
 pub(crate) use original_frame as event_frame;
 
-#[cfg(all(dune_text, not(test)))]
+#[cfg(all(blood_text, not(test)))]
 pub(crate) fn event_frame(last: Option<Instant>, now: Instant) -> (Duration, Instant) {
     let (phase, span) = match last {
         None => (0, Duration::ZERO),
