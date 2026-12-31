@@ -219,11 +219,13 @@ check its delivery indicator.
 Install Xcode, Rust via rustup, CMake, Ninja and XcodeGen. The Rust version is
 pinned by the root toolchain file; all dependencies share the root Cargo.lock.
 
+Reuse the shared iPhone for builds and tests. If this Mac has no simulator preference, set `SIMULATOR_UDID` to an existing iPhone ID from `xcrun simctl list devices available`. On Macs with the local `whatsapp-sim` helper, `whatsapp-sim stop` closes the preview and leaves the device available to other apps.
+
 ```sh
 rustup target add --toolchain 1.98.0 aarch64-apple-ios aarch64-apple-ios-sim
 xcodegen generate --spec ios/project.yml
 xcodebuild -project ios/Whatsapp.xcodeproj -scheme Whatsapp \
-  -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  -configuration Debug -destination "platform=iOS Simulator,id=${SIMULATOR_UDID:-$(defaults read com.apple.iphonesimulator CurrentDeviceUDID)}" \
   -derivedDataPath ios/DerivedData build
 ```
 
@@ -261,7 +263,7 @@ cargo clippy --locked -p whatsapp-ios-core --all-targets -- -D warnings
 cargo test --locked -p whatsapp-ios-core
 cargo clippy --locked -p whatsapp-ios-core --target aarch64-apple-ios-sim -- -D warnings
 xcodebuild -project ios/Whatsapp.xcodeproj -scheme Whatsapp \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  -destination "platform=iOS Simulator,id=${SIMULATOR_UDID:-$(defaults read com.apple.iphonesimulator CurrentDeviceUDID)}" \
   -derivedDataPath ios/DerivedData test
 ```
 
