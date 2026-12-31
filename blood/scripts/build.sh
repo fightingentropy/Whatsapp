@@ -6,8 +6,8 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() { fail "Usage: $0 [dev|release|check|stage]"; }
 mode=${1:-dev}
 case "$mode" in
-    dev)     flags=(--dev --emit exe); binary=whatsapp-dev ;;
-    release) flags=(--release --opt 3); binary=whatsapp ;;
+    dev)     binary=whatsapp-dev ;;
+    release) binary=whatsapp ;;
     check|stage) [[ $# == 1 ]] || usage ;;
     *) usage ;;
 esac
@@ -103,12 +103,12 @@ mkdir -p "$project/dist"
 output="$project/dist/$binary"
 
 # Reuse an unchanged executable only within this private workspace. Hash the
-# exact staged sources, build flags, tool identities and published binary.
+# exact sources, backend setting, tools and published binary.
 # The dependency stamp is replaced on every std or pkg source-tree change.
 receipt="$cache/$binary.receipt"
 build_key() {
     {
-        printf '%s\0' "$project" "$sdk" "$SDKROOT" "$BLOOD_CC" "$mode" "${flags[@]}"
+        printf '%s\0' "$project" "$sdk" "$SDKROOT" "$BLOOD_CC" "$mode" "${BLOOD_BACKEND:-auto}"
         env | LC_ALL=C sort | grep -E '^(BLOOD_|DEVELOPER_DIR=|MACOSX_DEPLOYMENT_TARGET=|PATH=|CPATH=|CFLAGS=|LDFLAGS=|LIBRARY_PATH=)'
         stat -Lf '%N:%i:%m:%c:%z' "$stamp" "${tools[@]}" "$sdk"/{libblood_macho.dylib,system.tbd} "$BLOOD_CC" "$SDKROOT/SDKSettings.plist"
         cat "$project/scripts/build.sh" workspace.blood
@@ -118,7 +118,8 @@ build_key() {
 artifact_key() {
     local lib provider
     lib=()
-    if [[ $mode == dev ]]; then
+    # Both profiles may use the cached runtime. Hash the linked provider as well.
+    if otool -L "$output" | grep -F '@rpath/libblood_rt_dev.dylib' >/dev/null; then
         provider=$(otool -l "$output" | awk '/cmd LC_RPATH/{getline; getline; sub(/^ *path /,""); sub(/ \(offset [0-9]+\)$/,""); print}')
         [[ $provider == "$BLOOD_OBJ_CACHE/"* && -f $provider/libblood_rt_dev.dylib ]] || return 1
         lib=("$provider/libblood_rt_dev.dylib")
@@ -127,6 +128,43 @@ artifact_key() {
         /usr/bin/openssl dgst -sha256 "$output"
     fi
 }
+# Blood selects its direct ARM64 emitter with --dev, independently of the app profile.
+# Retry only an explicit backend refusal. Keep source, linker and signing failures visible.
+build_executable() {
+    local entry=$1 dest=$2 backend=${BLOOD_BACKEND:-auto} message status
+    case "$backend" in
+        auto|arm64|llvm) ;;
+        *) echo 'BLOOD_BACKEND must be auto, arm64 or llvm' >&2; return 2 ;;
+    esac
+    if [[ $backend != llvm ]]; then
+        if message=$(BLOOD_DEV_BACKEND=arm64 BLOOD_DEV_STRICT=1 "$launcher" build "$entry" \
+                --dev --emit exe --no-fallback --lto off -o "$dest" 2>&1); then
+            printf '%s\n' "$message"
+            return 0
+        else
+            status=$?
+        fi
+        printf '%s\n' "$message" >&2
+        [[ $backend == auto && $status -lt 128 ]] || return "$status"
+        case "$message" in
+            *'native dev backend refused for this build (--no-fallback)'*|\
+            *'native dev backend fell back to LLVM (--no-fallback)'*|\
+            *'rejected emit: application cannot be fully compiled:'*'(standalone arm64)'*|\
+            *'rejected emit: no direct functions:'*' (dev)'*|\
+            *'rejected emit: unsupported:'*' (dev)'*|\
+            *'rejected emit: layout overflow:'*' (dev)'*|\
+            *'rejected emit: unsupported:'*' (standalone arm64)'*|\
+            *'rejected emit: layout overflow:'*' (standalone arm64)'*|\
+            *'rejected emit: unsupported function relocation (standalone arm64)'*|\
+            *'C callback target needs a trampoline (standalone arm64)'*) ;;
+            *) return "$status" ;;
+        esac
+        echo 'Blood ARM64 backend declined this executable. Retrying with LLVM.' >&2
+    fi
+    BLOOD_DEV_BACKEND=llvm BLOOD_DEV_STRICT=0 "$launcher" build "$entry" \
+        --release --opt 3 --emit exe --lto off -o "$dest"
+}
+
 inputs=$(build_key)
 reuse=0
 if [[ ${BLOOD_FORCE:-0} != 1 && -x $output && -f $receipt && ! -L $receipt ]] &&
@@ -134,7 +172,7 @@ if [[ ${BLOOD_FORCE:-0} != 1 && -x $output && -f $receipt && ! -L $receipt ]] &&
     reuse=1
 fi
 if [[ $reuse == 0 ]]; then
-    BLOOD_DEV_BACKEND=arm64 BLOOD_DEV_STRICT=1 blood build whatsapp.main "${flags[@]}" --lto off -o "$output"
+    build_executable whatsapp.main "$output"
     if digest=$(artifact_key); then
         tmp_receipt=$(mktemp "$cache/receipt.XXXXXXXX")
         printf '%s\n%s\n' "$inputs" "$digest" > "$tmp_receipt"

@@ -64,6 +64,10 @@ The launcher installs the worker callbacks separately from the text and layout e
 
 ## Building
 
+Both `dev` and `release` use direct ARM64. The app bundle includes the matching Blood runtime when needed.
+
+The build retries with LLVM only if Blood reports an unsupported ARM64 feature. Set `BLOOD_BACKEND=arm64` to prevent a retry or `BLOOD_BACKEND=llvm` to request LLVM at optimization level 3.
+
 Build natively on an Apple Silicon Mac with the repository’s Rust toolchain and dependencies already cached, Xcode command line tools and the pinned Blood SDK. The scripts run `blood` from PATH, preferring `~/.local/bin`. They use the SDK in `~/.local/share/blood` and its `src` directory by default. Set `BLOOD_ROOT` and `BLOOD_SOURCE` to override those paths.
 
 Blood shares the SDK's `std-store` and the object cache at `${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs` with other apps. The project keeps its staged sources, executable checksums and Cargo targets in `~/Library/Caches/org.erlin.whatsapp.blood`. Set `WHATSAPP_BLOOD_CACHE` to relocate those project files outside the source and SDK trees.

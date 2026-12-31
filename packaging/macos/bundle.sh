@@ -62,6 +62,26 @@ if [[ "$identity" != - ]]; then
     if [[ ${LOCAL_SIGNATURE:-0} == 1 ]]; then flags+=(--timestamp=none); else flags+=(--timestamp); fi
 fi
 codesign "${flags[@]}" "$core"
+# Keep a packaged ARM64 executable independent of the compiler's object cache.
+exe="$app/Contents/MacOS/whatsapp"
+runtime=libblood_rt_dev.dylib
+if otool -L "$exe" | grep -F "@rpath/$runtime " >/dev/null; then
+    rpaths() { otool -l "$1" | sed -n '/cmd LC_RPATH/{n;n;s/^[[:space:]]*path //;s/ (offset [0-9]*).*$//;p;}'; }
+    provider=$(rpaths "$exe")
+    [[ $provider == "${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs/"* && -f $provider/$runtime ]] || {
+        echo 'Missing or unexpected Blood runtime. Rebuild the executable.' >&2
+        exit 1
+    }
+    lib="$app/Contents/Frameworks/$runtime"
+    mkdir -p "$app/Contents/Frameworks"
+    install -m 755 "$provider/$runtime" "$lib"
+    lipo "$lib" -verify_arch arm64
+    otool -L "$lib" | awk 'NR>1 && $1 != "@rpath/libblood_rt_dev.dylib" && $1 !~ /^\/(System\/Library|usr\/lib)\// {print "Unexpected Blood runtime dependency", $1; exit 1}'
+    [[ -z $(rpaths "$lib") ]]
+    install_name_tool -rpath "$provider" '@executable_path/../Frameworks' "$exe"
+    [[ $(rpaths "$exe") == '@executable_path/../Frameworks' ]]
+    codesign "${flags[@]}" "$lib"
+fi
 codesign "${flags[@]}" --entitlements "$here/entitlements.plist" "$app"
 codesign --verify --deep --strict "$app"
 echo "$app"
