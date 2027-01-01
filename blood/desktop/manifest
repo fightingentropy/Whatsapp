@@ -3,7 +3,7 @@ Package {
     src: "src"
     entry: "whatsapp.main"
     caps: [.Env, .Stdio, .Fs]
-    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.tokens" }]
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.tokens" }, Dep { name: "ui.doc" }]
     ffi: Ffi {
         symbols: ["desk_*"]
         macos: Link {

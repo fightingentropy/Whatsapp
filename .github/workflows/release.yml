@@ -18,11 +18,9 @@ jobs:
           go-version-file: blood/protocol/go.mod
           cache-dependency-path: blood/protocol/go.sum
 
-      - name: Verify and install the pinned Blood SDK
-        env:
-          BLOOD_SDK_URL: ${{ vars.BLOOD_SDK_URL }}
-          BLOOD_SDK_SHA256: ${{ vars.BLOOD_SDK_SHA256 }}
+      - name: Install Anomaly Blood 0.0.29 and matching sources
         run: bash scripts/ci-sdk.sh
+
       - name: Build Apple Silicon
         run: |
           test "${GITHUB_REF_NAME#v}" = "$(cat blood/desktop/VERSION)"

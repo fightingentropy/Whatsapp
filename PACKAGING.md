@@ -41,11 +41,7 @@ creates a DMG, verifies its signature and notarization, then publishes it and
 not produce a successful public release because the final notarization check fails.
 No Linux/Windows packages, AUR recipes, upstream tap or website are published.
 
-Set BLOOD_SDK_URL and BLOOD_SDK_SHA256 as repository variables. Both the
-release and the optional packaged CI checks use a pinned HTTPS tar.gz
-containing `blood`, `std-store`, license notices and `src/` at the archive root.
-The SDK setup adds that directory to PATH for subsequent steps. The
-release job requires both variables. Protocol adapter tests also run without the SDK.
+The release and CI workflows run `scripts/ci-sdk.sh` to verify and install Anomaly Blood 0.0.29 and the matching source libraries. The SHA-256 digests are pinned in the script.
 
 The packaging tool needs this repository's own secrets.
 

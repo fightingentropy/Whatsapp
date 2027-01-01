@@ -13,7 +13,7 @@ set -euo pipefail
 binary="$1"
 app="$2"
 version="$3"
-sdk="${BLOOD_ROOT:-$HOME/.local/share/blood}"
+sdk="${BLOOD_ROOT:-$HOME/.blood/toolchains/v0.0.29}"
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $app == *.app && ! -e $app && ! -L $app ]]
 here="$(cd "$(dirname "$0")" && pwd)"
 

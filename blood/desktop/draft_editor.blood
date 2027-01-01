@@ -7,7 +7,7 @@ struct DraftRef {
 }
 struct Composer {
     target:DraftRef=DraftRef{},rev:u64=1
-    selection:ui.FieldSelection=ui.FieldSelection{}
+    selection:ui.doc.Selection=ui.doc.Selection{}
     doc:ui.doc.Document=ui.doc.Document.new("",ui.doc.HistoryLimit{})
 }
 @derive(Copy)
@@ -27,15 +27,15 @@ fn composer_reset(mut s:State){
 fn composer_exists(s:State)->bool{
     draft_valid(s,s.composer.target)&&s.composer.doc.text()==draft_text(s)
 }
-fn composer_range(s:State)->ui.FieldSelection{
+fn composer_range(s:State)->ui.doc.Selection{
     if composer_exists(s){return s.composer.selection}
     let n=draft_text(s).len
-    ui.FieldSelection{anchor:n,caret:n}
+    ui.doc.Selection{anchor:n,caret:n}
 }
 fn composer_prepare(mut s:State){
     if composer_exists(s){return}
     let body=draft_text(s).to_owned()
-    s.composer=Composer{rev:s.composer.rev,target:draft_ref(s),selection:ui.FieldSelection{anchor:body.len,caret:body.len},
+    s.composer=Composer{rev:s.composer.rev,target:draft_ref(s),selection:ui.doc.Selection{anchor:body.len,caret:body.len},
         doc:ui.doc.Document.new(move body,ui.doc.HistoryLimit{})}
 }
 fn draft_bounds(body:str,caret:u64)->DraftLine{
@@ -69,7 +69,7 @@ fn draft_key(s:State,line:DraftLine)->str{
 fn draft_in_line(at:u64,line:DraftLine)->u64{
     if at<line.start{0u64}else{std.num.min(at,line.end)-line.start}
 }
-fn draft_all(sel:ui.FieldSelection,body:str)->bool{
+fn draft_all(sel:ui.doc.Selection,body:str)->bool{
     sel.start()==0&&sel.end()==body.len&&std.text.contains(body,"\n")
 }
 fn composer_fields(s:State,mut v:ui.View<Msg>,c:Colors,rows:Vec<DraftLine>){
@@ -82,7 +82,7 @@ fn composer_fields(s:State,mut v:ui.View<Msg>,c:Colors,rows:Vec<DraftLine>){
         let st=v.style(ui.Style{bg:.Some(rgb(surface)),color:.Some(rgb(c.ink)),font:ui.Font.sized(15.0,ui.FACE_REGULAR)})
         for row in rows{
             let target=draft_ref(s,row.start)
-            let selection=ui.FieldSelection{anchor:draft_in_line(sel.anchor,row),caret:draft_in_line(sel.caret,row)}
+            let selection=ui.doc.Selection{anchor:draft_in_line(sel.anchor,row),caret:draft_in_line(sel.caret,row)}
             let f=ui.TextField{value:body[row.start..row.end].clone(),selection:selection,rev:s.composer.rev}
             let hint=if body!=""&&row.start==row.end{""}else if s.compose.op=="edit"{"Edit message"}else{"Type a message"}
             v.text_field(draft_key(s,row),hint,f,ui.FieldSpec{h:.Fixed(if rows.len()==1{32.0}else{22.0}),style:st},|move change|.ComposerEdit(target.clone(),move change))
@@ -119,7 +119,7 @@ fn composer_observe(w:ui.Scene<Msg>,mut s:State){
         if a>line.end-line.start||b>line.end-line.start{return}
         composer_prepare(mut s)
         if draft_all(s.composer.selection,draft_text(s))&&line.end==draft_text(s).len&&a==0&&b==line.end-line.start{return}
-        s.composer.selection=ui.FieldSelection{anchor:line.start+a,caret:line.start+b}
+        s.composer.selection=ui.doc.Selection{anchor:line.start+a,caret:line.start+b}
         return
     }
 }
@@ -162,7 +162,7 @@ fn composer_allowed(s:State,target:DraftRef)->bool{
 }
 fn composer_move(mut s:State,at:u64,mut cmds:ui.Cmds<Msg>){
     let caret=ui.doc.boundary(draft_text(s),at,.After)
-    s.composer.selection=ui.FieldSelection{anchor:caret,caret:caret}
+    s.composer.selection=ui.doc.Selection{anchor:caret,caret:caret}
     s.composer.rev+=1
     let line=draft_bounds(draft_text(s),caret)
     cmds.focus(compose_key(draft_key(s,line)))
@@ -183,7 +183,7 @@ fn composer_edit(mut s:State,target:DraftRef,move change:ui.FieldChange,mut cmds
     if line.start!=target.start||change.selection.end()>line.end-line.start{return}
     let a=target.start+change.selection.anchor
     let b=target.start+change.selection.caret
-    if change.operation is .Select{s.composer.selection=ui.FieldSelection{anchor:a,caret:b};return}
+    if change.operation is .Select{s.composer.selection=ui.doc.Selection{anchor:a,caret:b};return}
     if change.operation is .Undo{composer_apply(mut s,.Undo,mut cmds);return}
     if change.operation is .Redo{composer_apply(mut s,.Redo,mut cmds);return}
     if draft_all(s.composer.selection,body){a=0;b=body.len}
@@ -206,7 +206,7 @@ fn composer_command(mut s:State,target:DraftRef,op:str,mut cmds:ui.Cmds<Msg>) ne
     let all=draft_all(sel,body)
     if line.start!=target.start||(!all&&(sel.start()<line.start||sel.end()>line.end)){return}
     if op=="all"{
-        s.composer.selection=ui.FieldSelection{anchor:0,caret:body.len}
+        s.composer.selection=ui.doc.Selection{anchor:0,caret:body.len}
         s.composer.rev+=1
         cmds.focus(compose_key(if s.compose.op=="edit"{"edited"}else{s.id}))
         return
@@ -218,7 +218,7 @@ fn composer_command(mut s:State,target:DraftRef,op:str,mut cmds:ui.Cmds<Msg>) ne
     }
     if op=="left"||op=="right"{
         let right=op=="right"
-        let at=if !sel.empty(){if right{sel.end()}else{sel.start()}}else{ui.edit_step(body,0,body.len,sel.caret,right,.Grapheme)}
+        let at=if !sel.is_empty(){if right{sel.end()}else{sel.start()}}else{ui.edit_step(body,0,body.len,sel.caret,right,.Grapheme)}
         composer_move(mut s,at,mut cmds)
         return
     }
@@ -239,6 +239,6 @@ fn composer_command(mut s:State,target:DraftRef,op:str,mut cmds:ui.Cmds<Msg>) ne
         if text==""{return}
         value=move text
     }else if op!="break"{return}
-    let range=if all{ui.FieldSelection{}}else{ui.FieldSelection{anchor:sel.anchor-line.start,caret:sel.caret-line.start}}
+    let range=if all{ui.doc.Selection{}}else{ui.doc.Selection{anchor:sel.anchor-line.start,caret:sel.caret-line.start}}
     composer_edit(mut s,target,ui.FieldChange{operation:.Paste,selection:range,text:move value},mut cmds)
 }

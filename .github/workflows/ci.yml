@@ -31,18 +31,14 @@ jobs:
           go mod download
           go test -race -tags libsqlite3,sqlite_omit_load_extension ./...
           go vet -tags libsqlite3,sqlite_omit_load_extension ./...
-      - name: Install the pinned Blood SDK
-        if: vars.BLOOD_SDK_URL != ''
-        env:
-          BLOOD_SDK_URL: ${{ vars.BLOOD_SDK_URL }}
-          BLOOD_SDK_SHA256: ${{ vars.BLOOD_SDK_SHA256 }}
+      - name: Install Anomaly Blood 0.0.29 and matching sources
         run: bash scripts/ci-sdk.sh
+
       - name: Exercise native media and notification bridges offline
         run: |
           bash blood/tests/media.sh
           bash blood/tests/alerts.sh
       - name: Check the Mac app, archive access and packaging offline
-        if: vars.BLOOD_SDK_URL != ''
         env:
           GOPROXY: 'off'
           GOTOOLCHAIN: local
@@ -55,7 +51,6 @@ jobs:
           python3 -IB blood/tests/agent_compare.py blood/dist/whatsapp-dev "dist/Whatsapp Blood.app"
           bash blood/tests/clean.sh
       - name: Generate and compile the iPhone simulator app and tests
-        if: vars.BLOOD_SDK_URL != ''
         working-directory: ios
         run: |
           command -v xcodegen || brew install xcodegen

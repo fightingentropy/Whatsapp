@@ -24,7 +24,7 @@ fn replay_composer(mut w:ui.Scene<Msg>,mut sh:ui.Window,mut s:State)->u8 needs{H
     if s.thread.draft!="Café 👋\nTomorrow"{return 135u8}
     paint_demo(mut w,mut sh,mut s)
     let start="Café 👋\n".len
-    replay_control(mut w,mut s,.ComposerEdit(draft_ref(s,start),ui.FieldChange{operation:.Paste,selection:ui.FieldSelection{anchor:8,caret:8},text:" at 3\r\nAt the café?"}))
+    replay_control(mut w,mut s,.ComposerEdit(draft_ref(s,start),ui.FieldChange{operation:.Paste,selection:ui.doc.Selection{anchor:8,caret:8},text:" at 3\r\nAt the café?"}))
     if s.thread.draft!="Café 👋\nTomorrow at 3\nAt the café?"{return 136u8}
     paint_demo(mut w,mut sh,mut s)
     replay_event(mut w,mut s,.Key{key:.Char{ch:'z'},mods:ui.Mods{cmd:true}})

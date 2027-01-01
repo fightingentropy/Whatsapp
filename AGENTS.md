@@ -9,8 +9,7 @@ telemetry, hosted services and browser engines.
 - The Mac app and agent use Blood. The shared code lives in `blood/src/`.
   `blood/desktop/` owns the inbox, actions, composer, archive and offline
   rendering. `blood/native/` provides Apple framework and read-only archive bindings.
-  Build with the [Apple Silicon fork](https://github.com/fightingentropy/blood).
-  Prefer direct ARM64 in development and release. Keep LLVM as a fallback.
+  Build with [Anomaly Blood 0.0.29](BLOOD.md) using the standard development and release profiles.
 - The iPhone app uses SwiftUI and SQLite. A Blood static library with a generated
   C interface supplies command eligibility, message state and incoming message
   policy. Use LLVM for that library. Keep UI updates on the main actor and

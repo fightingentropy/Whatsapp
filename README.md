@@ -13,7 +13,7 @@ adapter in [blood/protocol](blood/protocol). There is no hosted service or brows
 ## Build for Mac
 
 Use macOS 15 or newer, Xcode Command Line Tools, Python 3, the Go version in
-`blood/protocol/go.mod` and our [Apple Silicon Blood SDK](https://github.com/fightingentropy/blood).
+`blood/protocol/go.mod` and [Anomaly Blood 0.0.29](BLOOD.md).
 The first build fetches the pinned Go dependencies.
 
 ```sh

@@ -6,11 +6,7 @@ Go adapter from `protocol/`.
 
 ## Build from the repository root
 
-Use the [Apple Silicon Blood fork](https://github.com/fightingentropy/blood)
-with its matching `src` tree and `std-store`. The default launcher is
-`~/.local/bin/blood`. Set `BLOOD_ROOT` or `BLOOD_SOURCE` only if you keep the SDK
-or its source elsewhere. Install the Go version in `protocol/go.mod`, Python 3
-and Xcode Command Line Tools.
+Use [Anomaly Blood 0.0.29](../BLOOD.md) with the matching standard library and packages. Install the Go version in `protocol/go.mod`, Python 3 and Xcode Command Line Tools.
 
 ```sh
 (cd blood/protocol && go mod download)
@@ -20,9 +16,7 @@ bash blood/scripts/build.sh release
 bash packaging/macos/build-app.sh
 ```
 
-Both profiles use the direct ARM64 backend on an M1 baseline. Set
-`BLOOD_BACKEND=arm64` to require it. Automatic mode retries with LLVM only on an
-explicit backend refusal. `BLOOD_BACKEND=llvm` forces the fallback for one build.
+The development build uses Blood’s `--dev` profile. Release builds use `--release --opt 3`.
 The raw development and release executables in `blood/dist/` are `whatsapp-dev`
 and `whatsapp-blood`. Use the signed `dist/Whatsapp Blood.app` for distribution.
 The package relocates and signs the matching Blood runtime when required.

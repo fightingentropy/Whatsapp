@@ -4,10 +4,10 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
-export PATH="$HOME/.local/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:/usr/local/go/bin:$PATH"
-sdk=${BLOOD_ROOT:-$HOME/.local/share/blood}
+export PATH="$HOME/.blood/bin:/opt/homebrew/bin:/usr/local/go/bin:$PATH"
+sdk=${BLOOD_ROOT:-$HOME/.blood/toolchains/v0.0.29}
 std=${BLOOD_SOURCE:-$sdk/src}/std
-[[ -f "$std/package.blood" && -d "$sdk/std-store" ]] || { echo "Install the fightingentropy/blood SDK." >&2; exit 1; }
+[[ -x "$sdk/blood" && -f "$std/package.blood" && -d "$sdk/std-store" ]] || { echo "Install the anomalyco/blood SDK." >&2; exit 1; }
 target="arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET:-18.0}"
 case "$PLATFORM_NAME" in
     iphoneos) ;;
@@ -28,7 +28,7 @@ cp -R "$std" "$tmp/std"
     export BLOOD_CPU=apple-a12 BLOOD_OFFLINE=1 BLOOD_STD_STORE="$sdk/std-store"
     export BLOOD_OBJ_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
     unset SDKROOT MACOSX_DEPLOYMENT_TARGET
-    blood build phone --emit staticlib --emit-header "$tmp/phone.h" \
+    BLOOD_TOOLCHAIN=local "$sdk/blood" build phone --emit staticlib --emit-header "$tmp/phone.h" \
         --target "$target" --release --opt 3 --lto off -o "$tmp/libphone.a"
 )
 for artifact in phone.h libphone.a; do

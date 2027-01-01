@@ -16,24 +16,20 @@ esac
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "Run natively on Apple Silicon."
 
 project=$(cd "$(dirname "$0")/.." && pwd -P)
-sdk=$(cd "${BLOOD_ROOT:-$HOME/.local/share/blood}" && pwd -P) || fail "Set BLOOD_ROOT to the Blood SDK."
+sdk=$(cd "${BLOOD_ROOT:-$HOME/.blood/toolchains/v0.0.29}" && pwd -P) || fail "Set BLOOD_ROOT to the Blood SDK."
+launcher="$sdk/blood"
 source_tree=$(cd "${BLOOD_SOURCE:-$sdk/src}" && pwd -P) || fail "Set BLOOD_SOURCE to Blood's src directory."
 [[ -x $sdk/blood && -d $sdk/std-store ]] || fail "Incomplete SDK in $sdk"
 [[ -f $source_tree/std/package.blood && -f $source_tree/pkg/ui/package.blood ]] || fail "Missing std or pkg/ui in $source_tree"
 
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     # ci-sdk.sh puts the verified SDK first via GITHUB_PATH.
-    export PATH="$PATH:/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin"
+    export PATH="$PATH:/opt/homebrew/bin"
 else
-    export PATH="$HOME/.local/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:$PATH"
+    export PATH="$HOME/.blood/bin:/opt/homebrew/bin:$PATH"
 fi
-launcher=$(command -v blood) || fail "Install the blood launcher on PATH or in ~/.local/bin."
-if [[ ${GITHUB_ACTIONS:-} == true && ! $launcher -ef $sdk/blood ]]; then
-    fail "Expected the pinned SDK's blood command first on PATH."
-fi
-tools=("$launcher" "$sdk/blood")
-if [[ -x $sdk/blood-m4 ]]; then tools+=("$sdk/blood-m4"); fi
-export BLOOD_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
+tools=("$launcher")
+export BLOOD_TOOLCHAIN=local BLOOD_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
 export BLOOD_OBJ_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
 
 # Stage source members and receipts by checkout. The compiler owns both shared stores.
@@ -110,7 +106,7 @@ if [[ $mode == stage ]]; then printf '%s\n' "$work"; exit 0; fi
 
 mkdir -p "$BLOOD_OBJ_CACHE"
 export BLOOD_OFFLINE=1 BLOOD_JOBS="${BLOOD_JOBS:-7}"
-unset BLOOD_DB BLOOD_DAEMON BLOOD_ONESHOT BLOOD_MACHO_MEMORY BLOOD_DIRECT_LD BLOOD_RELEASE_CC
+unset BLOOD_DB BLOOD_DAEMON
 SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
 BLOOD_CC=$(xcrun --find clang)
 export SDKROOT BLOOD_CC
@@ -121,14 +117,14 @@ mkdir -p "$project/dist"
 output="$project/dist/$binary"
 
 # Reuse an unchanged executable only within this private workspace. Hash the
-# exact sources, backend setting, tools and published binary.
+# exact sources, profile, tools and published binary.
 # The dependency stamp is replaced on every std or pkg source-tree change.
 receipt="$cache/$binary.receipt"
 build_key() {
     {
-        printf '%s\0' "$project" "$sdk" "$SDKROOT" "$BLOOD_CC" "$mode" "${BLOOD_BACKEND:-auto}"
+        printf '%s\0' "$project" "$sdk" "$SDKROOT" "$BLOOD_CC" "$mode"
         env | LC_ALL=C sort | grep -E '^(BLOOD_|DEVELOPER_DIR=|MACOSX_DEPLOYMENT_TARGET=|PATH=|CPATH=|CFLAGS=|LDFLAGS=|LIBRARY_PATH=)'
-        stat -Lf '%N:%i:%m:%c:%z' "$stamp" "${tools[@]}" "$sdk"/{libblood_macho.dylib,system.tbd} "$BLOOD_CC" "$SDKROOT/SDKSettings.plist"
+        stat -Lf '%N:%i:%m:%c:%z' "$stamp" "${tools[@]}" "$sdk/std-store/sysroot.k2" "$BLOOD_CC" "$SDKROOT/SDKSettings.plist"
         cat "$project/scripts/build.sh" workspace.blood
         # Merging desktop and shared sources changes the staged directory
         # timestamps. Key on sorted paths and contents, including the Go ABI.
@@ -150,41 +146,11 @@ artifact_key() {
         /usr/bin/openssl dgst -sha256 "$output"
     fi
 }
-# Blood selects its direct ARM64 emitter with --dev, independently of the app profile.
-# Retry only an explicit backend refusal. Keep source, linker and signing failures visible.
 build_executable() {
-    local entry=$1 dest=$2 backend=${BLOOD_BACKEND:-auto} message status
-    case "$backend" in
-        auto|arm64|llvm) ;;
-        *) echo 'BLOOD_BACKEND must be auto, arm64 or llvm' >&2; return 2 ;;
+    case "$mode" in
+        dev) "$launcher" build "$1" --dev --emit exe --lto off -o "$2" ;;
+        *) "$launcher" build "$1" --release --opt 3 --emit exe --lto off -o "$2" ;;
     esac
-    if [[ $backend != llvm ]]; then
-        if message=$(BLOOD_DEV_BACKEND=arm64 BLOOD_DEV_STRICT=1 "$launcher" build "$entry" \
-                --dev --emit exe --no-fallback --lto off -o "$dest" 2>&1); then
-            printf '%s\n' "$message"
-            return 0
-        else
-            status=$?
-        fi
-        printf '%s\n' "$message" >&2
-        [[ $backend == auto && $status -lt 128 ]] || return "$status"
-        case "$message" in
-            *'native dev backend refused for this build (--no-fallback)'*|\
-            *'native dev backend fell back to LLVM (--no-fallback)'*|\
-            *'rejected emit: application cannot be fully compiled:'*'(standalone arm64)'*|\
-            *'rejected emit: no direct functions:'*' (dev)'*|\
-            *'rejected emit: unsupported:'*' (dev)'*|\
-            *'rejected emit: layout overflow:'*' (dev)'*|\
-            *'rejected emit: unsupported:'*' (standalone arm64)'*|\
-            *'rejected emit: layout overflow:'*' (standalone arm64)'*|\
-            *'rejected emit: unsupported function relocation (standalone arm64)'*|\
-            *'C callback target needs a trampoline (standalone arm64)'*) ;;
-            *) return "$status" ;;
-        esac
-        echo 'Blood ARM64 backend declined this executable. Retrying with LLVM.' >&2
-    fi
-    BLOOD_DEV_BACKEND=llvm BLOOD_DEV_STRICT=0 "$launcher" build "$entry" \
-        --release --opt 3 --emit exe --lto off -o "$dest"
 }
 
 inputs=$(build_key)

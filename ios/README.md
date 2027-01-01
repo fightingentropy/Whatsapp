@@ -51,9 +51,7 @@ Check the chat first to avoid sending an attachment twice.
 ## Build
 
 Install Xcode, XcodeGen, Python 3, the Go version from
-`blood/protocol/go.mod` and the [Apple Silicon Blood fork](https://github.com/fightingentropy/blood).
-The standard installation uses `~/.local/bin/blood` and
-`~/.local/share/blood`. From the repository root, run
+`blood/protocol/go.mod` and [Anomaly Blood 0.0.29](../BLOOD.md). From the repository root, run
 
 ```sh
 xcodegen generate --spec ios/project.yml
